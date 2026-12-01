@@ -262,7 +262,11 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       json(production.reconcileDelivery(id, await readJson(req))),
     ),
     // Review notes as every device should show them, and the hand-off of where the person was listening.
-    route('owner', 'GET', pattern(`/v1/episodes/${ID}/notes`), ({params: [id]}) => json(production.episodeNotes(id))),
+    route('owner', 'GET', pattern(`/v1/episodes/${ID}/notes`), ({url, params: [id]}) =>
+      json(
+        production.episodeNotes(id, {commentedOnly: /^(1|true)$/.test(url.searchParams.get('commentedOnly') ?? '')}),
+      ),
+    ),
     route('owner', 'GET', pattern(`/v1/episodes/${ID}/listening`), ({params: [id]}) => json(production.listening(id))),
     route('owner', 'POST', pattern(`/v1/episodes/${ID}/listening`), async ({req, params: [id]}) =>
       json(production.setListening(id, await readJson(req))),

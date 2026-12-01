@@ -10,7 +10,7 @@ import {
   stageReview,
 } from './app-review';
 import {read, withNotes} from './app-document';
-import {capture} from './review';
+import {capture, deletedGroup, deletedGroupSize, isEmptyNote} from './review';
 import type {Sources} from './app.contract.d.ts';
 import {errorMessage, refuse} from './reply';
 import {api, holdServiceCredential} from './app-service';
@@ -85,13 +85,31 @@ export const reviewSources = {
       deletedOrder: [...(r.deletedOrder || []), id],
       markers: r.markers.map(m => (m.id === id ? {...m, deleted: true, version: (m.version || 1) + 1} : m)),
     })),
-  undoNoteDelete: async ([source], _store, storage) =>
+  /**
+   * Dismiss all (round 6 #6): deletes every note without a comment in one change, with deleteNote's tombstones,
+   * so the deletions sync together and the next Undo restores all of them.
+   */
+  deleteEmptyNotes: async ([source], _store, storage) =>
     guardedReview(storage, source, r => {
-      const id = (r.deletedOrder || []).at(-1);
+      const ids = r.markers.filter(m => !m.deleted && isEmptyNote(m)).map(m => m.id);
+      if (!ids.length) return r;
+      const dismissed = new Set(ids);
       return {
         ...r,
-        deletedOrder: (r.deletedOrder || []).slice(0, -1),
-        markers: r.markers.map(m => (m.id === id ? {...m, deleted: false, version: (m.version || 1) + 1} : m)),
+        deletedOrder: [...(r.deletedOrder || []), ...ids, deletedGroup(ids.length)],
+        markers: r.markers.map(m => (dismissed.has(m.id) ? {...m, deleted: true, version: (m.version || 1) + 1} : m)),
+      };
+    }),
+  undoNoteDelete: async ([source], _store, storage) =>
+    guardedReview(storage, source, r => {
+      const order = r.deletedOrder || [],
+        group = deletedGroupSize(order.at(-1)),
+        taken = group ? Math.min(order.length, group + 1) : 1,
+        ids = new Set(order.slice(order.length - taken));
+      return {
+        ...r,
+        deletedOrder: order.slice(0, order.length - taken),
+        markers: r.markers.map(m => (ids.has(m.id) ? {...m, deleted: false, version: (m.version || 1) + 1} : m)),
       };
     }),
   setDirection: async ([source, id, text], _store, storage) => ({

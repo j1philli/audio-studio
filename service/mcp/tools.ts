@@ -1263,10 +1263,20 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback, speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.' +
+        'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback (each note’s lineId and empty, for a bare tap with no comment; feedbackCounts and feedbackEmptyClusters summarize them; commentedOnly lists only the notes with a comment), speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.' +
         MARKUP_NOTE,
       annotations: readOnly,
-      input: z.object({episodeId: uuid()}).strict(),
+      input: z
+        .object({
+          episodeId: uuid(),
+          commentedOnly: z
+            .boolean()
+            .optional()
+            .describe(
+              'List only feedback with a comment (default false). feedbackCounts and feedbackEmptyClusters still cover every note.',
+            ),
+        })
+        .strict(),
       output: out({
         id: id(),
         title: z.string(),
@@ -1363,7 +1373,27 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             }),
           )
           .describe('Captured owner-chosen pronunciations that will be applied at generation.'),
-        feedback: z.array(z.unknown()),
+        feedback: z
+          .array(z.unknown())
+          .describe(
+            'The owner’s listen notes, each with lineId (the line it was marked on) and empty (no comment: a bare Fix or Praise tap); withdrawn notes have deleted true.',
+          ),
+        feedbackCounts: out({total: z.number().int(), commented: z.number().int(), empty: z.number().int()}).describe(
+          'Feedback notes not deleted: all, with a comment, and without one.',
+        ),
+        feedbackEmptyClusters: z
+          .array(
+            out({
+              lineId: z.string(),
+              at: z.number(),
+              end: z.number(),
+              count: z.number().int(),
+              ids: z.array(z.string()),
+            }),
+          )
+          .describe(
+            'Runs of two or more empty notes on one line, each within 3 s of the one before: a burst of taps, often “something’s off here”.',
+          ),
         reuse: out({lines: z.number().int(), savedCredits: z.number()})
           .optional()
           .describe(
@@ -1480,7 +1510,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         const measured = await production
           .measureLoudness(v.episodeId, {waitMs: READ_MEASURE_WAIT_MS})
           .catch(() => ({pending: 0}));
-        const episode = production.agentEpisode(v.episodeId);
+        const episode = production.agentEpisode(v.episodeId, {commentedOnly: v.commentedOnly});
         return {...withMarkup(episode, lintEpisode(markup, episode)), loudnessPending: measured.pending};
       },
     }),

@@ -14,7 +14,8 @@ import {episodeProject} from '../studio/episode-project';
 import {DEFAULT_BELOW_SPEECH_LU, levelGain, speechAverage} from '../studio/music-levels';
 import {contextProject} from '../studio/proposals';
 import {applyMarkerOperation, isMarkerOperation, type MarkerOperation} from '../studio/markers';
-import {emptyReview} from '../studio/review';
+import {emptyReview, isEmptyNote} from '../studio/review';
+import {noteLine, noteSummary} from './note-summary';
 import {heardDocument} from '../studio/sync-history';
 import {referencePlan} from '../studio/audition';
 import {commit} from '../studio/model';
@@ -325,9 +326,23 @@ export class SyncApi {
     const page = this.versions.list(episode, before);
     return {...page, items: this.edits.decorate(episode, page.head, page.items)};
   }
-  versionView(v: {version: string; clipOffset: number; noteOffset: number; limit: number}) {
+  versionView(v: {version: string; clipOffset: number; noteOffset: number; limit: number; commentedOnly?: boolean}) {
     const branch = this.versions.get(v.version),
       p = currentProject(openDocument(branch.snapshot.document)),
+      // Round 6 #6: each note says whether it has a comment; commentedOnly pages the commented ones only, while
+      // counts and emptyClusters describe the whole branch.
+      allNotes = branch.snapshot.review.markers.map(m => ({
+        id: m.id,
+        entity: m.entityId,
+        at: m.at,
+        end: m.end,
+        kind: m.kind,
+        comment: m.comment,
+        deleted: !!m.deleted,
+        lineId: noteLine(m),
+        empty: isEmptyNote(m),
+      })),
+      notes = v.commentedOnly ? allNotes.filter(n => !n.empty) : allNotes,
       clips = p.segments.slice(v.clipOffset, v.clipOffset + v.limit),
       assets = new Set(clips.map(c => c.assetId)),
       media = new Map(branch.snapshot.media.map(m => [m.src, m]));
@@ -361,19 +376,13 @@ export class SyncApi {
       next: v.clipOffset + clips.length,
       hasMore: v.clipOffset + clips.length < p.segments.length,
       clipCount: p.segments.length,
-      notes: branch.snapshot.review.markers.slice(v.noteOffset, v.noteOffset + v.limit).map(m => ({
-        id: m.id,
-        entity: m.entityId,
-        at: m.at,
-        end: m.end,
-        kind: m.kind,
-        comment: m.comment,
-        deleted: !!m.deleted,
-      })),
-      noteCount: branch.snapshot.review.markers.length,
+      notes: notes.slice(v.noteOffset, v.noteOffset + v.limit),
+      noteCount: notes.length,
       noteOffset: v.noteOffset,
-      notesNext: Math.min(branch.snapshot.review.markers.length, v.noteOffset + v.limit),
-      notesHasMore: v.noteOffset + v.limit < branch.snapshot.review.markers.length,
+      notesNext: Math.min(notes.length, v.noteOffset + v.limit),
+      notesHasMore: v.noteOffset + v.limit < notes.length,
+      commentedOnly: !!v.commentedOnly,
+      ...noteSummary(allNotes),
     };
   }
   reviewNote(version: string, entity: string) {
@@ -779,7 +788,9 @@ const proposalOutput = {
 };
 const ownerAction = {episodeId: uuidArg(), device: uuidArg(), requestKey: syncKey()};
 /** Clip and note offsets of get_sync_version, paged together by one cursor. */
-const offsets = zv4.object({clips: zv4.number().int().min(0), notes: zv4.number().int().min(0)}).strict();
+const offsets = zv4
+  .object({clips: zv4.number().int().min(0), notes: zv4.number().int().min(0), commentedOnly: zv4.boolean().optional()})
+  .strict();
 /** Cloud-sync MCP tools. Only an owner publishes or chooses the head; agents retain branches. */
 export function syncTools(sync: SyncApi): ToolDefinition[] {
   return [
@@ -811,7 +822,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       access: 'read',
       scope: v => ({version: v.version}),
       description:
-        'Read one immutable cloud branch as an ordinary timeline: project (masterGainDb: the master gain, 0 = none), clips with their audio assets, and review notes. A clip’s stored mix.automation is on its mix.clock: subtract mix.clock.offset for times from the clip’s start (what automation operations take). Clips and notes are paged together (limit each); follow nextCursor until null. Asset url/fileURL need your bearer credential. Use the returned context as contextId for proposals or provider work. markers lists the version’s ad breaks, chapters and gaps ({id, kind, at, label}); adSpacing {adPolicy, adSegments, warnings} measures ad-break spacing on this version, each warning’s suggestion carrying the ready-to-send propose_sync_edits operation (moving a break is the owner’s call). Deprecated side effect: if this branch has no context yet, reading records one; call create_episode_context with the version instead.',
+        'Read one immutable cloud branch as an ordinary timeline: project (masterGainDb: the master gain, 0 = none), clips with their audio assets, and review notes. A clip’s stored mix.automation is on its mix.clock: subtract mix.clock.offset for times from the clip’s start (what automation operations take). Clips and notes are paged together (limit each); follow nextCursor until null. Each note has lineId (the clip it was marked on) and empty (no comment: a bare Fix or Praise tap). counts {total, commented, empty} (notes not deleted) and emptyClusters [{lineId, at, end, count, ids}] (two or more empty notes on one line, each within 3 s of the one before: often “something’s off here”) cover the whole branch on every page. commentedOnly: true pages only the notes with a comment (noteCount counts those); the cursor keeps it. Asset url/fileURL need your bearer credential. Use the returned context as contextId for proposals or provider work. markers lists the version’s ad breaks, chapters and gaps ({id, kind, at, label}); adSpacing {adPolicy, adSegments, warnings} measures ad-break spacing on this version, each warning’s suggestion carrying the ready-to-send propose_sync_edits operation (moving a break is the owner’s call). Deprecated side effect: if this branch has no context yet, reading records one; call create_episode_context with the version instead.',
       annotations: readOnly,
       input: zv4
         .object({
@@ -824,6 +835,10 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
             .max(100)
             .default(50)
             .describe('Maximum clips and maximum notes per page (default 50).'),
+          commentedOnly: zv4
+            .boolean()
+            .optional()
+            .describe('Only notes with a comment (default false). counts and emptyClusters still cover every note.'),
         })
         .strict(),
       deprecated: {
@@ -848,6 +863,16 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
         notes: zv4.array(out({id: zv4.string(), entity: zv4.string()})),
         noteCount: zv4.number().int(),
         notesHasMore: zv4.boolean(),
+        counts: out({total: zv4.number().int(), commented: zv4.number().int(), empty: zv4.number().int()}),
+        emptyClusters: zv4.array(
+          out({
+            lineId: zv4.string(),
+            at: zv4.number(),
+            end: zv4.number(),
+            count: zv4.number().int(),
+            ids: zv4.array(zv4.string()),
+          }),
+        ),
         nextCursor: nextCursor(),
       }),
       handler: v => {
@@ -859,12 +884,31 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
           v.cursor !== undefined
             ? decodeCursor('get_sync_version', v.cursor, offsets.extend({version: zv4.literal(v.version)}))
             : {clips: v.clipOffset ?? 0, notes: v.noteOffset ?? 0};
-        const view = sync.versionView({version: v.version, clipOffset: at.clips, noteOffset: at.notes, limit: v.limit}),
+        // A cursor's note offset counts the notes its first page listed, so it keeps that page's filter (a cursor
+        // without one, from before commentedOnly, read every note).
+        const cursored = v.cursor !== undefined ? 'commentedOnly' in at && !!at.commentedOnly : undefined;
+        if (cursored !== undefined && v.commentedOnly !== undefined && v.commentedOnly !== cursored)
+          throw new Invalid('This cursor was made with a different commentedOnly. Start again without the cursor.', {
+            code: 'conflicting_arguments',
+          });
+        const commentedOnly = cursored ?? v.commentedOnly ?? false,
+          view = sync.versionView({
+            version: v.version,
+            clipOffset: at.clips,
+            noteOffset: at.notes,
+            limit: v.limit,
+            commentedOnly,
+          }),
           more = view.hasMore || view.notesHasMore;
         return {
           ...view,
           nextCursor: more
-            ? encodeCursor('get_sync_version', {version: v.version, clips: view.next, notes: view.notesNext})
+            ? encodeCursor('get_sync_version', {
+                version: v.version,
+                clips: view.next,
+                notes: view.notesNext,
+                ...(commentedOnly ? {commentedOnly} : {}),
+              })
             : null,
         };
       },

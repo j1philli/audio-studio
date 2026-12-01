@@ -7,6 +7,7 @@ import {
   noteStatus,
   pendingCount,
   deliveryIndex,
+  isEmptyNote,
   noteDeliveries,
   type DeliveryIndex,
   type Review,
@@ -228,11 +229,13 @@ export function buildWorkspace(project: Project, review: Review, include: (clip:
         version: m.version || 1,
         last: index === active.length - 1,
         referenceAvailable: !!m.anchor,
+        empty: isEmptyNote(m),
       };
     }),
     muted: project.muted,
     unsent: pendingCount(review, delivered),
     deletedCount: review.markers.filter(m => m.deleted).length,
+    emptyCount: active.filter(isEmptyNote).length,
     lastReceipt: (review.receipts || []).at(-1)?.created || 0,
     deliveryCount: (review.receipts || []).length,
     receipts: (review.receipts || []).map(r => ({

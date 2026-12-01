@@ -58,6 +58,8 @@ import {
   type SeamCue,
 } from './ad-segments';
 import {speechWords} from './line-compare';
+import {isEmptyNote} from '../studio/review';
+import {noteLine, noteSummary, type SummaryNote} from './note-summary';
 /** Words per minute assumed for a voice with no generated history (R3 ad-break estimates). */
 export const DEFAULT_WPM = 150;
 const ESTIMATE_JOB = '00000000-0000-4000-8000-000000000000';
@@ -1341,8 +1343,16 @@ export class Production {
     }
     return {lines: byLine.size, savedCredits: saved, byLine};
   }
-  agentEpisode(id: string) {
-    const episode = this.episode(id);
+  agentEpisode(id: string, {commentedOnly = false}: {commentedOnly?: boolean} = {}) {
+    const episode = this.episode(id),
+      // Round 6 #6: each listener note says whether it has a comment; commentedOnly lists the commented ones,
+      // while feedbackCounts and feedbackEmptyClusters describe every note.
+      feedback = (episode.feedback as (Omit<SummaryNote, 'lineId'> & Parameters<typeof noteLine>[0])[]).map(n => ({
+        ...n,
+        lineId: noteLine(n),
+        empty: isEmptyNote(n),
+      })),
+      summary = noteSummary(feedback);
     // One query: every take's credits, so agents can total spend without a list_line_takes call per line.
     const takes = this.store.db
       .query(
@@ -1367,6 +1377,9 @@ export class Production {
     }
     return {
       ...episode,
+      feedback: commentedOnly ? feedback.filter(n => !n.empty) : feedback,
+      feedbackCounts: summary.counts,
+      feedbackEmptyClusters: summary.emptyClusters,
       charged: takes.reduce((sum, t) => sum + (t.charged ?? 0), 0),
       music: episode.music.map(m => ({
         id: m.id,
@@ -1745,9 +1758,11 @@ export class Production {
   /**
    * The episode's review notes as every device should show them: one per note (by entityId), withdrawn
    * ones included so a delete reaches the other devices. `seq` grows with each change, so a device can
-   * tell which notes changed since it last looked.
+   * tell which notes changed since it last looked. Round 6 #6, for agents: each note's lineId and `empty` (no
+   * comment), `counts` and `emptyClusters` over every note, and `commentedOnly`, which the devices never ask for
+   * (a note commented later still reaches them).
    */
-  episodeNotes(id: string) {
+  episodeNotes(id: string, {commentedOnly = false}: {commentedOnly?: boolean} = {}) {
     this.stored(id);
     const notes = (
       this.store.db.query('SELECT data FROM episode_feedback_v2 WHERE episode=? ORDER BY rowid').all(id) as {
@@ -1767,8 +1782,15 @@ export class Production {
         anchor: n.anchor ?? null,
         seq: (n.seq ?? 0) as number,
         updatedBy: (n.updatedBy ?? n.clientId ?? '') as string,
+        lineId: noteLine(n),
+        empty: isEmptyNote(n),
       }));
-    return {notes, seq: this.store.get<number>(noteSeqKey(id)) ?? 0};
+    const summary = noteSummary(notes.map(n => ({...n, id: n.entityId})));
+    return {
+      notes: commentedOnly ? notes.filter(n => !n.empty) : notes,
+      seq: this.store.get<number>(noteSeqKey(id)) ?? 0,
+      ...summary,
+    };
   }
   /** Where the person last was in this episode, on whichever device: the hand-off between devices. */
   listening(id: string) {

@@ -1,0 +1,113 @@
+// Notes without a comment in Review (round 6 #6, 2026-12-01): a header row counts them, Hide filters them on this
+// device, and Dismiss all deletes them in one change that Undo delete restores whole.
+test "Review counts notes without comments, hides them on this device, and Dismiss all comes back with one Undo"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  // Three bare Fix taps.
+  tap "mark-options"
+  clock settle
+  tap "fix-marker"
+  clock data
+  clock +1
+  clock data
+  tap "mark-done"
+  clock data
+  tap "forward"
+  tap "mark-options"
+  clock settle
+  tap "fix-marker"
+  clock data
+  clock +1
+  clock data
+  tap "mark-done"
+  clock data
+  tap "forward"
+  tap "mark-options"
+  clock settle
+  tap "fix-marker"
+  clock data
+  clock +1
+  clock data
+  tap "mark-done"
+  clock data
+  expect state workspace.markers.length == 3
+  tap "section-review"
+  clock settle
+  expect text "empty-notes-count" == "3 without comments"
+  // One of them gets a comment, so it leaves the count.
+  tap "marker-1"
+  clock settle
+  type "marker-comment" "A breath before the name"
+  clock +600
+  clock data
+  clock +1
+  clock data
+  back
+  clock settle
+  expect state workspace.emptyCount == 2
+  expect text "empty-notes-count" == "2 without comments"
+  expect tree has "note-row-2"
+  // Hide is a view filter: the notes are still there.
+  tap "empty-notes-hide"
+  clock settle
+  expect state hideEmptyNotes == true
+  expect tree has "note-row-1"
+  expect tree missing "note-row-2"
+  expect tree missing "note-row-3"
+  expect state workspace.markers.length == 3
+  tap "empty-notes-hide"
+  clock settle
+  expect state hideEmptyNotes == false
+  expect tree has "note-row-2"
+  expect tree has "note-row-3"
+  // Dismiss all, then one Undo brings both back; the commented note is untouched.
+  tap "empty-notes-dismiss"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .comment == "A breath before the name"
+  expect state workspace.emptyCount == 0
+  expect tree missing "empty-notes"
+  expect tree has "undo-note-delete"
+  tap "undo-note-delete"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 3
+  expect state workspace.emptyCount == 2
+  expect state workspace.deletedCount == 0
+  expect text "empty-notes-count" == "2 without comments"
+  expect tree has "note-row-2"
+  expect tree has "note-row-3"
+
+test "Hide stays on for this device after a relaunch"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "mark-options"
+  clock settle
+  tap "fix-marker"
+  clock data
+  clock +1
+  clock data
+  tap "mark-done"
+  clock data
+  tap "section-review"
+  clock settle
+  expect text "empty-notes-count" == "1 without a comment"
+  tap "empty-notes-hide"
+  clock settle
+  expect tree missing "note-row-1"
+  reload
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect state hideEmptyNotes == true
+  expect state workspace.emptyCount == 1

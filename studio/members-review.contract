@@ -30,6 +30,14 @@ members Studio
     noteMenuTitle = title
   action restoreNote
     send saved = undoNoteDelete(project.src)
+  // Notes without a comment (round 6 #6). Hide is this device's view of the list; nothing it hides stops syncing.
+  state hideEmptyNotes = false persist
+  action toggleEmptyNotes
+    hideEmptyNotes = not hideEmptyNotes
+  // Dismiss all: one undoable change; Undo delete brings every one back.
+  action dismissEmptyNotes
+    leavePreview()
+    send saved = deleteEmptyNotes(project.src)
   action togglePendingPackage
     visit(path("send", owner, project.src))
   action showDelivery(id: string)

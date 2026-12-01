@@ -56,6 +56,18 @@ export type Review = {
   deletedOrder?: string[];
 };
 export const emptyReview = (): Review => ({markers: [], directions: {}, muted: [], receipts: [], deletedOrder: []});
+/** A note without a comment (a bare Fix or Praise tap): whitespace is no comment. */
+export const isEmptyNote = (note: {comment?: string | null}) => !(note.comment ?? '').trim();
+/**
+ * The Undo entry that closes a group of deletions made as one (Dismiss all): `batch:<n>` after the group's n ids in
+ * `deletedOrder`. It is a plain id string, so builds before it read the review unchanged (their Undo takes the
+ * group back one note at a time, after one step that restores nothing).
+ */
+export const deletedGroup = (count: number) => `batch:${count}`;
+export const deletedGroupSize = (entry: string | undefined) => {
+  const m = /^batch:(\d+)$/.exec(entry ?? '');
+  return m ? Number(m[1]) : 0;
+};
 /** How far outside a clip a paused mark may land and still belong to it (seeking to a line can stop just short of it). */
 export const MARK_TOLERANCE = 0.05;
 /** The clip a paused, point mark belongs to: the selected clip when the playhead is within tolerance of it, else the one nearest within tolerance. */

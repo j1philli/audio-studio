@@ -573,6 +573,7 @@ shape Marker
   delivery: string
   version: number
   referenceAvailable: bool
+  empty: bool
   previousId: string
   nextId: string
   last: bool
@@ -656,6 +657,7 @@ shape Workspace
   history: HistoryEntry[]
   unsent: number
   deletedCount: number
+  emptyCount: number
   lastReceipt: number
   deliveryCount: number
   pendingDelivery: bool
