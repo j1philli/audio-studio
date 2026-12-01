@@ -4,108 +4,17 @@
  * markers-only change does not undo it. Fixtures only: no provider, no network.
  */
 import {afterEach, expect, test} from 'bun:test';
-import {copyFileSync, mkdtempSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createService} from './server';
-import {commit, currentProject, makeProject, openDocument, type Project} from '../studio/model';
+import {currentProject, openDocument} from '../studio/model';
 import {packDocument, unpackDocument} from '../studio/document-codec';
-import {emptyReview} from '../studio/review';
+import {markedFixture, markedProject} from './testing/marked-episode';
 import {changeSummary} from '../studio/sync-summary';
 
-const TOKEN = 'ad-markers-owner';
-const offline = async () => {
-  throw new Error('Network is disabled in this test.');
-};
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
-
-/** The bundled four-line project (lines end 4.94, 11.26, 17.17, 21.79) with a break after line 2 and a chapter. */
-export const markedProject = (src: string): Project => ({
-  ...makeProject(),
-  src,
-  markers: [
-    {id: 'ad-1', kind: 'ad_break', at: 11.506, label: 'Mid-roll', gap: 0.5},
-    {id: 'chapter-1', kind: 'chapter', at: 11.756, label: 'Part two'},
-  ],
-});
-
-export async function markedFixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'ad-markers-')),
-    app = createService({
-      dir,
-      token: TOKEN,
-      origin: 'http://127.0.0.1:4318',
-      providerKeys: {},
-      providerTransport: offline,
-      musicTransport: offline,
-      musicDownload: offline,
-      voiceUpload: offline,
-    });
-  app.worker.tick = async () => {};
-  app.provider.worker.tick = async () => {};
-  cleanups.push(async () => {
-    await app.closeMcp();
-    app.store.db.close();
-    rmSync(dir, {recursive: true, force: true});
-  });
-  const show = app.production.saveShow({name: 'Ads', cast: [{name: 'Maya', voiceId: 'synthetic', personality: ''}]}),
-    ep = app.production.prepare({requestKey: 'ads', showId: show.id, title: 'Jace', script: 'Maya: Hello.'}),
-    ownerDevice = crypto.randomUUID(),
-    p = markedProject('episode:' + ep.id),
-    file = join(dir, 'input.wav');
-  copyFileSync('studio/assets/trial.wav', file);
-  const audio = await app.sync.audio.registerFile(file, p.assets[0].duration);
-  const seed = app.sync.publish(
-    {
-      episode: ep.id,
-      device: ownerDevice,
-      requestKey: 'seed',
-      base: null,
-      snapshot: {
-        format: 1,
-        document: packDocument(openDocument(p)),
-        review: emptyReview(),
-        media: [{src: 'assets/trial.wav', hash: audio.hash, bytes: audio.bytes, duration: audio.duration}],
-      },
-    },
-    true,
-  ).version;
-  const issued = app.agentTokens.issue({label: 'Claude', scopes: ['propose'], days: 1, autoApply: true}),
-    principal = () => app.agentTokens.verify(issued.token)!;
-  const project = (version: string) => currentProject(openDocument(app.sync.versions.get(version).snapshot.document));
-  const head = () => app.sync.versions.head(ep.id)!;
-  const propose = (base: string, requestKey: string, operations: unknown[]) =>
-    app.sync.proposeEdits({baseVersion: base, requestKey, label: requestKey, operations}, principal()) as any;
-  const call = async (name: string, args: Record<string, unknown>) =>
-    (await app.registry.call(name, args, {owner: false, principal: principal(), requestId: 'ads'})) as any;
-  const http = async (method: string, path: string, body?: unknown) => {
-    const response = await app.fetch(
-      new Request('http://127.0.0.1:4318' + path, {
-        method,
-        headers: {Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json'},
-        body: body === undefined ? undefined : JSON.stringify(body),
-      }),
-    );
-    return {status: response.status, body: (await response.json()) as any};
-  };
-  /** An owner device edits `base` (its own document) and publishes, as automatic sync does. */
-  const ownerEdit = (requestKey: string, change: (p: Project) => Project, base = head(), document = base) => {
-    const v = app.sync.versions.get(document),
-      doc = openDocument(v.snapshot.document),
-      next = commit(doc, change(currentProject(doc)), requestKey);
-    return app.sync.publish(
-      {episode: ep.id, device: ownerDevice, requestKey, base, snapshot: {...v.snapshot, document: packDocument(next)}},
-      true,
-    );
-  };
-  return {app, ep, seed, project, head, propose, call, http, ownerDevice, ownerEdit};
-}
-
 test('marker operations move, add and remove ad breaks and chapters, and revert like any edit', async () => {
-  const f = await markedFixture();
+  const f = await markedFixture(cleanups);
   // Move the break after line 3 (the middle of its pause), add a chapter at 0, remove the old chapter.
   const moved = f.propose(f.seed, 'move-ad-1', [
     {kind: 'marker', id: 'ad-1', afterLine: 3},
@@ -175,7 +84,7 @@ test('marker operations move, add and remove ad breaks and chapters, and revert 
 const markedProjectMarkers = () => markedProject('x').markers;
 
 test('get_sync_version returns the markers and ad spacing measured on that version', async () => {
-  const f = await markedFixture();
+  const f = await markedFixture(cleanups);
   const read = (await f.call('get_sync_version', {version: f.seed})).structuredContent;
   expect(read.markers.map((m: any) => [m.id, m.at])).toEqual([
     ['ad-1', 11.506],
@@ -191,7 +100,7 @@ test('get_sync_version returns the markers and ad spacing measured on that versi
 });
 
 test('a device that dropped a markers-only change does not undo it on its next publication', async () => {
-  const f = await markedFixture();
+  const f = await markedFixture(cleanups);
   const moved = f.propose(f.seed, 'move', [{kind: 'marker', id: 'ad-1', afterLine: 1}]);
   expect(moved.state).toBe('applied');
   const movedHead = f.head();
@@ -212,7 +121,7 @@ test('a device that dropped a markers-only change does not undo it on its next p
   // A device's own new markers (matching no earlier version) stay.
   const fresh = f.ownerEdit('fresh', p => ({
     ...p,
-    markers: [{id: 'ad-1', kind: 'ad_break', at: 5.186, label: 'Early'}],
+    markers: [{id: 'ad-1', kind: 'ad_break', at: 2, label: 'Early'}],
   }));
   expect(f.head()).toBe(fresh.version);
 });

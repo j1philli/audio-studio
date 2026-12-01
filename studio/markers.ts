@@ -120,3 +120,78 @@ export function markerChanges(before: Project, after: Project): string[] {
   for (const [id, m] of old) if (!now.has(id)) parts.push(`${name(m)} removed`);
   return parts;
 }
+
+/**
+ * Round 6 #5 phase 2: a marker held to a line. `clip` is the line's clip id, `edge` which end of it, `offset`
+ * the seconds from that edge (an ad break: half the pause after the line; a chapter: 0 at the next line's
+ * start). Anchors live on the service, never in the project document, which app builds read strictly.
+ */
+export type MarkerAnchor = {clip: string; edge: 'start' | 'end'; offset: number};
+
+/** Where a clip ends as heard: a line split into pieces (same recording, contiguous source) ends at its last. */
+function lineEnd(project: Project, clip: Segment) {
+  let end = clip;
+  for (let guard = 0; guard < project.segments.length; guard++) {
+    const next = project.segments.find(
+      s =>
+        s !== end &&
+        s.assetId === end.assetId &&
+        Math.abs(s.sourceStart - end.sourceEnd) <= EPSILON &&
+        Math.abs(s.start - end.end) <= EPSILON,
+    );
+    if (!next) break;
+    end = next;
+  }
+  return end.end;
+}
+
+/**
+ * The anchor a marker has on this timeline, from its time: an ad break or gap follows the spoken line that ends
+ * last at or before it; a chapter leads the spoken line that starts first at or after it; a marker inside a line
+ * is held to that line's start. Null without lines.
+ */
+export function anchorFor(project: Project, marker: EpisodeMarker): MarkerAnchor | null {
+  const lines = spokenLines(project);
+  if (!lines.length) return null;
+  // Inside a line (placed by hand mid-sentence): held to where that line starts.
+  const inside = lines.find(l => l.start + EPSILON < marker.at && marker.at < l.end - EPSILON);
+  if (inside) return {clip: inside.id, edge: 'start', offset: ROUND(marker.at - inside.start)};
+  if (marker.kind === 'chapter') {
+    const next = lines.find(l => l.start >= marker.at - EPSILON);
+    if (next) return {clip: next.id, edge: 'start', offset: ROUND(marker.at - next.start)};
+  }
+  const before = lines.filter(l => l.end <= marker.at + EPSILON).sort((a, b) => b.end - a.end)[0];
+  if (before) return {clip: before.id, edge: 'end', offset: ROUND(marker.at - before.end)};
+  return {clip: lines[0].id, edge: 'start', offset: ROUND(marker.at - lines[0].start)};
+}
+
+/**
+ * Recomputes the time of each anchored marker from its line, so markers follow timing edits, retakes and moves.
+ * A marker whose line is gone keeps its last time and is listed in `unresolved`; one without an anchor is left
+ * as it is. Returns `project` itself when nothing moved.
+ */
+export function resolveMarkers(
+  project: Project,
+  anchors: ReadonlyMap<string, MarkerAnchor> | Record<string, MarkerAnchor>,
+): {project: Project; unresolved: string[]} {
+  const get = (id: string) =>
+    anchors instanceof Map ? anchors.get(id) : (anchors as Record<string, MarkerAnchor>)[id];
+  const clips = new Map(project.segments.map(s => [s.id, s])),
+    unresolved: string[] = [];
+  let changed = false;
+  const markers = (project.markers ?? []).map(m => {
+    const anchor = get(m.id);
+    if (!anchor) return m;
+    const clip = clips.get(anchor.clip);
+    if (!clip) {
+      unresolved.push(m.id);
+      return m;
+    }
+    const edge = anchor.edge === 'start' ? clip.start : lineEnd(project, clip),
+      at = ROUND(Math.min(project.duration, Math.max(0, edge + anchor.offset)));
+    if (Math.abs(at - m.at) <= 1e-6) return m;
+    changed = true;
+    return {...m, at};
+  });
+  return {project: changed ? withMarkers(project, markers) : project, unresolved};
+}

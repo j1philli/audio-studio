@@ -13,7 +13,15 @@ import {packDocument} from '../studio/document-codec';
 import {episodeProject} from '../studio/episode-project';
 import {DEFAULT_BELOW_SPEECH_LU, levelGain, speechAverage} from '../studio/music-levels';
 import {contextProject} from '../studio/proposals';
-import {applyMarkerOperation, isMarkerOperation, type MarkerOperation} from '../studio/markers';
+import {
+  anchorFor,
+  applyMarkerOperation,
+  isMarkerOperation,
+  resolveMarkers,
+  type MarkerAnchor,
+  type MarkerOperation,
+} from '../studio/markers';
+import {MarkerAnchors} from './marker-anchors';
 import {emptyReview, isEmptyNote} from '../studio/review';
 import {noteLine, noteSummary} from './note-summary';
 import {heardDocument} from '../studio/sync-history';
@@ -64,6 +72,8 @@ export class SyncApi {
   readonly audio: AudioStore;
   readonly versions: CloudVersions;
   readonly edits: AgentEdits;
+  /** Round 6: the line each marker is held to (marker-anchors.ts). */
+  readonly anchors: MarkerAnchors;
   private device: string;
   constructor(
     readonly store: Store,
@@ -83,8 +93,14 @@ export class SyncApi {
     );
     this.device = store.get<string>('sync.server-device') ?? crypto.randomUUID();
     store.set('sync.server-device', this.device);
-    this.edits = new AgentEdits(this.versions, store.db, this.device, device =>
-      typeof device === 'string' ? (store.get<string>('sync.device-name:' + device) ?? null) : null,
+    this.anchors = new MarkerAnchors(store.db, this.versions);
+    this.edits = new AgentEdits(
+      this.versions,
+      store.db,
+      this.device,
+      device => (typeof device === 'string' ? (store.get<string>('sync.device-name:' + device) ?? null) : null),
+      Date.now,
+      (episode, base, project) => this.anchors.settle(episode, base, project).project,
     );
   }
   context(version: string) {
@@ -151,53 +167,112 @@ export class SyncApi {
       device = (value as {device?: unknown})?.device;
     if (deviceName && typeof device === 'string') this.store.set('sync.device-name:' + device, deviceName);
     this.edits.recordPublication(result.version, result.published);
-    if (result.published) this.keepMarkers(result.version);
+    if (result.published) this.followMarkers(result.version);
     return this.withContext(result);
   }
   /**
-   * Round 6: app builds before round 6 take a markers-only change (an ad break moved through propose_sync_edits)
-   * into their history but not into the episode they edit, so their next publication carries the markers from
-   * before it. A device version whose markers are exactly an earlier version's, under a head that changed them
-   * since, is that stale copy: the service publishes the version again with the head's markers on top of it.
-   * Devices follow it like any server version. Markers a device changed itself (a new layout) match no earlier
-   * version and stay.
+   * Round 6: a device publication's markers, made current. App builds before round 6 take a markers-only change
+   * (an ad break moved through propose_sync_edits) into their history but not into the episode they edit, so
+   * their next publication carries the markers from before it: a device version whose markers are exactly an
+   * earlier version's, under a head that changed them since, takes the head's markers. Then every marker the
+   * device did not place itself follows its line (an app's take adoption moves the lines, never the markers).
+   * When that changes anything, the service publishes the version again on top of it; devices follow it like
+   * any server version. Markers a device placed itself (a new layout) match no earlier version and stay.
    */
-  private keepMarkers(version: string) {
+  private followMarkers(version: string) {
     const v = this.versions.get(version);
     if (!v.base || v.device === this.device) return;
     const project = (id: string) => currentProject(openDocument(this.versions.get(id).snapshot.document)),
-      mine = project(version),
+      doc = openDocument(v.snapshot.document),
+      mine = currentProject(doc),
       head = project(v.base),
       print = (p: Project) => JSON.stringify(p.markers ?? []);
-    if (print(mine) === print(head)) return;
-    let older: string | null = this.versions.get(v.base).base;
-    for (let depth = 0; older && depth < 50; depth++) {
-      if (print(project(older)) === print(mine)) break;
-      older = this.versions.get(older).base;
+    let next = mine;
+    if (print(mine) !== print(head)) {
+      let older: string | null = this.versions.get(v.base).base;
+      for (let depth = 0; older && depth < 50; depth++) {
+        if (print(project(older)) === print(mine)) break;
+        older = this.versions.get(older).base;
+      }
+      if (older) {
+        const {markers: _, ...rest} = mine;
+        next = {...rest, ...(head.markers ? {markers: head.markers} : {})};
+      }
     }
-    if (!older) return;
-    const doc = openDocument(v.snapshot.document),
-      {markers: _, ...rest} = mine,
-      kept = commit(
-        doc,
-        {...rest, ...(head.markers ? {markers: head.markers} : {})},
-        'Ad breaks and chapters kept',
-        true,
-      );
-    if (kept === doc) return;
+    // The head has already moved to this version: anchors are as of the version it built on.
+    next = this.anchors.settle(v.episode, head, next, v.base).project;
+    if (next === mine || print(next) === print(mine)) return;
+    const label = 'Ad breaks and chapters follow their lines',
+      kept = commit(doc, next, label, true);
     const result = this.versions.publish(
       {
         episode: v.episode,
         device: this.device,
         requestKey: `server-sync:markers:${version}`,
         base: version,
-        label: 'Ad breaks and chapters kept',
+        label,
         snapshot: {...v.snapshot, document: packDocument(kept)},
       },
       true,
       true,
     );
     this.edits.recordPublication(result.version, result.published);
+  }
+  /**
+   * Round 6: anchors for an episode's markers from its generation's layout, where the line before each marker
+   * is known, and its head repaired with them (prepare_sync_episode). A head marker still at a time some
+   * generation laid out was never placed by hand: it takes the line the newest generation puts before it, so
+   * markers left behind by timing edits and retakes come back to their lines. A marker placed on the head keeps
+   * its anchor (else the line before it now). Markers whose line the head removed keep their time: `unresolved`.
+   */
+  backfillMarkers(episode: string, generation: string) {
+    const head = this.versions.head(episode);
+    if (!head) return {markersRepaired: [] as string[], markersUnresolved: [] as string[]};
+    const project = (id: string) => currentProject(openDocument(this.versions.get(id).snapshot.document)),
+      h = project(head),
+      g = project(generation),
+      laidOut = new Map<string, number[]>();
+    for (const {version} of this.versions.generations(episode))
+      for (const m of project(version).markers ?? []) laidOut.set(m.id, [...(laidOut.get(m.id) ?? []), m.at]);
+    const rows = this.anchors.rows(episode),
+      anchors = new Map<string, MarkerAnchor>();
+    for (const m of h.markers ?? []) {
+      const laid = g.markers?.find(x => x.id === m.id),
+        untouched = laidOut.get(m.id)?.some(at => Math.abs(at - m.at) <= 1e-3),
+        row = rows.get(m.id),
+        anchor =
+          laid && untouched
+            ? anchorFor(g, laid)
+            : row
+              ? {clip: row.clip, edge: row.edge, offset: row.offset}
+              : anchorFor(h, m);
+      if (anchor) anchors.set(m.id, anchor);
+    }
+    const {project: repaired, unresolved} = resolveMarkers(h, anchors),
+      moved = (repaired.markers ?? []).filter(m => m.at !== h.markers?.find(x => x.id === m.id)?.at).map(m => m.id);
+    let version = head;
+    if (repaired !== h) {
+      const v = this.versions.get(head),
+        doc = openDocument(v.snapshot.document),
+        label = 'Ad breaks and chapters follow their lines',
+        next = commit(doc, repaired, label, true),
+        result = this.versions.publish(
+          {
+            episode,
+            device: this.device,
+            requestKey: `server-sync:anchors:${head}:${generation}`,
+            base: head,
+            label,
+            snapshot: {...v.snapshot, document: packDocument(next)},
+          },
+          true,
+          true,
+        );
+      this.edits.recordPublication(result.version, result.published);
+      if (result.published) version = result.version;
+    }
+    this.anchors.write(episode, version, repaired, anchors);
+    return {markersRepaired: moved, markersUnresolved: unresolved};
   }
   choose(value: unknown) {
     const expected = (value as {expectedHead?: string | null})?.expectedHead ?? null,
@@ -219,11 +294,12 @@ export class SyncApi {
    * recorded on the previous one (`generation`), and a head that already holds it, or a generation that changed
    * more than retakes do, gives the generation as before.
    */
-  async prepare(episode: string, owner: boolean) {
+  async prepare(episode: string, owner: boolean, onHead?: (generation: string) => void) {
     const prepared = await this.prepareGeneration(episode, owner);
     if (!prepared.ready || !('version' in prepared)) return prepared;
-    const generation = prepared.version,
-      head = this.versions.head(episode);
+    const generation = prepared.version;
+    onHead?.(generation);
+    const head = this.versions.head(episode);
     if (!head || head === generation || this.versions.isAncestor(head, generation)) return {...prepared, generation};
     const rebased = this.edits.rebasedOnHead(head, generation);
     if (rebased === null) return {...prepared, generation};
@@ -314,10 +390,14 @@ export class SyncApi {
   }
   /** prepare_sync_episode (MCP): `prepare` with the markers and ad spacing of the version to build on. */
   async prepareForAgent(episode: string, owner: boolean) {
-    const result = await this.prepare(episode, owner);
+    let markers: ReturnType<SyncApi['backfillMarkers']> | null = null;
+    const result = await this.prepare(episode, owner, generation => {
+      markers = this.backfillMarkers(episode, generation);
+    });
     if (!result.seed) return result;
     return {
       ...result,
+      ...(markers ?? {markersRepaired: [], markersUnresolved: []}),
       ...this.adSpacingOn(episode, currentProject(openDocument(this.versions.get(result.seed).snapshot.document))),
     };
   }
@@ -422,7 +502,8 @@ export class SyncApi {
       p = currentProject(doc),
       device = principal?.id ?? v.device;
     if (!device) throw new Invalid('Owner MCP clients must persist and provide a device UUID.');
-    const after = commit(doc, this.applyOperations(p, v.label, v.operations), v.label);
+    const settled = this.anchors.settle(branch.episode, p, this.applyOperations(p, v.label, v.operations)),
+      after = commit(doc, settled.project, v.label);
     if (after === doc) throw new Invalid('These operations make no change.', {status: 422, code: 'no_change'});
     const published = this.versions.publish(
         {
@@ -444,6 +525,8 @@ export class SyncApi {
       conflict: edit.state === 'waiting',
       ...edit,
       message: proposalMessage(edit.state, principal ? principal.autoApply !== false : null, 'reason' in edit),
+      // Round 6: markers whose line this edit removed keep their last time.
+      ...(settled.unresolved.length ? {markersUnresolved: settled.unresolved} : {}),
     });
   }
   /**
@@ -952,7 +1035,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       access: 'propose',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Register an episode’s completed generated recordings as verified cloud audio, without generating anything. Returns the version to build your next edit on, and its context: the current head with the newest re-recorded lines carried onto it (each retake moves what follows, as adopting a take does), so your earlier applied edits are already in it and an edit on it applies like any other; generation names the bare generation. With no head yet it is the generation, which only an owner can make the head. Neither replaces the head by itself: propose your edits (e.g. your levels) on version and they are applied like any edit. Later generations never overwrite edited versions; markers on the head move with the retakes as its clips do. Returns markers and adSpacing measured on version (as get_sync_version).',
+        'Register an episode’s completed generated recordings as verified cloud audio, without generating anything. Returns the version to build your next edit on, and its context: the current head with the newest re-recorded lines carried onto it (each retake moves what follows, as adopting a take does), so your earlier applied edits are already in it and an edit on it applies like any other; generation names the bare generation. With no head yet it is the generation, which only an owner can make the head. Neither replaces the head by itself: propose your edits (e.g. your levels) on version and they are applied like any edit. Later generations never overwrite edited versions. Ad breaks, chapters and gaps are held to their lines: this call anchors the head’s markers from the generation’s layout and repairs any a timing edit or retake left behind (markersRepaired: their ids; markersUnresolved: markers whose line the head removed, kept at their last time); from then on every edit, merge and rebase moves them with their lines. Returns markers and adSpacing measured on version (as get_sync_version).',
       annotations: idempotent,
       input: zv4.object({episodeId: uuidArg()}).strict(),
       deprecated: {aliases: {episode: 'episodeId'}},
@@ -963,7 +1046,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       access: 'propose',
       scope: v => ({version: v.baseVersion}),
       description:
-        'Edit an episode: creates a cloud version from baseVersion (use the head from list_sync_versions) with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. When the owner lets your connection apply edits automatically (the default), the edit takes effect at once, like a collaborator in a shared file: it becomes the head, or is merged over edits made after your base, and every owner device follows; the owner can revert it. The reply’s state says what happened: applied (appliedAs is the version now carrying it), or waiting (it overlaps newer edits, listed in overlaps, or the owner applies edits by hand). A newer proposal marks your own older waiting attempts replaced; versions are complete snapshots, so a restart replaces, never stacks. Spends no credits. Persist requestKey before calling and reuse it after a lost reply.',
+        'Edit an episode: creates a cloud version from baseVersion (use the head from list_sync_versions) with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. When the owner lets your connection apply edits automatically (the default), the edit takes effect at once, like a collaborator in a shared file: it becomes the head, or is merged over edits made after your base, and every owner device follows; the owner can revert it. The reply’s state says what happened: applied (appliedAs is the version now carrying it), or waiting (it overlaps newer edits, listed in overlaps, or the owner applies edits by hand). A newer proposal marks your own older waiting attempts replaced; versions are complete snapshots, so a restart replaces, never stacks. Spends no credits. Persist requestKey before calling and reuse it after a lost reply.',
       annotations: idempotent,
       input: zv4
         .object({

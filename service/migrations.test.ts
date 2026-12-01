@@ -20,6 +20,7 @@ import {
   creditTables,
   agentEditTables,
   pronunciationChoiceTables,
+  markerAnchorTables,
   type Migration,
 } from './migrations';
 
@@ -156,6 +157,7 @@ for (const altered of [true, false])
           // v6 the W11 editing tables; v7 the line-check and audio-audit tables; v8 the loudness table;
           // v9 show tombstones; v10 the quote cache, job holds and Fish limit changes; v11 agent edit states;
           // v12 the pronunciation choice history.
+          // v13 marker anchors.
           added = [
             ...pairingTables,
             ...fishBillingTables,
@@ -167,6 +169,7 @@ for (const altered of [true, false])
             ...creditTables,
             ...agentEditTables,
             ...pronunciationChoiceTables.filter(sql => sql.startsWith('CREATE TABLE')),
+            ...markerAnchorTables,
           ].map(sql => /EXISTS\s+(\w+)/.exec(sql)![1]);
         expect(Object.keys(after)).toEqual([...Object.keys(before), ...added].sort());
         for (const table of added) expect(after[table], table).toEqual([]);

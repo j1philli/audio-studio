@@ -243,6 +243,21 @@ export function addPronunciationChoiceTables(db: Database) {
   for (const sql of pronunciationChoiceTables) db.exec(sql);
 }
 // ---- end v12 --------------------------------------------------------------------------------------
+// ---- v13 (round 6 #5, markers anchored to lines) ---------------------------------------------------
+/**
+ * `sync_marker_anchors`: the line each ad break, chapter or gap of an episode is held to (`clip`, `edge`
+ * start|end, `offset` seconds), keyed by episode and marker id, with the time it resolved to (`at`) on the
+ * head it was last checked against (`version`). Service-side only: project documents never carry anchors,
+ * because app builds reject unknown marker keys. Owned by `marker-anchors.ts`.
+ */
+export const markerAnchorTables: readonly string[] = [
+  'CREATE TABLE IF NOT EXISTS sync_marker_anchors(episode TEXT NOT NULL,marker TEXT NOT NULL,clip TEXT NOT NULL,edge TEXT NOT NULL,offset REAL NOT NULL,at REAL NOT NULL,version TEXT,updated INTEGER NOT NULL,PRIMARY KEY(episode,marker))',
+];
+/** Idempotent, so `MarkerAnchors` can call it on an unmigrated database (unit tests). */
+export function addMarkerAnchorTables(db: Database) {
+  for (const sql of markerAnchorTables) db.exec(sql);
+}
+// ---- end v13 --------------------------------------------------------------------------------------
 
 export const migrations: readonly Migration[] = [
   {
@@ -337,6 +352,12 @@ export const migrations: readonly Migration[] = [
     version: 12,
     description: 'Show pronunciation choice history (show_pronunciation_choices).',
     up: addPronunciationChoiceTables,
+  },
+  // v13: round 6 #5 marker anchors (see markerAnchorTables above).
+  {
+    version: 13,
+    description: 'Ad breaks and chapters anchored to lines (sync_marker_anchors).',
+    up: addMarkerAnchorTables,
   },
 ];
 

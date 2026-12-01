@@ -78,6 +78,8 @@ export class AgentEdits {
     /** The paired device name last seen publishing as this sync device, if any. */
     private readonly deviceName: (device: string) => string | null,
     private readonly now: () => number = Date.now,
+    /** Round 6: a new version's markers at the times their lines give (marker-anchors.ts), built on `base`. */
+    private readonly settle: (episode: string, base: Project | null, project: Project) => Project = (_e, _b, p) => p,
   ) {}
 
   // ---- authors and states -------------------------------------------------------------------------------
@@ -220,8 +222,15 @@ export class AgentEdits {
     return list.map(c => ({clip: c.clip, what: c.group, label: conflictLabel(c.group, c.clip, ...projects)}));
   }
   /** A merged snapshot on top of `local`'s document: its notes, plus every recording the result needs. */
-  private snapshotFor(local: Loaded, merged: Project, label: string, sources: Loaded[]) {
-    const document = commit(local.document, {...merged, showId: local.project.showId}, label, true);
+  private snapshotFor(
+    local: Loaded,
+    merged: Project,
+    label: string,
+    sources: Loaded[],
+    base: Project | null = local.project,
+  ) {
+    const settled = this.settle(this.versions.episodeOf(local.version), base, merged),
+      document = commit(local.document, {...settled, showId: local.project.showId}, label, true);
     if (document === local.document) return null;
     const review = local.snapshot.review,
       media = new Map<string, CloudSnapshot['media'][number]>();
@@ -251,7 +260,8 @@ export class AgentEdits {
       h = this.load(head),
       project = rebaseGeneration(p.project, g.project, h.project);
     if (!project) return null;
-    const snapshot = this.snapshotFor(h, project, g.label, [h, g, p]);
+    // A retake places no marker: every anchored one follows its line on the rebased clips.
+    const snapshot = this.snapshotFor(h, project, g.label, [h, g, p], null);
     return snapshot ? {snapshot, label: g.label} : 'unchanged';
   }
   /** How `tip` would land on `head` right now. */
