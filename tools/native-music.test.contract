@@ -1,0 +1,126 @@
+test "music placement, reversible mix controls and credited exports share one audio owner"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "native-music-only"
+  type "token" key "Enter"
+  back
+  clock data
+  clock settle
+  tap "catalog-audio:assets/trial.wav"
+  clock data
+  clock settle
+  tap "section-produce"
+  clock settle
+  tap "open-music"
+  clock data
+  clock settle
+  tap "music-search"
+  clock data
+  clock settle
+  expect state musicLibrary.items.length == 1
+  tap "music-preview-11111111-1111-4111-8111-111111111111"
+  clock data
+  clock settle
+  expect state musicPrepareError == ""
+  expect state auditionKind == "music"
+  expect state auditionActive == true
+  type "music-length" "5"
+  type "music-length" key "Enter"
+  tap "music-place"
+  clock data
+  clock settle
+  expect state musicPlaceError == ""
+  expect state workspace.clips.length == 5
+  tap "music-place"
+  clock data
+  clock settle
+  expect state workspace.clips.length == 5
+  back
+  clock data
+  clock settle
+  tap "section-edit"
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  tap "solo-Music · Maya & Eli · test bed"
+  clock data
+  clock settle
+  tap "clip-5"
+  tap "performance-panel"
+  clock data
+  clock settle
+  tap "passage-mix"
+  clock data
+  clock settle
+  expect state clipMix.role == "music"
+  expect state soloForProject == "Music · Maya & Eli · test bed"
+  expect tree has "mix-solo-scope"
+  expect state clipMix.duck == true
+  type "mix-fade-in" "0.5"
+  type "mix-fade-in" key "Enter"
+  expect tree has "mix-envelope"
+  tap "mix-hear-current"
+  clock data
+  clock settle
+  expect state auditionKind == "mix-current"
+  tap "mix-hear-draft"
+  clock data
+  clock settle
+  expect state auditionKind == "mix-preview"
+  expect state project.revision == 1
+  tap "mix-save"
+  clock data
+  clock settle
+  expect state clipMixError == ""
+  expect state clipMix.fadeIn == 0.5
+  back
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "solo-Music · Maya & Eli · test bed"
+  clock data
+  clock settle
+  tap "listen-view"
+  clock data
+  clock settle
+  tap "header-export"
+  clock data
+  clock settle
+  tap "render-wav"
+  clock data
+  clock settle
+  expect state exportCreditCount == 1
+  expect tree has "export-credits"
+  tap "save-export"
+  clock data
+  clock settle
+  clock +1000
+  clock data
+  reload
+  clock data
+  clock settle
+  tap "section-produce"
+  clock settle
+  tap "open-music"
+  clock data
+  clock settle
+  expect state musicLibrary.items.length == 1
+  tap "music-preview-11111111-1111-4111-8111-111111111111"
+  clock data
+  clock settle
+  expect state musicPrepareError == ""
+  expect state auditionKind == "music"

@@ -1,0 +1,53 @@
+test "notes sync to the cloud on their own a moment after they are made or edited, with no Send step"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-settings"
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "fixture-test-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:SHOWID"
+  clock settle
+  tap "catalog-episode:EPISODE"
+  clock data
+  clock settle
+  expect state project.src == "episode:EPISODE"
+  tap "add-marker"
+  clock data
+  clock settle
+  type "marker-comment" "First critique"
+  type "marker-comment" key "Escape"
+  clock data
+  tap "section-review"
+  clock settle
+  clock +300
+  clock data
+  clock settle
+RECOVER_UNCERTAIN
+  expect state workspace.unsent == 0
+  expect state workspace.pendingDelivery == false
+  expect state workspace.deliveryCount >= 1
+  expect text "outbox-state" == "Synced to the cloud. Agents hear what you heard."
+  type "marker-comment" "Later critique"
+  type "marker-comment" key "Escape"
+  clock data
+  clock +300
+  clock data
+  clock settle
+RECOVER_UNCERTAIN
+  expect state workspace.unsent == 0
+  expect state workspace.pendingDelivery == false
+  expect text "outbox-state" == "Synced to the cloud. Agents hear what you heard."
+  expect no failures

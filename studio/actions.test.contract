@@ -1,0 +1,87 @@
+test "native episode menu dismisses cleanly while the episode keeps advancing"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "play"
+  clock +250 real
+  clock data
+  tap "workspace-menu"
+  clock settle
+  expect tree has "open-storage"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state paused == false
+  type "root" key "Escape"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state paused == false
+  clock +250 real
+  clock data
+  expect state at >= 0.3
+  tap "workspace-menu"
+  clock settle
+  expect tree has "open-storage"
+  type "root" key "Escape"
+  clock settle
+  expect no failures
+
+test "modified audio shortcuts keep ordinary comment typing with its editor"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  type "root" key "Meta+Shift+Space"
+  clock data
+  expect state paused == false
+  type "root" key "Meta+Shift+Space"
+  clock data
+  expect state paused == true
+  type "root" key "Meta+Shift+f"
+  clock data
+  clock settle
+  expect state workspace.markers.length == 1
+  type "marker-comment" "F P and spaces stay in this comment."
+  type "marker-comment" key "Escape"
+  clock data
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .comment == "F P and spaces stay in this comment."
+  expect no failures
+
+
+test "wide Review and History return through named episode destinations"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1320x900
+  clock data
+  clock settle
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock settle
+  expect state episodeSection == "edit"
+  expect tree has "mark-composer"
+  tap "section-review"
+  clock settle
+  expect enabled "history-panel"
+  tap "section-edit"
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  expect state viewMode == "arrange"
+  tap "section-review"
+  clock settle
+  tap "history-panel"
+  clock data
+  clock settle
+  expect tree has "edit-history"
+  expect state episodeSection == "review"
+  back
+  clock settle
+  expect enabled "open-quality"
+  tap "section-edit"
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  expect state viewMode == "arrange"
+  expect no failures

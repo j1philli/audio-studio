@@ -1,0 +1,79 @@
+// Taking a mark back from the mark box, and deleting notes in Review (2026-11-26).
+test "Cancel in the mark box takes the mark back, and Review deletes a note by long press or its delete button"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "forward"
+  tap "mark-options"
+  clock settle
+  tap "fix-marker"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 1
+  expect tree has "mark-cancel"
+  tap "mark-cancel"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 0
+  expect tree missing "mark-composer"
+  // Two notes, then Review: a long press deletes one.
+  tap "mark-options"
+  clock settle
+  tap "fix-marker"
+  clock data
+  clock +1
+  clock data
+  tap "mark-done"
+  clock data
+  tap "forward"
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock +1
+  clock data
+  tap "mark-done"
+  clock data
+  expect state workspace.markers.length == 2
+  tap "section-review"
+  clock settle
+  expect tree missing "note-delete-2"
+  tap "note-row-2" contextmenu
+  clock settle
+  tap "note-menu-delete"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 1
+  tap "undo-note-delete"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 2
+
+test "a wide window shows each note's delete button in Review"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1280x900
+  clock data
+  clock +1
+  clock data
+  tap "forward"
+  tap "mark-options"
+  clock settle
+  tap "fix-marker"
+  clock data
+  clock +1
+  clock data
+  tap "mark-done"
+  clock data
+  tap "section-review"
+  clock settle
+  tap "note-delete-1"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 0

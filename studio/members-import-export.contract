@@ -1,0 +1,50 @@
+// Importing a recording, exporting and delivering the mix, and the offline download.
+
+members Studio
+  action importPicked(files: Picked[])
+    if top(nav).name == "import" and importOwner == project.src and pickerSession == importSession
+      match files.at(0)
+        case some(f)
+          importPath = f.path
+          importName = f.name
+        case none
+  action chooseRecording
+    importSession = importSession + 1
+    importOwner = project.src
+    importPath = ""
+    importName = ""
+    visit(path("import", owner, project.src))
+  action dismissImportFailure
+    importAcknowledged = true
+  action chooseImportFile
+    pickerSession = importSession
+    importOwner = project.src
+    showPicker("recording-picker")
+  action confirmImport
+    if importOwner == project.src and importPath != ""
+      paused = true
+      transportTicket = transportTicket + 1
+      importingOwner = importOwner
+      importingSession = importSession
+      importAcknowledged = false
+      send recordingImported = importRecording(importOwner, importPath, importName)
+  action afterRecordingImport
+    if match recordingImported { case some(r) => r.ok, case none => false }
+      if top(nav).name == "import" and top(nav).params.source == importingOwner
+        nav = back(nav)
+  action openExport
+    visit(path("export", owner, project.src))
+  action createExport(format: string)
+    exportRevision = project.revision
+    exportSource = project.src
+    exportSolo = soloForProject
+    deliveredFile = ""
+    send exportedMix = exportMix(project.src,project.revision,soloForProject,mix.src,format)
+  action deliver
+    deliveredFile = exportFile
+    send delivered = deliverExport(exportFile,exportCreditFile)
+  action sync
+    paused = true
+    transportTicket = transportTicket + 1
+    send downloaded = download(endpoint, token)
+    token = ""

@@ -1,0 +1,58 @@
+// Quality checks: thresholds, the measured findings and their pages, progress and listening.
+use QualityProgress, WaveBundle, QualityView, ServiceChecks, Reply from "./shapes.contract"
+
+members Studio
+  state qualityThreshold = "-45"
+  state qualitySilence = "1.2"
+  state qualityTicket = 0
+  state qualityRequest = ""
+  resource checkProgress = qualityProgress(qualityRequest) when pending(qualityMeasured) as shape QualityProgress else empty()
+  task watchQualityProgress when pending(qualityMeasured)
+    every(1000, refreshQualityProgress)
+  action refreshQualityProgress
+    refresh checkProgress
+  state qualityPage = 0
+  state qualityShown = ""
+  resource qualityWave = qualityWave(project.src,project.revision) when top(nav).name == "quality" and documentReady as shape WaveBundle else empty()
+  task resetQualityPage when top(nav).name == "quality" and current(qualityStatus) and qualityShown != `${qualityStatus.source}|${qualityStatus.created}`
+    after(1, resetQualityPage)
+  action resetQualityPage
+    qualityShown = `${qualityStatus.source}|${qualityStatus.created}`
+    qualityPage = 0
+  action earlierQualityFindings
+    qualityPage = max(0,qualityPage - 1)
+  action laterQualityFindings
+    qualityPage = qualityPage + 1
+  // The service's stored line checks and mix audit (W12), shown in Review for cloud episodes.
+  resource serviceChecks = serviceChecks(project.src, endpoint) when top(nav).name == "review" and documentReady and project.src.startsWith("episode:") as shape ServiceChecks else empty()
+  resource qualityStatus = qualityStatus(project.src, project.revision) when top(nav).name == "quality" and documentReady as shape QualityView else empty()
+  mutation qualityMeasured as shape Reply queue refreshes qualityStatus then afterQualityCheck
+  mutation qualityCancelled as shape Reply queue
+  derive qualityError = match qualityMeasured { case some(r) => r.error, case none => "" }
+  action openQuality
+    leavePreview()
+    visit(path("quality", owner, project.src))
+  action setQualityThreshold(v: string)
+    qualityThreshold = v
+  action setQualitySilence(v: string)
+    qualitySilence = v
+  derive qualityOptionsValid = match parseNumber(qualityThreshold) { case some(t) => match parseNumber(qualitySilence) { case some(d) => t >= -120 and t <= 0 and d >= 0.1 and d <= 60, case none => false }, case none => false }
+  action runQuality
+    match parseNumber(qualityThreshold)
+      case some(threshold)
+        match parseNumber(qualitySilence)
+          case some(duration)
+            blur()
+            let nextTicket = qualityTicket + 1
+            let request = `${project.src}:${project.revision}:${nextTicket}`
+            qualityTicket = nextTicket
+            qualityRequest = request
+            send qualityMeasured = measureQuality(project.src,project.revision,threshold,duration,request,time.epochAtZero + performanceNow())
+          case none
+      case none
+  action afterQualityCheck
+    refresh qualityStatus
+  action cancelQualityCheck
+    send qualityCancelled = cancelQuality(qualityRequest)
+  action listenQuality(id: string)
+    beginPreview("quality",id)

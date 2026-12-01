@@ -1,0 +1,1741 @@
+import {heardPlan, deliveryRole, deliveryMix} from '../studio/review-audio';
+import {GAIN_LIMIT} from '../studio/mix-controls';
+import {pronunciationPlan, type PronunciationRule} from '../studio/pronunciation-binding';
+import type {ProviderJobs} from './providers/jobs';
+import {z} from 'zod';
+import {DeliveryRejection, retiredKey} from './delivery';
+import {compiledValidator} from './schema-cache';
+import {stableJSON} from '../studio/stable-json';
+import {FISH_PVC_VOICES, type Store} from './store';
+import {Takes} from './takes';
+import {type Fish, unpack} from './fish';
+import {
+  cueLevel,
+  episodeProject,
+  type CueLevel,
+  type MusicCueReport,
+  type MusicUpReport,
+  type PeakReport,
+} from '../studio/episode-project';
+import {loopRegion, spansLoudness, type LoopChoice, type TrackEnvelope} from '../studio/music-loops';
+import {musicLevelDefaults, speechAverage, type MusicLevelDefaults} from '../studio/music-levels';
+import {LoudnessCache} from './loudness';
+import {join} from 'node:path';
+import {
+  assertFishModel,
+  CUE_DUCK,
+  defaultDuck,
+  duckDefaults,
+  MOVE_ACTIONS,
+  type CueDuck,
+  fishModelChoices,
+  normalizeCastModel,
+  fishCreditEstimate,
+  planScript,
+  renderWrapperInput,
+  sentFishText,
+  sentTextIssues,
+  speechArguments,
+  type RenderWrapper,
+  type CastMember,
+  type MusicReference,
+} from '../studio/script';
+import {fishBilledFields, fishCallEstimate, fishVoiceOf} from './fish-credits';
+import {cachedQuote, episodeCredits, insufficientCredits, selectLines, type LineRange} from './credit-plan';
+import {Conflict, Forbidden, Invalid, NotFound} from './errors';
+import type {MusicCredit} from '../studio/creative-resources';
+import {
+  adPolicy as effectiveAdPolicy,
+  adPolicyInput,
+  adSegments,
+  adWarnings,
+  mergeAdPolicy,
+  naturalSeams,
+  type AdPolicy,
+  type Seam,
+  type SeamCue,
+} from './ad-segments';
+import {speechWords} from './line-compare';
+/** Words per minute assumed for a voice with no generated history (R3 ad-break estimates). */
+export const DEFAULT_WPM = 150;
+const ESTIMATE_JOB = '00000000-0000-4000-8000-000000000000';
+/** Retained music a script's [MUSIC: …] cues may cite (the creative music library). */
+export type MusicCatalog = {
+  references(): MusicReference[];
+  record(id: string): {
+    id: string;
+    src: string;
+    duration: number;
+    peaks: number[];
+    credit: MusicCredit;
+    audio: any;
+    /** Integrated loudness and true peak at unity, measured at import (absent until measured). */
+    loudness?: {integrated: number | null; truePeak: number | null} | null;
+    /** Round 4: momentary loudness and true peak per 0.1 s (absent until measured). */
+    envelope?: TrackEnvelope | null;
+  } | null;
+  /** Measures a retained item's loudness if it has none yet (lazy backfill). */
+  ensureLoudness?(id: string): Promise<unknown>;
+};
+/** A stored cast with any legacy options.model alias read as model (stored rows predate the field). */
+function readCast<T extends {cast: CastMember[]}>(value: T): T {
+  return {
+    ...value,
+    cast: value.cast.map(member => {
+      try {
+        return normalizeCastModel(member);
+      } catch {
+        return member;
+      }
+    }),
+  };
+}
+export const castSchema = z
+  .array(
+    z
+      .object({
+        name: z.string().trim().min(1).max(80),
+        voiceId: z.string().trim().max(256),
+        personality: z.string().max(4000),
+        provider: z.enum(['fish', 'openai', 'xai']).optional(),
+        language: z
+          .string()
+          .regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/)
+          .optional(),
+        speed: z.number().min(0.7).max(1.5).optional(),
+        model: z.string().trim().min(1).max(64).optional(),
+        options: z
+          .record(z.unknown())
+          .refine(v => JSON.stringify(v).length <= 8192, 'Custom controls are too large.')
+          .optional(),
+      })
+      .strict()
+      .transform((member, ctx) => {
+        if ((member.provider ?? 'fish') !== 'fish') {
+          if (member.model !== undefined)
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['model'],
+              message: 'model applies to Fish cast members only.',
+            });
+          return member;
+        }
+        try {
+          // The deprecated options.model alias becomes model; a conflict between the two is refused.
+          return normalizeCastModel(member);
+        } catch (error) {
+          ctx.addIssue({code: z.ZodIssueCode.custom, path: ['options', 'model'], message: (error as Error).message});
+          return z.NEVER;
+        }
+      }),
+  )
+  .min(1)
+  .max(50);
+export const showInput = z
+  .object({
+    id: z.string().uuid().optional(),
+    expectedRevision: z.number().int().nonnegative().default(0),
+    name: z.string().trim().min(1).max(160),
+    cast: castSchema,
+    /** Render-time wrapper for Fish lines; omitted keeps the saved one, null removes it. */
+    renderWrapper: renderWrapperInput.nullable().optional(),
+    /** Check each Fish line with the local speech recognizer after it succeeds; omitted keeps the saved value. */
+    checkLines: z.boolean().optional(),
+    /** The show's default duck for cued music beds. Omitted keeps the saved one; null clears it. */
+    duck: duckDefaults.nullable().optional(),
+    /** The show's default music level ({belowSpeechLU}). Omitted keeps the saved one; null clears it. */
+    musicLevel: musicLevelDefaults.nullable().optional(),
+    /** Ad-break spacing policy (R3); any subset, omitted keeps the saved one, null restores the defaults. */
+    adPolicy: adPolicyInput.nullable().optional(),
+    /** Whether agent connections may choose show pronunciations (R3; default true). Omitted keeps it. */
+    agentsMaySelectPronunciations: z.boolean().optional(),
+  })
+  .strict();
+export const episodeInput = z
+  .object({
+    requestKey: z.string().min(1).max(128),
+    showId: z.string().uuid(),
+    title: z.string().trim().min(1).max(160),
+    script: z.string().min(1).max(1000000),
+    pause: z.number().min(0).max(10).default(0.35),
+    /** Gap at an [AD BREAK] seam; defaults to the pause. */
+    adBreakGap: z.number().min(0).max(30).optional(),
+    /** Structured cues, equivalent to inline cue lines; checked by planCues, which reports problems as issues. */
+    cues: z.array(z.record(z.unknown())).max(2000).optional(),
+    /** This episode's default duck for cued music beds (else the show's, else the 25% floor). */
+    duck: duckDefaults.optional(),
+    /** This episode's default music level (else the show's): `level auto` distance; also makes plain beds auto. */
+    musicLevel: musicLevelDefaults.optional(),
+  })
+  .strict();
+/**
+ * Round 4: prepare_episode {episodeId, expectedRevision, ...} updates a draft in place. Omitted fields
+ * keep their value; null clears an optional one. requestKey and showId, when sent, must match the draft.
+ */
+export const draftUpdateInput = z
+  .object({
+    episodeId: z.string().uuid(),
+    expectedRevision: z.number().int().min(1),
+    requestKey: z.string().min(1).max(128).optional(),
+    showId: z.string().uuid().optional(),
+    title: z.string().trim().min(1).max(160).optional(),
+    script: z.string().min(1).max(1000000).optional(),
+    pause: z.number().min(0).max(10).optional(),
+    adBreakGap: z.number().min(0).max(30).nullable().optional(),
+    cues: z.array(z.record(z.unknown())).max(2000).nullable().optional(),
+    duck: duckDefaults.nullable().optional(),
+    musicLevel: musicLevelDefaults.nullable().optional(),
+  })
+  .strict();
+export type Show = {
+  id: string;
+  revision: number;
+  name: string;
+  cast: CastMember[];
+  /** Applied to the text sent to Fish at generation; the script stays clean (W12). */
+  renderWrapper?: RenderWrapper;
+  /** Opt-in automatic line checks after each Fish line succeeds (W12). */
+  checkLines?: boolean;
+  /** The show's default duck for cued music beds (W10). */
+  duck?: CueDuck;
+  /** The show's default music level (round 3): beds sit belowSpeechLU under the speech average. */
+  musicLevel?: MusicLevelDefaults;
+  /** Ad-break spacing policy (R3); absent means AD_POLICY_DEFAULTS. */
+  adPolicy?: AdPolicy;
+  /** Agent connections may choose pronunciations (R3); absent means true. */
+  agentsMaySelectPronunciations?: boolean;
+};
+export type Episode = {
+  id: string;
+  requestKey: string;
+  show: Show;
+  title: string;
+  script: string;
+  pause: number;
+  revision: number;
+  created: number;
+  pronunciations?: PronunciationRule[];
+  adBreakGap?: number;
+  cues?: Record<string, unknown>[];
+  /** The episode's default duck (resolved against CUE_DUCK), when prepare_episode set one. */
+  duck?: CueDuck;
+  /** Music references frozen when generation starts (cue ref → library id). */
+  musicRefs?: Record<string, string>;
+  /** This episode's default music level (else the show's). */
+  musicLevel?: MusicLevelDefaults;
+};
+const noteSeqKey = (episode: string) => `episode-notes-seq:${episode}`;
+const listeningKey = (episode: string) => `episode-listening:${episode}`;
+export const listeningInput = z
+  .object({
+    clientId: z.string().min(1).max(160),
+    at: z.number().nonnegative().max(7200),
+    playing: z.boolean(),
+    /** The selected clip (clip ids are the episode's own, the same on every device). */
+    selected: z.string().max(128),
+    mode: z.enum(['listen', 'arrange']),
+    rangeStart: z.number().nonnegative().max(7200),
+    rangeEnd: z.number().nonnegative().max(7200),
+    reviewRange: z.boolean(),
+  })
+  .strict();
+export type ListeningSpot = z.infer<typeof listeningInput> & {updated: number};
+export const feedbackInput = z
+  .object({
+    clientId: z.string().min(1).max(160).default('legacy'),
+    deliveryId: z.string().min(1).max(160).optional(),
+    notes: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(128),
+            entityId: z.string().min(1).max(160).optional(),
+            at: z.number().nonnegative().max(7200),
+            end: z.number().nonnegative().max(7200),
+            kind: z.enum(['fix', 'keep']),
+            comment: z.string().max(4000),
+            version: z.number().int().nonnegative().default(0),
+            deleted: z.boolean().default(false),
+            anchor: z
+              .object({
+                heard: heardPlan.optional(),
+                revision: z.number().int().nonnegative(),
+                listening: z
+                  .object({
+                    playing: z.boolean(),
+                    solo: z.string().max(160),
+                    muted: z.array(z.string().max(160)).max(2000),
+                    gains: z
+                      .array(
+                        z
+                          .object({
+                            clipId: z.string().max(128),
+                            gain: z.number().min(0).max(GAIN_LIMIT),
+                            role: deliveryRole.optional(),
+                            mix: deliveryMix.optional(),
+                          })
+                          .strict(),
+                      )
+                      .max(2000),
+                  })
+                  .strict()
+                  .optional(),
+                references: z
+                  .array(
+                    z
+                      .object({
+                        clipId: z.string().max(128),
+                        assetId: z.string().max(256),
+                        src: z.string().max(1500),
+                        sourceStart: z.number().nonnegative().max(7200),
+                        sourceEnd: z.number().nonnegative().max(7200),
+                        speaker: z.string().max(160),
+                        text: z.string().max(100000),
+                        jobId: z.string().max(36),
+                      })
+                      .strict(),
+                  )
+                  .max(2000),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict(),
+      )
+      .max(1000),
+    revision: z.number().int().nonnegative(),
+    timeline: z
+      .object({
+        duration: z.number().min(0).max(7200),
+        muted: z.array(z.string()).max(2000),
+        clips: z
+          .array(
+            z
+              .object({
+                id: z.string(),
+                speaker: z.string(),
+                text: z.string(),
+                assetId: z.string(),
+                start: z.number().min(0).max(7200),
+                end: z.number().min(0).max(7200),
+                sourceStart: z.number().min(0).max(7200),
+                sourceEnd: z.number().min(0).max(7200),
+                gain: z.number().min(0).max(GAIN_LIMIT),
+                role: deliveryRole.optional(),
+                mix: deliveryMix.optional(),
+              })
+              .strict(),
+          )
+          .max(2000),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type EpisodeSummary = {
+  id: string;
+  title: string;
+  showId: string;
+  showName: string;
+  status: string;
+  lineCount: number;
+  completed: number;
+  reserved: number;
+  created: number;
+};
+export class Production {
+  takes: Takes;
+  providers?: ProviderJobs;
+  pronunciationSnapshot: (show: string) => PronunciationRule[] = () => [];
+  music?: MusicCatalog;
+  /** Measured loudness of generated lines (`job:<id>`) and verified audio (`blob:<sha256>`), round 3. */
+  readonly loudness: LoudnessCache;
+  /** The Fish account's per-call text limit in UTF-8 bytes, when Fish states one (`get_credit_balance`). */
+  perCallTextLimit: () => number | undefined = () => undefined;
+  constructor(
+    public store: Store,
+    public fish: Fish,
+  ) {
+    this.loudness = new LoudnessCache(store.db);
+    store.db.exec(`CREATE TABLE IF NOT EXISTS shows(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,data TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS episodes(id TEXT PRIMARY KEY,request_key TEXT UNIQUE NOT NULL,data TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS episode_lines(episode TEXT NOT NULL,line TEXT NOT NULL,job TEXT NOT NULL UNIQUE,PRIMARY KEY(episode,line));
+   CREATE TABLE IF NOT EXISTS episode_feedback(episode TEXT NOT NULL,note TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(episode,note));
+   CREATE TABLE IF NOT EXISTS episode_reviews(episode TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(episode,revision));`);
+    store.db.exec(`CREATE TABLE IF NOT EXISTS episode_feedback_v2(episode TEXT NOT NULL,client TEXT NOT NULL,note TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(episode,client,note));
+   CREATE TABLE IF NOT EXISTS episode_reviews_v2(episode TEXT NOT NULL,client TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(episode,client,revision));
+   INSERT OR IGNORE INTO episode_feedback_v2 SELECT episode,'legacy',note,data FROM episode_feedback;
+   INSERT OR IGNORE INTO episode_reviews_v2 SELECT episode,'legacy',revision,data FROM episode_reviews;`);
+    store.db.exec(
+      'CREATE TABLE IF NOT EXISTS episode_delivery_receipts(episode TEXT NOT NULL,client TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(episode,client,id));',
+    );
+    // W11 tables (episode_creators, episode_tombstones) come from migration v6. Deleting keeps every
+    // row (script, takes, jobs, receipts, activity); the tombstone only hides and freezes the episode.
+    this.takes = new Takes(this);
+  }
+  /** Records the agent principal that created an episode (owner-created episodes have no row). */
+  recordCreator(episode: string, principal: {id: string; label: string}) {
+    this.store.db
+      .query('INSERT OR IGNORE INTO episode_creators VALUES (?,?,?,?)')
+      .run(episode, principal.id, principal.label, Date.now());
+  }
+  creator(episode: string): {principal: string; label: string} | null {
+    return this.store.db.query('SELECT principal,label FROM episode_creators WHERE episode=?').get(episode) as {
+      principal: string;
+      label: string;
+    } | null;
+  }
+  tombstone(episode: string) {
+    const row = this.store.db.query('SELECT * FROM episode_tombstones WHERE episode=?').get(episode) as {
+      episode: string;
+      deleted: number;
+      actor: string;
+      label: string;
+      revision: number;
+      released: string;
+    } | null;
+    return row ? {...row, released: JSON.parse(row.released) as string[]} : null;
+  }
+  /** Tombstones, newest first, for the owner's audit view. */
+  deletedEpisodes() {
+    return (
+      this.store.db
+        .query(
+          'SELECT t.episode,t.deleted,t.actor,t.label,t.revision,t.released,e.data FROM episode_tombstones t JOIN episodes e ON e.id=t.episode ORDER BY t.deleted DESC,t.rowid DESC',
+        )
+        .all() as {
+        episode: string;
+        deleted: number;
+        actor: string;
+        label: string;
+        revision: number;
+        released: string;
+        data: string;
+      }[]
+    ).map(r => {
+      const e = JSON.parse(r.data) as Episode;
+      return {
+        id: r.episode,
+        title: e.title,
+        showId: e.show.id,
+        showName: e.show.name,
+        deleted: r.deleted,
+        deletedBy: r.label,
+        actor: r.actor,
+        revision: r.revision,
+        released: JSON.parse(r.released) as string[],
+      };
+    });
+  }
+  /**
+   * Soft-deletes an episode: a tombstone hides it from lists and refuses further work, while its
+   * script, takes, jobs, receipts and activity stay for audit. An agent may delete only episodes its
+   * own principal created; the owner may delete any. Running or uncertain work refuses the delete;
+   * lines reserved but never submitted are cancelled and their reservations released.
+   */
+  deleteEpisode(
+    id: string,
+    options: {expectedRevision?: number; actor: {owner: true} | {owner: false; principal: {id: string; label: string}}},
+  ) {
+    return this.store.db
+      .transaction(() => {
+        const prior = this.tombstone(id);
+        if (prior)
+          return {episodeId: id, deleted: true, deletedAt: prior.deleted, released: prior.released, replayed: true};
+        const episode = this.stored(id);
+        if (!options.actor.owner) {
+          const creator = this.creator(id);
+          if (!creator || creator.principal !== options.actor.principal.id)
+            throw new Forbidden(
+              'Agents can delete only episodes their own connection created. Ask the owner to delete this one in the app.',
+              {code: 'not_creator'},
+            );
+        }
+        if (options.expectedRevision !== undefined && options.expectedRevision !== episode.revision)
+          throw new Conflict('Episode revision changed. Read it again before deleting.');
+        const jobs = this.store.db
+          .query(
+            'SELECT j.id,j.status,(SELECT 1 FROM provider_jobs p WHERE p.job=j.id) AS external FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=?',
+          )
+          .all(id) as {id: string; status: string; external: number | null}[];
+        const busy = jobs.filter(
+          j =>
+            ['submitting', 'waiting', 'downloading', 'needs_review'].includes(j.status) ||
+            (j.external && ['queued', 'held'].includes(j.status)),
+        );
+        const tasks = this.store.db
+          .query(
+            "SELECT id,status FROM provider_tasks WHERE json_extract(payload,'$.source.episode')=? AND status NOT IN ('completed','cancelled','rejected')",
+          )
+          .all(id) as {id: string; status: string}[];
+        if (busy.length || tasks.length)
+          throw new Conflict(
+            `This episode has ${busy.length + tasks.length} running or uncertain ${busy.length + tasks.length === 1 ? 'job' : 'jobs'}. Cancel queued provider tasks (cancel_provider_task) or wait for generation to finish, and have the owner review uncertain submissions, then delete again. Nothing was deleted.`,
+            {code: 'episode_busy', details: {jobs: busy.map(j => j.id), tasks: tasks.map(t => t.id)}},
+          );
+        // Lines reserved but never submitted: cancel them and release their reservations.
+        const released = jobs.filter(j => ['queued', 'held'].includes(j.status)).map(j => j.id);
+        for (const job of released) {
+          this.store.update(job, 'cancelled', {
+            error: 'Cancelled because the episode was deleted. Nothing was submitted.',
+          });
+          this.store.settleFish(job, 0);
+        }
+        const now = Date.now(),
+          actor = options.actor.owner ? 'owner' : options.actor.principal.id,
+          label = options.actor.owner ? 'Owner' : options.actor.principal.label;
+        this.store.db
+          .query('INSERT INTO episode_tombstones VALUES (?,?,?,?,?,?)')
+          .run(id, now, actor, label, episode.revision, JSON.stringify(released));
+        this.store.event(id, 'episode_deleted');
+        this.store.db
+          .query('INSERT INTO agent_activity(episode,kind,target,data,created) VALUES (?,?,?,?,?)')
+          .run(id, 'episode_deleted', id, JSON.stringify({by: label, actor, released: released.length}), now);
+        return {episodeId: id, deleted: true, deletedAt: now, released, replayed: false};
+      })
+      .immediate();
+  }
+  shows(): Show[] {
+    return (
+      this.store.db
+        .query(
+          'SELECT data FROM shows s WHERE NOT EXISTS (SELECT 1 FROM show_tombstones t WHERE t.show=s.id) ORDER BY rowid DESC',
+        )
+        .all() as {data: string}[]
+    ).map(r => readCast(JSON.parse(r.data)));
+  }
+  showDeleted(id: string) {
+    return !!this.store.db.query('SELECT 1 FROM show_tombstones WHERE show=?').get(id);
+  }
+  private assertLiveShow(id: string) {
+    if (this.showDeleted(id))
+      throw new NotFound('This show was deleted. Create a new show to keep working.', {code: 'show_deleted'});
+  }
+  /**
+   * Owner only. Soft-deletes a show and every episode in it (see `deleteEpisode`): all or nothing, so
+   * an episode with running or uncertain work refuses the whole delete. Episode history, receipts and
+   * activity are kept; reserved but unsubmitted lines are released.
+   */
+  deleteShow(id: string) {
+    return this.store.db
+      .transaction(() => {
+        const prior = this.store.db.query('SELECT deleted,episodes FROM show_tombstones WHERE show=?').get(id) as {
+          deleted: number;
+          episodes: string;
+        } | null;
+        if (prior)
+          return {
+            showId: id,
+            deleted: true,
+            deletedAt: prior.deleted,
+            episodes: JSON.parse(prior.episodes),
+            replayed: true,
+          };
+        const show = this.show(id);
+        const live = this.store.db
+          .query(
+            "SELECT e.id FROM episodes e WHERE json_extract(e.data,'$.show.id')=? AND NOT EXISTS (SELECT 1 FROM episode_tombstones t WHERE t.episode=e.id) ORDER BY e.rowid",
+          )
+          .all(id) as {id: string}[];
+        const episodes: string[] = [];
+        let released = 0;
+        for (const {id: episode} of live) {
+          try {
+            released += this.deleteEpisode(episode, {actor: {owner: true}}).released.length;
+            episodes.push(episode);
+          } catch (error) {
+            if ((error as {code?: string}).code !== 'episode_busy') throw error;
+            const title = this.stored(episode).title;
+            throw new Conflict(
+              `“${title}” is still generating or has uncertain lines. Wait for it to finish (or cancel its queued tasks), then delete the show again. Nothing was deleted.`,
+              {code: 'show_busy', details: {episode}},
+            );
+          }
+        }
+        const now = Date.now();
+        this.store.db
+          .query('INSERT INTO show_tombstones VALUES (?,?,?,?,?,?)')
+          .run(id, now, 'owner', 'Owner', show.revision, JSON.stringify(episodes));
+        this.store.event(id, 'show_deleted');
+        return {showId: id, deleted: true, deletedAt: now, episodes, released, replayed: false};
+      })
+      .immediate();
+  }
+  show(id: string): Show {
+    const row = this.store.db.query('SELECT data FROM shows WHERE id=?').get(id) as {data: string} | null;
+    if (!row) throw new Error('Show not found.');
+    return readCast(JSON.parse(row.data));
+  }
+  /** Fish models allowed now: the live text_to_speech enum from the last tool discovery, else the known list. */
+  fishModels(): string[] {
+    const tool = this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech');
+    return fishModelChoices(tool?.inputSchema);
+  }
+  saveShow(raw: unknown): Show {
+    const input = showInput.parse(raw);
+    const names = input.cast.map(c => c.name.toLocaleLowerCase());
+    if (new Set(names).size !== names.length) throw new Error('Cast names must be unique.');
+    const models = input.cast.some(c => c.model !== undefined) ? this.fishModels() : [];
+    for (const member of input.cast)
+      if (member.model !== undefined) {
+        try {
+          assertFishModel(member.model, models);
+        } catch (error) {
+          throw new Error(`${member.name}: ${(error as Error).message}`);
+        }
+      }
+    return this.store.db.transaction(() => {
+      if (input.id) this.assertLiveShow(input.id);
+      const previous = input.id ? this.show(input.id) : undefined;
+      const renderWrapper =
+          input.renderWrapper === undefined ? previous?.renderWrapper : (input.renderWrapper ?? undefined),
+        checkLines = input.checkLines ?? previous?.checkLines,
+        duck = input.duck === undefined ? previous?.duck : input.duck === null ? undefined : defaultDuck(input.duck),
+        musicLevel = input.musicLevel === undefined ? previous?.musicLevel : (input.musicLevel ?? undefined),
+        adPolicy =
+          input.adPolicy === undefined
+            ? previous?.adPolicy
+            : input.adPolicy === null
+              ? undefined
+              : mergeAdPolicy(previous?.adPolicy, input.adPolicy),
+        agentsMaySelectPronunciations = input.agentsMaySelectPronunciations ?? previous?.agentsMaySelectPronunciations;
+      if (
+        previous &&
+        previous.name === input.name &&
+        JSON.stringify(previous.cast) === JSON.stringify(input.cast) &&
+        JSON.stringify(previous.renderWrapper ?? null) === JSON.stringify(renderWrapper ?? null) &&
+        (previous.checkLines ?? false) === (checkLines ?? false) &&
+        JSON.stringify(previous.duck ?? null) === JSON.stringify(duck ?? null) &&
+        JSON.stringify(previous.musicLevel ?? null) === JSON.stringify(musicLevel ?? null) &&
+        JSON.stringify(previous.adPolicy ?? null) === JSON.stringify(adPolicy ?? null) &&
+        (previous.agentsMaySelectPronunciations ?? true) === (agentsMaySelectPronunciations ?? true)
+      )
+        return previous;
+      if (previous && previous.revision !== input.expectedRevision)
+        throw new Error(
+          'Show conflict: the cloud cast changed. Read it and reconcile before saving. Your existing episode snapshot is unchanged.',
+        );
+      const show: Show = {
+        id: input.id || crypto.randomUUID(),
+        revision: (previous?.revision || 0) + 1,
+        name: input.name,
+        cast: input.cast,
+        ...(renderWrapper ? {renderWrapper} : {}),
+        ...(checkLines === undefined ? {} : {checkLines}),
+        ...(duck ? {duck} : {}),
+        ...(musicLevel ? {musicLevel} : {}),
+        ...(adPolicy ? {adPolicy} : {}),
+        ...(agentsMaySelectPronunciations === undefined ? {} : {agentsMaySelectPronunciations}),
+      };
+      this.store.db
+        .query('INSERT OR REPLACE INTO shows VALUES (?,?,?)')
+        .run(show.id, show.revision, JSON.stringify(show));
+      this.store.event(show.id, 'show_saved');
+      return show;
+    })();
+  }
+  /**
+   * The owner's show settings without resending the cast (the app's settings controls): adPolicy and
+   * agentsMaySelectPronunciations, under the same omit-keeps / null-resets rules as save_show.
+   */
+  saveShowSettings(id: string, raw: unknown): Show {
+    const input = z
+      .object({
+        expectedRevision: z.number().int().nonnegative().optional(),
+        adPolicy: adPolicyInput.nullable().optional(),
+        agentsMaySelectPronunciations: z.boolean().optional(),
+      })
+      .strict()
+      .parse(raw);
+    const show = this.show(id);
+    if (input.expectedRevision !== undefined && input.expectedRevision !== show.revision)
+      throw new Conflict('The show changed. Refresh it and try again.', {details: {revision: show.revision}});
+    return this.saveShow({
+      id,
+      expectedRevision: show.revision,
+      name: show.name,
+      cast: show.cast,
+      ...(input.adPolicy === undefined ? {} : {adPolicy: input.adPolicy}),
+      ...(input.agentsMaySelectPronunciations === undefined
+        ? {}
+        : {agentsMaySelectPronunciations: input.agentsMaySelectPronunciations}),
+    });
+  }
+  submitDraft(raw: unknown) {
+    const input = z
+      .object({
+        requestKey: z.string().min(1).max(128),
+        show: showInput,
+        title: z.string().trim().min(1).max(160),
+        script: z.string().min(1).max(1000000),
+        pause: z.number().min(0).max(10),
+      })
+      .strict()
+      .parse(raw);
+    return this.store.db.transaction(() => {
+      const previous = this.store.db.query('SELECT id FROM episodes WHERE request_key=?').get(input.requestKey) as {
+        id: string;
+      } | null;
+      if (previous) {
+        const ep = this.episode(previous.id);
+        if (
+          ep.title !== input.title ||
+          ep.script !== input.script ||
+          ep.pause !== input.pause ||
+          ep.show.name !== input.show.name ||
+          JSON.stringify(ep.show.cast) !== JSON.stringify(input.show.cast)
+        )
+          throw new Error('Draft request key belongs to different content. Save a new draft revision.');
+        return ep;
+      }
+      const show = this.saveShow(input.show);
+      return this.prepare({
+        requestKey: input.requestKey,
+        showId: show.id,
+        title: input.title,
+        script: input.script,
+        pause: input.pause,
+      });
+    })();
+  }
+  prepare(raw: unknown): ReturnType<Production['episode']> {
+    const input = episodeInput.parse(raw);
+    const previous = this.store.db.query('SELECT data FROM episodes WHERE request_key=?').get(input.requestKey) as {
+      data: string;
+    } | null;
+    if (previous) {
+      const ep = JSON.parse(previous.data) as Episode;
+      if (
+        ep.show.id !== input.showId ||
+        ep.title !== input.title ||
+        ep.script !== input.script ||
+        ep.pause !== input.pause ||
+        ep.adBreakGap !== input.adBreakGap ||
+        JSON.stringify(ep.cues ?? null) !== JSON.stringify(input.cues ?? null) ||
+        JSON.stringify(ep.duck ?? null) !== JSON.stringify(input.duck ? defaultDuck(input.duck) : null) ||
+        JSON.stringify(ep.musicLevel ?? null) !== JSON.stringify(input.musicLevel ?? null)
+      ) {
+        if (ep.revision > 1)
+          throw new Conflict(
+            `This request key's draft was updated in place (now revision ${ep.revision}). Read it with get_episode, or use a new draft key.`,
+            {code: 'draft_updated', details: {episodeId: ep.id, revision: ep.revision}},
+          );
+        throw new Error('This draft request key already belongs to different content. Use a new draft key.');
+      }
+      return this.episode(ep.id);
+    }
+    this.assertLiveShow(input.showId);
+    const ep: Episode = {
+      id: crypto.randomUUID(),
+      requestKey: input.requestKey,
+      show: this.show(input.showId),
+      title: input.title,
+      script: input.script,
+      pause: input.pause,
+      revision: 1,
+      created: Date.now(),
+      pronunciations: this.pronunciationSnapshot(input.showId),
+      ...(input.adBreakGap === undefined ? {} : {adBreakGap: input.adBreakGap}),
+      ...(input.cues === undefined ? {} : {cues: input.cues}),
+      ...(input.duck === undefined ? {} : {duck: defaultDuck(input.duck)}),
+      ...(input.musicLevel === undefined ? {} : {musicLevel: input.musicLevel}),
+    };
+    this.store.db.query('INSERT INTO episodes VALUES (?,?,?)').run(ep.id, ep.requestKey, JSON.stringify(ep));
+    this.store.event(ep.id, 'episode_prepared');
+    return this.episode(ep.id);
+  }
+  /**
+   * Round 4: updates a draft in place (nothing queued or reserved yet) and bumps its revision. The cast,
+   * render wrapper and captured pronunciations are snapshotted again, as a new prepare would. Refused
+   * with `episode_not_draft` once generation has started. Replaying an update that already applied
+   * (same content, expectedRevision one behind) returns the episode unchanged.
+   */
+  updateDraft(raw: unknown): ReturnType<Production['episode']> {
+    const input = draftUpdateInput.parse(raw);
+    return this.store.db
+      .transaction(() => {
+        const stored = this.stored(input.episodeId);
+        if (input.requestKey !== undefined && input.requestKey !== stored.requestKey)
+          throw new Invalid(
+            'requestKey must be the draft’s own prepare key when updating it by episodeId; omit it to update.',
+            {code: 'request_key_mismatch'},
+          );
+        if (input.showId !== undefined && input.showId !== stored.show.id)
+          throw new Invalid('A draft cannot move to another show. Prepare a new episode in that show.', {
+            code: 'show_mismatch',
+          });
+        const queued = (
+          this.store.db.query('SELECT COUNT(*) AS n FROM episode_lines WHERE episode=?').get(stored.id) as {n: number}
+        ).n;
+        if (queued)
+          throw new Conflict(
+            `Generation has started (${queued} ${queued === 1 ? 'line' : 'lines'} queued or generated), so this episode is no longer a draft. Change lines with request_line_retake, or prepare a new episode.`,
+            {code: 'episode_not_draft', details: {queuedLines: queued}},
+          );
+        this.assertLiveShow(stored.show.id);
+        const pick = <K extends 'adBreakGap' | 'cues' | 'duck' | 'musicLevel'>(
+          key: K,
+          value: Episode[K] | null | undefined,
+        ) => (value === undefined ? stored[key] : (value ?? undefined));
+        const content = {
+          title: input.title ?? stored.title,
+          script: input.script ?? stored.script,
+          pause: input.pause ?? stored.pause,
+          adBreakGap: pick('adBreakGap', input.adBreakGap),
+          cues: pick('cues', input.cues),
+          duck: input.duck === undefined ? stored.duck : input.duck === null ? undefined : defaultDuck(input.duck),
+          musicLevel: pick('musicLevel', input.musicLevel),
+        };
+        const {
+          revision: _r,
+          created: _c,
+          show: _s,
+          pronunciations: _p,
+          musicRefs: _m,
+          id: _i,
+          requestKey: _k,
+          ...was
+        } = stored;
+        const same = stableJSON(content) === stableJSON(was);
+        if (stored.revision !== input.expectedRevision) {
+          if (same && stored.revision === input.expectedRevision + 1) return this.episode(stored.id);
+          throw new Conflict('The draft changed since you read it. Read it again (get_episode) and retry.', {
+            details: {revision: stored.revision},
+          });
+        }
+        const show = this.show(stored.show.id),
+          pronunciations = this.pronunciationSnapshot(show.id);
+        if (
+          same &&
+          JSON.stringify(show) === JSON.stringify(stored.show) &&
+          JSON.stringify(pronunciations) === JSON.stringify(stored.pronunciations ?? [])
+        )
+          return this.episode(stored.id);
+        const next: Episode = {
+          id: stored.id,
+          requestKey: stored.requestKey,
+          show,
+          title: content.title,
+          script: content.script,
+          pause: content.pause,
+          revision: stored.revision + 1,
+          created: stored.created,
+          pronunciations,
+          ...(content.adBreakGap === undefined ? {} : {adBreakGap: content.adBreakGap}),
+          ...(content.cues === undefined ? {} : {cues: content.cues}),
+          ...(content.duck === undefined ? {} : {duck: content.duck}),
+          ...(content.musicLevel === undefined ? {} : {musicLevel: content.musicLevel}),
+        };
+        this.store.db.query('UPDATE episodes SET data=? WHERE id=?').run(JSON.stringify(next), next.id);
+        this.store.event(next.id, 'episode_updated');
+        return this.episode(next.id);
+      })
+      .immediate();
+  }
+  private stored(id: string): Episode {
+    const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string} | null;
+    if (!row) throw new Error('Episode not found.');
+    if (this.store.db.query('SELECT 1 FROM episode_tombstones WHERE episode=?').get(id))
+      throw new NotFound('This episode was deleted. Its receipts and activity are kept for audit.', {
+        code: 'episode_deleted',
+      });
+    const episode = JSON.parse(row.data) as Episode;
+    return {...episode, show: readCast(episode.show)};
+  }
+  /** The script plan with cues: music resolves against the live library until generation freezes it. */
+  private plan(episode: Episode) {
+    const library = episode.musicRefs
+      ? Object.entries(episode.musicRefs).map(([ref, id]) => ({id, title: ref}))
+      : (this.music?.references() ?? []);
+    return planScript(episode.script, episode.show.cast, {
+      cues: episode.cues,
+      library,
+      duck: episode.duck ?? episode.show.duck,
+      pvcVoices: this.store.fishPvcVoices(),
+      pronunciations: episode.pronunciations || [],
+      wrapper: episode.show.renderWrapper ?? null,
+    });
+  }
+  /** Retained records for the music the plan's cues cite (src, peaks, credit and verified audio). */
+  private cueMusic(plan: ReturnType<Production['plan']>) {
+    const ids = [...new Set(plan.cues.flatMap(c => (c.music?.id ? [c.music.id] : [])))];
+    return ids.flatMap(id => {
+      const record = this.music?.record(id);
+      return record ? [record] : [];
+    });
+  }
+  episode(id: string) {
+    const episode = this.stored(id),
+      plan = this.plan(episode),
+      music = this.cueMusic(plan),
+      titles = new Map(music.map(m => [m.id, m.credit.title]));
+    const rows = this.store.db.query('SELECT line,job FROM episode_lines WHERE episode=?').all(id) as {
+      line: string;
+      job: string;
+    }[];
+    const lines = plan.lines.map(line => {
+      const row = rows.find(r => r.line === line.id),
+        job = row ? this.store.job(row.job) : undefined;
+      const take = job ? this.takes.current(job.id) : undefined;
+      const original = this.store.db
+        .query(
+          "SELECT j.id,t.text FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=? AND t.line=? AND j.status='succeeded' ORDER BY t.created,t.rowid LIMIT 1",
+        )
+        .get(id, line.id) as {id: string; text: string} | null;
+      const firstAttempt =
+        original ??
+        (this.store.db.query('SELECT id FROM jobs WHERE request_key=?').get(`episode:${id}:${line.id}`) as {
+          id: string;
+          text?: string;
+        } | null);
+      const provider = episode.show.cast.find(c => c.name === line.speaker)?.provider ?? 'fish';
+      let sent: unknown;
+      try {
+        sent = job ? JSON.parse(job.args).text : undefined;
+      } catch {}
+      return {
+        ...line,
+        provider,
+        /** The text Fish receives (wrapper and respellings applied): the job's, else a preview. */
+        sentText:
+          provider !== 'fish'
+            ? ''
+            : typeof sent === 'string'
+              ? sent
+              : sentFishText(take?.text || line.text, episode.show.renderWrapper, episode.pronunciations || []),
+        originalJobId: firstAttempt?.id || '',
+        originalText: firstAttempt?.text ?? line.text,
+        text: take?.text || line.text,
+        direction: take?.direction || '',
+        jobId: job?.id || '',
+        status: job?.status || 'draft',
+        error: job?.error || '',
+        project: job?.status === 'succeeded' ? JSON.parse(job.result!).project : null,
+        /** The earlier job whose audio this line reuses (R3a take reuse); null when Fish generated it. */
+        reusedFrom: this.store.reusedFrom(job),
+      };
+    });
+    const reuse = this.reuseEstimate(episode, lines),
+      textLimit = this.perCallTextLimit(),
+      sentIssues = lines.flatMap(l =>
+        l.provider === 'fish' && !l.jobId ? sentTextIssues(l.sentText, `Line ${l.id} (${l.speaker})`, textLimit) : [],
+      );
+    // `partial` (round 4): generation queued only some lines and every queued line has finished.
+    const status =
+      rows.length === 0
+        ? 'draft'
+        : lines.some(l => ['needs_review', 'held'].includes(l.status))
+          ? 'needs_review'
+          : lines.some(l => l.status === 'failed')
+            ? 'failed'
+            : lines.every(l => l.status === 'succeeded')
+              ? 'ready_for_review'
+              : lines.every(l => l.status === 'succeeded' || !rows.some(r => r.line === l.id))
+                ? 'partial'
+                : 'generating';
+    const creditLimit = this.store.fishLimit(),
+      showCreditLimit = this.store.showFishLimit(episode.show.id),
+      remaining = this.store.fishRemaining(episode.show.id);
+    const {holdReasons, reservedAdjustment, ...credits} = episodeCredits(
+      this,
+      {...episode, remaining, lines},
+      reuse.byLine,
+    );
+    const result = {
+      ...episode,
+      deliveries: (
+        this.store.db
+          .query('SELECT payload,created,id FROM episode_delivery_receipts WHERE episode=? ORDER BY created')
+          .all(id) as {payload: string; created: number; id: string}[]
+      ).map(r => ({...JSON.parse(r.payload), deliveryId: r.id, created: r.created})),
+      audioRevision: this.takes.revision(id),
+      status,
+      reserved: plan.reserved - reuse.savedCredits + reservedAdjustment,
+      ...credits,
+      reuse: {lines: reuse.lines, savedCredits: reuse.savedCredits},
+      creditLimit,
+      showCreditLimit,
+      remaining,
+      issues: [
+        ...plan.issues,
+        ...sentIssues,
+        ...plan.cues.flatMap(c =>
+          c.music?.id && !titles.has(c.music.id)
+            ? [`The music cue "${c.music.ref}" names a library track that is no longer retained.`]
+            : [],
+        ),
+      ],
+      cues: plan.cues.map(({origin: _, ...c}) =>
+        c.music?.id ? {...c, music: {...c.music, title: titles.get(c.music.id) ?? c.music.title}} : c,
+      ),
+      music,
+      appliedPronunciations: pronunciationPlan(
+        lines.map(l => ({id: l.id, text: l.text, provider: l.provider})),
+        episode.pronunciations || [],
+      ),
+      lines: lines.map(l => ({
+        ...l,
+        reusable: reuse.byLine.get(l.id) ?? null,
+        heldReason: holdReasons.get(l.id) ?? null,
+      })),
+      reviews: (
+        this.store.db.query('SELECT data FROM episode_reviews_v2 WHERE episode=? ORDER BY revision').all(id) as {
+          data: string;
+        }[]
+      ).map(r => JSON.parse(r.data)),
+      feedback: (
+        this.store.db.query('SELECT data FROM episode_feedback_v2 WHERE episode=? ORDER BY rowid').all(id) as {
+          data: string;
+        }[]
+      ).map(r => JSON.parse(r.data)),
+    };
+    const speechLoudness = this.speechLoudness(lines),
+      musicLevels = this.musicLevels(episode, plan, music, speechLoudness, {...result, speechLoudness});
+    return {
+      ...result,
+      speechLoudness,
+      musicLevels,
+      musicWarnings: musicLevels.flatMap(l =>
+        l.peak?.over
+          ? [
+              {
+                kind: 'music_peak_over_ceiling',
+                afterLine: l.afterLine,
+                ref: l.ref,
+                at: l.peak.at,
+                truePeak: l.peak.truePeak,
+                ceiling: l.peak.ceiling,
+                message: `The music cue "${l.ref}" (after line ${l.afterLine}) peaks at ${l.peak.truePeak} dBTP${l.peak.at === null ? '' : ` at ${l.peak.at}s`}, over the ${l.peak.ceiling} dBFS ceiling: lower its gain or level, or the master soft clip will shape it.`,
+              },
+            ]
+          : [],
+      ),
+      adBreaks: this.adBreaks(result, plan),
+      ...this.adSpacing(episode, result),
+    };
+  }
+  /** The speech average (LUFS) of every generated line, or null until each line's loudness is measured. */
+  private speechLoudness(lines: {jobId: string; status: string; project: {duration: number} | null}[]) {
+    if (!lines.length || lines.some(l => l.status !== 'succeeded' || !l.project)) return null;
+    return speechAverage(
+      lines.map(l => {
+        const measured = this.loudness.get('job:' + l.jobId);
+        return {duration: l.project!.duration, integrated: measured ? measured.integrated : undefined};
+      }),
+    );
+  }
+  /**
+   * The gain each music cue plays at and why (round 3 level matching): fixed, auto (from measured loudness, LU
+   * relative to the speech average under speech) or unmeasured (a level was asked for before loudness was known).
+   * Round 4: a bed's loop region (loop), the music-up move in each un-ducked [GAP] it plays (musicUps) and the
+   * placed music's loudest true peak (peak). Once every line has audio these come from the generated layout itself,
+   * so they are exactly what the app, the cloud seed and renders place; before that, from the cue alone.
+   */
+  private musicLevels(
+    episode: Episode,
+    plan: ReturnType<Production['plan']>,
+    music: NonNullable<ReturnType<MusicCatalog['record']>>[],
+    speechLoudness: number | null,
+    layout: Record<string, unknown> & {status: string},
+  ): ({
+    afterLine: number;
+    ref: string;
+    action: string;
+    trackId: string | null;
+    loop: LoopChoice | null;
+    musicUps: MusicUpReport[];
+    peak: PeakReport | null;
+  } & CueLevel)[] {
+    const records = new Map(music.map(m => [m.id, m])),
+      defaults = episode.musicLevel ?? episode.show.musicLevel ?? null,
+      duck = episode.duck ?? episode.show.duck ?? CUE_DUCK,
+      placed: MusicCueReport[] = [];
+    if (layout.status === 'ready_for_review')
+      try {
+        episodeProject(layout, undefined, placed);
+      } catch {}
+    return plan.cues.flatMap((c, i) => {
+      const m = c.music;
+      if (!m || MOVE_ACTIONS.includes(m.action) || m.action === 'bed_stop') return [];
+      const record = m.id ? records.get(m.id) : undefined,
+        bed = m.action === 'bed_start',
+        known = placed[i],
+        loop = bed && record ? loopRegion(m, record) : null,
+        inPoint = m.inPoint ?? 0,
+        end = loop?.end ?? Math.min(m.outPoint ?? record?.duration ?? 0, record?.duration ?? 0);
+      return [
+        {
+          afterLine: c.afterLine,
+          ref: m.ref,
+          action: m.action,
+          trackId: record?.id ?? null,
+          ...(known?.level ??
+            cueLevel(m, bed, {
+              speech: speechLoudness,
+              track: record?.loudness?.integrated,
+              heard: record
+                ? spansLoudness(record.envelope, [
+                    [inPoint, bed ? end : Math.min(end, inPoint + (m.length ?? Infinity))],
+                  ])
+                : null,
+              defaults,
+              duck,
+            })),
+          loop: known?.loop ?? loop,
+          musicUps: known?.musicUps ?? [],
+          peak: known?.peak ?? null,
+        },
+      ];
+    });
+  }
+  /**
+   * Measures what level matching needs and is not measured yet: each generated line (`job:<id>`) and each cued
+   * music track (lazy backfill of imports made before round 3). Failures leave the level unmeasured.
+   */
+  async measureLoudness(id: string, options: {waitMs?: number} = {}) {
+    // R4 (gap 11): every missing measurement starts at once (bounded service-wide by `measureSlots`) and a
+    // read waits at most `waitMs` for them; the rest finish in the background and show up on a later read.
+    const ep = this.episode(id),
+      tasks: Promise<unknown>[] = [];
+    for (const line of ep.lines)
+      if (line.status === 'succeeded' && line.jobId && !this.loudness.get('job:' + line.jobId))
+        tasks.push(this.loudness.ensure('job:' + line.jobId, join(this.store.dir, line.jobId + '.wav')));
+    for (const m of ep.music)
+      if (!m.loudness || !m.envelope) tasks.push(Promise.resolve(this.music?.ensureLoudness?.(m.id)));
+    let pending = tasks.length;
+    const all = Promise.allSettled(tasks.map(t => t.finally(() => pending--)));
+    if (options.waitMs === undefined) await all;
+    else if (pending) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([all, new Promise(resolve => (timer = setTimeout(resolve, options.waitMs)))]);
+      clearTimeout(timer);
+    }
+    return {pending};
+  }
+  /**
+   * Ad-break spacing (R3 item 6): the program segments between ad breaks and non-blocking warnings
+   * under the live show's adPolicy (else the episode snapshot's, else the defaults). Exact once every
+   * line has audio (the generated layout); before that, lines without audio are estimated from the
+   * voice's generated history (words per minute), else 150 wpm, and laid out with the real pauses,
+   * gaps, ad-break gaps and music cues.
+   */
+  private adSpacing(
+    episode: Episode,
+    result: {
+      status: string;
+      lines: {id: string; speaker: string; text: string; status: string; project: any}[];
+    } & Record<string, unknown>,
+  ) {
+    let policy = effectiveAdPolicy(episode.show.adPolicy);
+    try {
+      policy = effectiveAdPolicy(this.show(episode.show.id).adPolicy);
+    } catch {}
+    const rates = new Map<string, {wpm: number; source: 'history' | 'default'}>(),
+      estimated = result.status !== 'ready_for_review',
+      none = {adPolicy: policy, adSegments: [], adSegmentsEstimated: estimated, warnings: []};
+    // Without an [AD BREAK] there is nothing to space (and no reason to read voice history).
+    if (
+      !result.lines.length ||
+      !((result.cues as {kind?: string}[] | undefined) ?? []).some(c => c.kind === 'ad_break')
+    )
+      return none;
+    const rate = (speaker: string) => {
+      if (!rates.has(speaker)) rates.set(speaker, this.speechRate(episode.show.cast.find(c => c.name === speaker)));
+      return rates.get(speaker)!;
+    };
+    const lines = result.lines.map(l => {
+      const real = l.status === 'succeeded' && typeof l.project?.duration === 'number' && l.project.duration > 0;
+      return {
+        ...l,
+        jobId: real ? (l as any).jobId : ESTIMATE_JOB,
+        originalJobId: real ? (l as any).originalJobId || (l as any).jobId : ESTIMATE_JOB,
+        project: {
+          ...(real ? l.project : {}),
+          duration: real
+            ? l.project.duration
+            : Math.min(7000, Math.max(0.5, (speechWords(l.text).length / rate(l.speaker).wpm) * 60)),
+          peaks: real && Array.isArray(l.project.peaks) ? l.project.peaks : [0],
+        },
+      };
+    });
+    const layout = (withMusic: boolean) =>
+      episodeProject({
+        ...result,
+        status: 'ready_for_review',
+        lines,
+        ...(withMusic ? {} : {cues: ((result.cues as any[]) ?? []).filter(c => c.kind !== 'music'), music: []}),
+      });
+    let project: ReturnType<typeof episodeProject>,
+      musicCounted = true;
+    try {
+      project = layout(true);
+    } catch {
+      try {
+        project = layout(false);
+        musicCounted = false;
+      } catch {
+        return none;
+      }
+    }
+    const breaks = (project.markers ?? []).filter(m => m.kind === 'ad_break').map(m => m.at),
+      byId = new Map(project.segments.map(s => [s.id, s])),
+      natural = naturalSeams((result.cues as SeamCue[] | undefined) ?? []),
+      seams: Seam[] = lines.slice(0, -1).flatMap((l, i) => {
+        const seg = byId.get(l.id);
+        return seg ? [{at: seg.end, afterLine: i + 1, ...natural.get(i + 1)}] : [];
+      });
+    return {
+      adPolicy: policy,
+      adSegments: breaks.length ? adSegments(project.duration, breaks) : [],
+      adSegmentsEstimated: estimated,
+      ...(estimated
+        ? {
+            speechRates: [...rates.entries()].map(([speaker, r]) => ({speaker, ...r})),
+            estimatedDuration: Math.round(project.duration * 10) / 10,
+            ...(musicCounted ? {} : {estimateNote: 'Music cues that are not resolved yet are not counted.'}),
+          }
+        : {}),
+      warnings: adWarnings(project.duration, breaks, policy, seams, estimated),
+    };
+  }
+  /** The ad-break policy for an episode's renders: its live show's, else the snapshot's, else the defaults. */
+  adPolicyFor(episodeId: string): AdPolicy {
+    const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(episodeId) as {data: string} | null;
+    const snapshot = row ? (JSON.parse(row.data) as Episode).show : undefined;
+    try {
+      return effectiveAdPolicy(snapshot ? this.show(snapshot.id).adPolicy : undefined);
+    } catch {
+      return effectiveAdPolicy(snapshot?.adPolicy);
+    }
+  }
+  /**
+   * A cast member's speaking rate (words per minute) from the voice's retained generations: words in the
+   * text sent over seconds of audio returned, over its newest 300 successful jobs (≥ 20 s of audio),
+   * else 150 wpm scaled by the member's speed.
+   */
+  speechRate(member?: CastMember): {wpm: number; source: 'history' | 'default'} {
+    const fallback = {wpm: Math.round(DEFAULT_WPM * (member?.speed ?? 1)), source: 'default' as const};
+    if (!member?.voiceId || (member.provider ?? 'fish') !== 'fish') return fallback;
+    const rows = this.store.db
+      .query(
+        "SELECT args,result FROM jobs WHERE status='succeeded' AND instr(args,?)>0 ORDER BY created DESC LIMIT 300",
+      )
+      .all(JSON.stringify(member.voiceId)) as {args: string; result: string | null}[];
+    let words = 0,
+      seconds = 0;
+    for (const row of rows)
+      try {
+        const args = JSON.parse(row.args) as Record<string, unknown>,
+          duration = JSON.parse(row.result ?? 'null')?.project?.duration;
+        if (!Object.values(args).includes(member.voiceId) || typeof args.text !== 'string') continue;
+        if (typeof duration !== 'number' || duration <= 0) continue;
+        words += speechWords(args.text).length;
+        seconds += duration;
+      } catch {}
+    if (seconds < 20 || !words) return fallback;
+    return {wpm: Math.round(Math.min(260, Math.max(80, (words / seconds) * 60))), source: 'history'};
+  }
+  /**
+   * Ad breaks as points: each [AD BREAK] cue's label, the spoken lines before it and, once every line has
+   * audio, its time in the generated layout (the middle of its gap); null until then.
+   */
+  private adBreaks(
+    episode: Record<string, unknown> & {status: string},
+    plan: ReturnType<Production['plan']>,
+  ): {at: number | null; label: string; afterLine: number}[] {
+    const planned = plan.cues.filter(c => c.kind === 'ad_break');
+    if (!planned.length) return [];
+    let times: number[] = [];
+    if (episode.status === 'ready_for_review')
+      try {
+        times = (episodeProject(episode).markers ?? []).filter(m => m.kind === 'ad_break').map(m => m.at);
+      } catch {
+        times = [];
+      }
+    return planned.map((c, i) => ({at: times[i] ?? null, label: c.label, afterLine: c.afterLine}));
+  }
+  /**
+   * R3a take reuse, as generate_episode will apply it: for a draft, each Fish line whose exact arguments
+   * (built with the last discovered Fish schema) match a succeeded take of this show, and the credits its
+   * estimate no longer needs. After generation: the lines that did reuse audio. Without a known Fish
+   * schema the draft estimate assumes no reuse (generation still checks).
+   */
+  private reuseEstimate(
+    episode: Episode,
+    lines: {
+      id: string;
+      speaker: string;
+      text: string;
+      provider: string;
+      sentText: string;
+      jobId: string;
+      reusedFrom: string | null;
+    }[],
+  ): {lines: number; savedCredits: number; byLine: Map<string, string>} {
+    const byLine = new Map<string, string>(),
+      pvc = this.store.fishPvcVoices();
+    let saved = 0;
+    const estimate = (line: (typeof lines)[number]) => {
+      const voice = episode.show.cast.find(c => c.name === line.speaker)?.voiceId ?? '';
+      return fishCreditEstimate(Buffer.byteLength(line.sentText, 'utf8'), pvc.has(voice));
+    };
+    if (lines.some(l => l.jobId)) {
+      for (const line of lines)
+        if (line.reusedFrom) {
+          byLine.set(line.id, line.reusedFrom);
+          saved += estimate(line);
+        }
+      return {lines: byLine.size, savedCredits: saved, byLine};
+    }
+    const schema = this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech')?.inputSchema;
+    if (!schema) return {lines: 0, savedCredits: 0, byLine};
+    for (const line of lines) {
+      if (line.provider !== 'fish') continue;
+      const member = episode.show.cast.find(c => c.name === line.speaker);
+      if (!member) continue;
+      try {
+        const args = speechArguments(
+            line.text,
+            member,
+            schema as Record<string, any>,
+            episode.pronunciations || [],
+            episode.show.renderWrapper ?? null,
+          ),
+          source = this.store.reusableFish(args, episode.show.id);
+        if (source) {
+          byLine.set(line.id, source.reusedFrom);
+          saved += estimate(line);
+        }
+      } catch {}
+    }
+    return {lines: byLine.size, savedCredits: saved, byLine};
+  }
+  agentEpisode(id: string) {
+    const episode = this.episode(id);
+    // One query: every take's credits, so agents can total spend without a list_line_takes call per line.
+    const takes = this.store.db
+      .query(
+        'SELECT t.line,t.job,j.status,j.reserved,j.quoted,j.charged,j.result,j.error FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=?',
+      )
+      .all(id) as {
+      line: string;
+      job: string;
+      status: string;
+      reserved: number;
+      quoted: number | null;
+      charged: number | null;
+      result: string | null;
+      error: string | null;
+    }[];
+    const byJob = new Map(takes.map(t => [t.job, t])),
+      takesCharged = new Map<string, number>(),
+      takeCount = new Map<string, number>();
+    for (const t of takes) {
+      takesCharged.set(t.line, (takesCharged.get(t.line) ?? 0) + (t.charged ?? 0));
+      takeCount.set(t.line, (takeCount.get(t.line) ?? 0) + 1);
+    }
+    return {
+      ...episode,
+      charged: takes.reduce((sum, t) => sum + (t.charged ?? 0), 0),
+      music: episode.music.map(m => ({
+        id: m.id,
+        title: m.credit.title,
+        source: m.credit.catalog === 'owner' ? 'owner' : 'openverse',
+        duration: m.duration,
+        loudness: m.loudness?.integrated ?? null,
+      })),
+      lines: episode.lines.map(line => ({
+        id: line.id,
+        speaker: line.speaker,
+        text: line.text,
+        originalText: line.originalText,
+        sentText: line.sentText,
+        direction: line.direction,
+        jobId: line.jobId,
+        status: line.status,
+        ...(line.status === 'held' ? {heldReason: line.heldReason} : {}),
+        error: line.error,
+        ...(line.status === 'failed'
+          ? {
+              providerError: this.takes.providerError(
+                line.jobId,
+                byJob.get(line.jobId)?.result ?? null,
+                byJob.get(line.jobId)?.error ?? line.error,
+              ),
+            }
+          : {}),
+        reserved: byJob.get(line.jobId)?.reserved ?? 0,
+        quoted: byJob.get(line.jobId)?.quoted ?? null,
+        charged: byJob.get(line.jobId)?.charged ?? null,
+        takeCount: takeCount.get(line.id) ?? 0,
+        takesCharged: takesCharged.get(line.id) ?? 0,
+        reusedFrom: line.reusedFrom,
+        ...(line.status === 'draft' ? {reusable: line.reusable} : {}),
+        duration: line.project?.duration || 0,
+        audioPath: line.jobId ? `/v1/audio/${line.jobId}` : '',
+      })),
+    };
+  }
+  /**
+   * Episode summaries, newest first, from one query (no per-episode or per-line lookups).
+   * With no options this is every episode, as before. `before` is the last episode id of the previous page.
+   */
+  list({limit, before}: {limit?: number; before?: string} = {}): EpisodeSummary[] {
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 1000))
+      throw new Error('Episode page size must be 1–1,000.');
+    const params: number[] = [];
+    let where = '';
+    if (before !== undefined) {
+      const cursor = this.store.db.query('SELECT rowid AS seq FROM episodes WHERE id=?').get(before) as {
+        seq: number;
+      } | null;
+      if (!cursor) throw new Error('Invalid episode page.');
+      where = ' AND e.rowid<?';
+      params.push(cursor.seq);
+    }
+    where = ' WHERE NOT EXISTS (SELECT 1 FROM episode_tombstones t WHERE t.episode=e.id)' + where;
+    if (limit !== undefined) params.push(limit);
+    const rows = this.store.db
+      .query(
+        `SELECT e.id,e.data,(SELECT json_group_array(json_array(l.line,j.status)) FROM episode_lines l LEFT JOIN jobs j ON j.id=l.job WHERE l.episode=e.id) AS lines,(SELECT value FROM settings WHERE key='${FISH_PVC_VOICES}') AS pvc FROM episodes e${where} ORDER BY e.rowid DESC${limit === undefined ? '' : ' LIMIT ?'}`,
+      )
+      .all(...params) as {id: string; data: string; lines: string; pvc: string | null}[];
+    // Read in the same query (one query per page): voices whose dry-run quotes showed a PVC surcharge.
+    const pvcVoices = new Set<string>(rows[0]?.pvc ? JSON.parse(rows[0].pvc) : []);
+    return rows.map(row => {
+      const e = JSON.parse(row.data) as Episode,
+        jobs = JSON.parse(row.lines) as [string, string | null][];
+      const plan = planScript(e.script, e.show.cast, {
+          pvcVoices,
+          pronunciations: e.pronunciations || [],
+          wrapper: e.show.renderWrapper ?? null,
+        }),
+        statusOf = new Map(jobs.map(([line, status]) => [line, status || 'draft']));
+      const statuses = plan.lines.map(line => statusOf.get(line.id) ?? 'draft'),
+        // Round 4: lines a partial generation has not queued (no line row at all).
+        unqueued = plan.lines.some(line => !statusOf.has(line.id));
+      // Mirrors episode(): the same status precedence over the planned lines.
+      const status =
+        jobs.length === 0
+          ? 'draft'
+          : statuses.some(s => s === 'needs_review' || s === 'held')
+            ? 'needs_review'
+            : statuses.some(s => s === 'failed')
+              ? 'failed'
+              : statuses.every(s => s === 'succeeded')
+                ? 'ready_for_review'
+                : unqueued && plan.lines.every(l => !statusOf.has(l.id) || statusOf.get(l.id) === 'succeeded')
+                  ? 'partial'
+                  : 'generating';
+      return {
+        id: row.id,
+        title: e.title,
+        showId: e.show.id,
+        showName: e.show.name,
+        status,
+        lineCount: plan.lines.length,
+        completed: statuses.filter(s => s === 'succeeded').length,
+        reserved: plan.reserved,
+        created: e.created,
+      };
+    });
+  }
+  /**
+   * Generates a prepared draft. `reuseTakes` (default true): a Fish line whose exact arguments match a
+   * succeeded take of this show reuses that audio for 0 credits (`reusedFrom`) instead of calling Fish.
+   * Round 4: each line reserves a fresh cached dry-run quote of its exact arguments when there is one,
+   * else its offline estimate. Refuses with `insufficient_credits` (needed vs available) unless the
+   * selection fits; `lines` {from, to} or `maxCredits` generate part of the episode (status `partial`),
+   * and calling again generates lines not queued yet. Already queued lines are never queued twice.
+   */
+  async generate(
+    id: string,
+    revision: number,
+    options: {reuseTakes?: boolean; lines?: LineRange; maxCredits?: number} = {},
+  ) {
+    const episode = this.episode(id),
+      reuseTakes = options.reuseTakes !== false;
+    if (episode.revision !== revision) throw new Error('Episode revision changed. Review the latest draft.');
+    const rows = new Set(
+        (this.store.db.query('SELECT line FROM episode_lines WHERE episode=?').all(id) as {line: string}[]).map(
+          r => r.line,
+        ),
+      ),
+      open = episode.lines.filter(line => !rows.has(line.id));
+    if (!open.length) return episode;
+    // Repeating a partial call whose lines are all queued already is a no-op, like a full one.
+    const range = options.lines,
+      inRange = (line: {id: string}) => !range || (Number(line.id) >= range.from && Number(line.id) <= range.to);
+    if (range && episode.lines.some(inRange) && !open.some(inRange)) return episode;
+    if (episode.issues.length) throw new Error(episode.issues.join(' '));
+    const fishLines = open.filter(
+      line => (episode.show.cast.find(c => c.name === line.speaker)?.provider ?? 'fish') === 'fish',
+    );
+    const tool = fishLines.length ? (await this.fish.tools()).find(t => t.name === 'text_to_speech') : undefined;
+    if (fishLines.length && !tool)
+      throw new Error('Fish text_to_speech is unavailable. Connect Fish and refresh its schema.');
+    const validate = tool ? compiledValidator(tool.inputSchema) : null,
+      billedFields = fishBilledFields(tool?.inputSchema),
+      pvc = this.store.fishPvcVoices();
+    const prepared = open.map(line => {
+      const member = episode.show.cast.find(c => c.name === line.speaker)!;
+      if ((member.provider ?? 'fish') !== 'fish') {
+        if (!this.providers) throw new Error('This service has no installed dollar speech provider.');
+        return {line, member, args: null, quote: undefined, cost: 0};
+      }
+      const args = speechArguments(
+        line.text,
+        member,
+        tool!.inputSchema,
+        episode.pronunciations || [],
+        episode.show.renderWrapper ?? null,
+      );
+      if (!validate!(args))
+        throw new Error(`Fish rejected the planned arguments for ${line.speaker}: ${JSON.stringify(validate!.errors)}`);
+      const quote = cachedQuote(this.store.db, args),
+        reused = reuseTakes && !!this.store.reusableFish(args, episode.show.id),
+        cost = reused ? 0 : (quote ?? fishCallEstimate(args, {billedFields, pvc: pvc.has(fishVoiceOf(args))}));
+      return {line, member, args, quote, cost};
+    });
+    const selected = selectLines(prepared, options, episode.remaining, (needed, available, lines) =>
+      insufficientCredits(needed, available, {
+        lines,
+        creditLimit: episode.creditLimit,
+        showCreditLimit: episode.showCreditLimit,
+        partial: options.maxCredits !== undefined,
+      }),
+    );
+    this.store.db.transaction(() => {
+      // A concurrent call may have queued some of these lines already: never queue a line twice.
+      const queued = new Set(
+        (this.store.db.query('SELECT line FROM episode_lines WHERE episode=?').all(id) as {line: string}[]).map(
+          r => r.line,
+        ),
+      );
+      const refs = Object.fromEntries(episode.cues.flatMap(c => (c.music?.id ? [[c.music.ref, c.music.id]] : [])));
+      if (!queued.size && Object.keys(refs).length) {
+        // Freeze music references so later library imports never re-point a generated episode's cues.
+        const stored = this.stored(id);
+        this.store.db
+          .query('UPDATE episodes SET data=? WHERE id=?')
+          .run(JSON.stringify({...stored, musicRefs: refs}), id);
+      }
+      const added: string[] = [];
+      for (const {line, member, args, quote} of selected) {
+        if (queued.has(line.id)) continue;
+        const key = `episode:${id}:${line.id}`,
+          job = args
+            ? this.store.enqueue(args, key, undefined, {
+                billedFields,
+                show: episode.show.id,
+                reuse: reuseTakes,
+                quote,
+              })
+            : this.providers!.enqueue(id, line.id, key, line.text, member, '', episode.pronunciations || []);
+        this.store.db.query('INSERT INTO episode_lines VALUES (?,?,?)').run(id, line.id, job.id);
+        this.takes.record(id, line.id, job.id, line.text, '');
+        added.push(line.id);
+      }
+      if (!added.length) return;
+      this.store.event(id, 'episode_queued');
+      const left = open.filter(l => !queued.has(l.id) && !added.includes(l.id)).map(l => l.id);
+      if (left.length)
+        this.store.db.query('INSERT INTO agent_activity(episode,kind,target,data,created) VALUES (?,?,?,?,?)').run(
+          id,
+          'generation_partial',
+          id,
+          JSON.stringify({
+            queued: added,
+            notQueued: left,
+            ...(options.lines ? {lines: options.lines} : {}),
+            ...(options.maxCredits === undefined ? {} : {maxCredits: options.maxCredits}),
+          }),
+          Date.now(),
+        );
+    })();
+    return this.episode(id);
+  }
+  resume(id: string) {
+    return this.store.db.transaction(() => {
+      const episode = this.episode(id);
+      if (episode.status === 'draft') throw new Error('Generate the reviewed draft first.');
+      const failed = episode.lines.filter(l => l.status === 'failed');
+      // Only continue already paid work with a retained task or audio URL. Never resubmit an ambiguous call.
+      const recover = failed.map(line => {
+        const job = this.store.job(line.jobId);
+        let hasAudio = false;
+        try {
+          const result = unpack(JSON.parse(job.result || 'null')),
+            payload = result?.data || result;
+          hasAudio = !!(payload?.audio_url || payload?.audio?.audio_url);
+        } catch {}
+        if (!hasAudio && !job.task_id)
+          throw new Error(
+            'A failed line has no recoverable result. Request and adopt a replacement take before resuming.',
+          );
+        return {job, status: hasAudio ? 'downloading' : 'waiting'};
+      });
+      if (episode.lines.some(l => l.status === 'needs_review'))
+        throw new Error(
+          'Inspect Fish history for uncertain submissions. Adopt a completed replacement take before resuming. No generation was resubmitted.',
+        );
+      for (const {job, status} of recover)
+        this.store.update(job.id, status, {retry_count: 0, next_attempt: 0, poll_started: Date.now()});
+      for (const line of episode.lines.filter(l => l.status === 'held'))
+        this.store.update(line.jobId, 'queued', {retry_count: 0, next_attempt: 0});
+      this.store.event(id, 'episode_resumed');
+      return this.episode(id);
+    })();
+  }
+  reconcileDelivery(id: string, raw: unknown) {
+    const input = z
+      .object({clientId: z.string().min(1).max(160), deliveryId: z.string().min(1).max(160), payload: z.unknown()})
+      .strict()
+      .parse(raw);
+    return this.store.db.transaction(() => {
+      const stored = this.store.db
+        .query('SELECT payload,created FROM episode_delivery_receipts WHERE episode=? AND client=? AND id=?')
+        .get(id, input.clientId, input.deliveryId) as {payload: string; created: number} | null;
+      if (stored) {
+        const parsed = feedbackInput.safeParse(input.payload);
+        if (stored.payload !== JSON.stringify(parsed.success ? parsed.data : input.payload))
+          return {status: 'retired', deliveryId: input.deliveryId, created: 0, conflict: true};
+        return {status: 'delivered', deliveryId: input.deliveryId, created: stored.created, conflict: false};
+      }
+      // Fence an absent ID atomically: even a delayed POST cannot deliver it later.
+      this.store.set(retiredKey(id, input.clientId, input.deliveryId), true);
+      return {status: 'retired', deliveryId: input.deliveryId, created: 0, conflict: false};
+    })();
+  }
+  feedback(id: string, raw: unknown) {
+    try {
+      this.stored(id);
+    } catch (error) {
+      if ((error as Error).message === 'Episode not found.') throw new DeliveryRejection('Episode not found.', 404);
+      throw error;
+    }
+    const input = feedbackInput.parse(raw);
+    return this.store.db.transaction(() => {
+      const existing = input.deliveryId
+        ? (this.store.db
+            .query('SELECT payload,created FROM episode_delivery_receipts WHERE episode=? AND client=? AND id=?')
+            .get(id, input.clientId, input.deliveryId) as {payload: string; created: number} | null)
+        : null;
+      if (existing) {
+        if (existing.payload !== JSON.stringify(input))
+          throw new DeliveryRejection('This delivery ID belongs to a different review package.');
+        return {ok: true, count: input.notes.length, deliveryId: input.deliveryId, created: existing.created};
+      }
+      if (input.deliveryId && this.store.get(retiredKey(id, input.clientId, input.deliveryId)))
+        throw new DeliveryRejection('This package was retired without delivery. Prepare a new package.', 410);
+      if (input.timeline)
+        this.store.db
+          .query('INSERT OR REPLACE INTO episode_reviews_v2 VALUES (?,?,?,?)')
+          .run(
+            id,
+            input.clientId,
+            input.revision,
+            JSON.stringify({clientId: input.clientId, revision: input.revision, timeline: input.timeline}),
+          );
+      for (const note of input.notes) {
+        if (note.end < note.at) throw new DeliveryRejection('A note range must end after it starts.');
+        for (const ref of note.anchor?.references || [])
+          if (ref.sourceEnd < ref.sourceStart) throw new DeliveryRejection('Invalid note source range.');
+        // A note keeps one row however many devices edit it: a device that took the note from another
+        // (GET /notes) sends it under its own client and local id, but with the same entityId.
+        const shared = note.entityId
+          ? (this.store.db
+              .query(
+                "SELECT client,note,data FROM episode_feedback_v2 WHERE episode=? AND json_extract(data,'$.entityId')=? ORDER BY rowid LIMIT 1",
+              )
+              .get(id, note.entityId) as {client: string; note: string; data: string} | null)
+          : null;
+        const previous =
+          shared ??
+          (this.store.db
+            .query('SELECT client,note,data FROM episode_feedback_v2 WHERE episode=? AND client=? AND note=?')
+            .get(id, input.clientId, note.id) as {client: string; note: string; data: string} | null);
+        const stored = previous ? JSON.parse(previous.data) : undefined;
+        if (stored && (stored.version || 0) > note.version) continue;
+        const content = (n: any) => JSON.stringify([n.at, n.end, n.kind, n.comment, !!n.deleted, n.anchor || null]);
+        if (stored && note.version > 0 && stored.version === note.version && content(stored) === content(note))
+          continue;
+        // The same version with other content from the same device is a bug; from another device it is
+        // two edits made before either saw the other's, and the later arrival wins.
+        if (
+          stored &&
+          note.version > 0 &&
+          stored.version === note.version &&
+          (stored.updatedBy ?? stored.clientId) === input.clientId
+        )
+          throw new DeliveryRejection(
+            'Review note version conflict. Preserve both versions and reconcile before sending.',
+          );
+        const seq = (this.store.get<number>(noteSeqKey(id)) ?? 0) + 1;
+        this.store.set(noteSeqKey(id), seq);
+        this.store.db.query('INSERT OR REPLACE INTO episode_feedback_v2 VALUES (?,?,?,?)').run(
+          id,
+          previous?.client ?? input.clientId,
+          previous?.note ?? note.id,
+          JSON.stringify({
+            ...note,
+            id: stored?.id ?? note.id,
+            clientId: stored?.clientId ?? input.clientId,
+            updatedBy: input.clientId,
+            seq,
+            updated: Date.now(),
+            localRevision: input.revision,
+            status: note.deleted ? 'withdrawn' : 'marked_for_review',
+          }),
+        );
+      }
+      const created = Date.now();
+      if (input.deliveryId)
+        this.store.db
+          .query('INSERT INTO episode_delivery_receipts VALUES (?,?,?,?,?)')
+          .run(id, input.clientId, input.deliveryId, JSON.stringify(input), created);
+      this.store.event(id, 'review_sent_to_agent');
+      return {ok: true, count: input.notes.length, deliveryId: input.deliveryId || '', created};
+    })();
+  }
+  /**
+   * The episode's review notes as every device should show them: one per note (by entityId), withdrawn
+   * ones included so a delete reaches the other devices. `seq` grows with each change, so a device can
+   * tell which notes changed since it last looked.
+   */
+  episodeNotes(id: string) {
+    this.stored(id);
+    const notes = (
+      this.store.db.query('SELECT data FROM episode_feedback_v2 WHERE episode=? ORDER BY rowid').all(id) as {
+        data: string;
+      }[]
+    )
+      .map(r => JSON.parse(r.data))
+      .filter(n => typeof n.entityId === 'string')
+      .map(n => ({
+        entityId: n.entityId as string,
+        at: n.at as number,
+        end: n.end as number,
+        kind: n.kind as string,
+        comment: n.comment as string,
+        version: (n.version ?? 0) as number,
+        deleted: !!n.deleted,
+        anchor: n.anchor ?? null,
+        seq: (n.seq ?? 0) as number,
+        updatedBy: (n.updatedBy ?? n.clientId ?? '') as string,
+      }));
+    return {notes, seq: this.store.get<number>(noteSeqKey(id)) ?? 0};
+  }
+  /** Where the person last was in this episode, on whichever device: the hand-off between devices. */
+  listening(id: string) {
+    this.stored(id);
+    return {listening: this.store.get<ListeningSpot>(listeningKey(id)) ?? null};
+  }
+  setListening(id: string, raw: unknown) {
+    this.stored(id);
+    // Device clocks differ; the service's clock orders the hand-off, and the latest report wins.
+    const spot: ListeningSpot = {...listeningInput.parse(raw), updated: Date.now()};
+    this.store.set(listeningKey(id), spot);
+    return {listening: spot};
+  }
+}

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Audio Studio · workflow study</title>
+<style>
+:root{color-scheme:light dark;--score-bg:color-mix(in srgb,var(--background,#171b1d) 96%,var(--foreground,#eef3f1) 4%);--score-panel:var(--card,#22292b);--score-ink:var(--foreground,#eef3f1);--score-sub:var(--muted-foreground,#aebbb8);--score-line:var(--border,#3a4644);--score-active:var(--primary,#a8d9c8);--score-on:var(--primary-foreground,#17201c);--score-mark:var(--success,#8ae6c9);--score-other:var(--info,#adcaff);--score-font:var(--font-sans,system-ui)}
+html,body{margin:0;background:transparent;color:var(--score-ink);font-family:var(--score-font)}
+#audio-study{max-width:100%;font-size:14px;line-height:1.5}
+#audio-study *{box-sizing:border-box}
+#audio-study .study-head{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:10px;color:var(--score-sub);font-size:12px;flex-wrap:wrap}
+#audio-study button{font:inherit;color:inherit;background:transparent;border:1px solid var(--score-line);border-radius:7px;padding:8px 11px;cursor:pointer;min-height:38px;white-space:normal}
+#audio-study button:disabled{opacity:.5;cursor:default}
+#audio-study button:focus-visible,#audio-study textarea:focus-visible{outline:2px solid var(--score-mark);outline-offset:3px}
+#audio-study button[aria-pressed=true],#audio-study .main-action{background:var(--score-active);color:var(--score-on);border-color:var(--score-active)}
+#audio-study .window{background:var(--score-bg);border:1px solid var(--score-line);border-radius:13px;overflow:hidden}
+#audio-study header{padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--score-line);flex-wrap:wrap}
+#audio-study .brand{font-size:12px;color:var(--score-sub)}
+#audio-study .episode-title{font-size:17px;font-weight:600;letter-spacing:-.02em}
+#audio-study .head-actions{display:flex;gap:5px;align-items:center}
+#audio-study .overview{padding:10px 16px;border-bottom:1px solid var(--score-line)}
+#audio-study .overview-caption{display:flex;justify-content:space-between;font-size:11px;color:var(--score-sub);margin-bottom:5px;gap:8px}
+#audio-study .map{height:24px;display:flex;gap:2px;position:relative;align-items:center}
+#audio-study .map span{height:9px;background:var(--score-mark);opacity:.45;flex:1}
+#audio-study .map span:nth-child(3n){background:var(--score-other);height:15px}
+#audio-study .map .window-mark{position:absolute;left:35%;width:16%;top:0;bottom:0;border:1px solid var(--score-ink);background:transparent;opacity:1}
+#audio-study .workspace{display:grid;grid-template-columns:minmax(0,1fr) 235px;min-height:390px}
+#audio-study .score{padding:14px 16px;min-width:0}
+#audio-study .section-label{font-size:11px;color:var(--score-sub);letter-spacing:.07em;text-transform:uppercase;display:flex;justify-content:space-between;margin-bottom:12px;gap:8px}
+#audio-study .passage{padding:10px 0 12px 14px;border-left:2px solid transparent;position:relative}
+#audio-study .passage.active{border-left-color:var(--score-ink)}
+#audio-study .passage+.passage{border-top:1px solid var(--score-line)}
+#audio-study .passage button.select-passage{display:block;text-align:left;width:100%;padding:0;border:0;min-height:44px;border-radius:0}
+#audio-study .select-passage[aria-pressed=true]{background:transparent;color:var(--score-ink)}
+#audio-study .byline{display:flex;justify-content:space-between;color:var(--score-sub);font-size:11px;gap:10px}
+#audio-study .speaker{color:var(--score-mark);font-weight:600}
+#audio-study .speaker.eli{color:var(--score-other)}
+#audio-study .speech{font-size:16px;line-height:1.5;display:block;margin:6px 0 9px;letter-spacing:-.01em}
+#audio-study .wave{width:100%;height:33px;display:block;color:var(--score-mark)}
+#audio-study .passage[data-line="0"] .wave{color:var(--score-other)}
+#audio-study .pause{display:flex;align-items:center;gap:8px;padding:3px 0 3px 14px;color:var(--score-sub);font-size:11px}
+#audio-study .pause:before,#audio-study .pause:after{content:"";height:1px;background:var(--score-line);flex:1}
+#audio-study .context{background:var(--score-panel);padding:14px 14px 16px;border-left:1px solid var(--score-line);min-width:0}
+#audio-study .context-title{font-size:14px;font-weight:600;margin-bottom:4px}
+#audio-study .small{font-size:12px;color:var(--score-sub)}
+#audio-study .direction{border-left:2px solid var(--score-mark);padding-left:9px;margin:13px 0}
+#audio-study .takes{margin:10px 0 12px}
+#audio-study .take{display:grid;grid-template-columns:32px minmax(0,1fr);gap:8px;padding:10px 0;border-bottom:1px solid var(--score-line)}
+#audio-study .take button{padding:4px;min-height:32px;align-self:start}
+#audio-study .take-identity{display:flex;justify-content:space-between;gap:5px;font-size:11px;color:var(--score-sub)}
+#audio-study .take-identity strong{font-weight:500;color:var(--score-ink)}
+#audio-study .take-name{font-size:12px;margin-top:3px}
+#audio-study label{display:block;font-size:12px;margin:10px 0}
+#audio-study input{accent-color:var(--score-mark)}
+#audio-study .effect{font-size:11px;color:var(--score-sub);margin:8px 0}
+#audio-study .transport{padding:12px 16px;border-top:1px solid var(--score-line);display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;background:var(--score-panel)}
+#audio-study .transport-group{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#audio-study .time{font-variant-numeric:tabular-nums;font-size:12px;white-space:nowrap;margin-right:4px}
+#audio-study .notice{padding:9px 16px;border-top:1px solid var(--score-line);font-size:12px;color:var(--score-sub);min-height:36px}
+#audio-study .review{padding:16px;border-top:1px solid var(--score-line);background:var(--score-panel)}
+#audio-study .review-top{display:flex;justify-content:space-between;gap:10px;align-items:center}
+#audio-study .review-note{padding:12px 0;border-bottom:1px solid var(--score-line)}
+#audio-study .review-note .small{margin:3px 0}
+#audio-study .review textarea{width:100%;background:var(--score-bg);color:var(--score-ink);font:inherit;padding:8px;border:1px solid var(--score-line);border-radius:6px;min-height:64px;resize:vertical}
+#audio-study .arrange{padding:14px 16px;min-height:390px}
+#audio-study .ruler{display:flex;justify-content:space-between;font-size:11px;color:var(--score-sub);padding-left:48px;margin:15px 0}
+#audio-study .track{display:grid;grid-template-columns:45px minmax(0,1fr);gap:8px;align-items:center;min-height:90px;border-top:1px solid var(--score-line)}
+#audio-study .track-name{font-size:12px;color:var(--score-sub)}
+#audio-study .track-canvas{height:64px;position:relative}
+#audio-study .region{position:absolute;height:48px;top:8px;background:var(--score-mark);color:var(--score-bg);opacity:.8;border-radius:3px;display:flex;align-items:center;padding:0 8px;font-size:12px;overflow:hidden}
+#audio-study .region.eli{background:var(--score-other)}
+#audio-study .edit-summary{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:20px 0 0}
+#audio-study .context-toggle{display:none}
+#audio-study .phone{max-width:390px;margin:0 auto}
+#audio-study .phone .workspace{display:block;min-height:0}
+#audio-study .phone .context{border-left:0;border-top:1px solid var(--score-line)}
+#audio-study .phone .context-toggle{display:inline-block}
+#audio-study .phone .context[data-open=false]{display:none}
+#audio-study .phone .head-actions{width:100%}
+#audio-study .phone .head-actions button{flex:1}
+#audio-study .phone .transport-group{justify-content:center;flex:1}
+#audio-study .phone .speech{font-size:16px}
+#audio-study .passage:not(.active) .context-toggle{display:none!important}
+#audio-study [hidden]{display:none!important}
+@media(max-width:540px){#audio-study .workspace{display:block;min-height:0}#audio-study .context{border-left:0;border-top:1px solid var(--score-line)}#audio-study .context[data-open=false]{display:none}#audio-study .context-toggle{display:inline-block}#audio-study header{padding:12px}#audio-study .head-actions{width:100%}#audio-study .head-actions button{flex:1}#audio-study .score{padding:12px}#audio-study .transport{padding:10px 12px}#audio-study .transport-group{flex:1;justify-content:center}#audio-study button{min-height:44px}#audio-study .take{grid-template-columns:44px minmax(0,1fr)}#audio-study .take button{min-height:44px;min-width:44px}#audio-study .study-head{font-size:11px}}
+</style></head><body>
+<div id="audio-study">
+ <div class="study-head"><span>Proposed interaction study · simulated, no audio or cloud actions</span><button id="device-toggle" type="button" aria-pressed="false">iPhone layout</button></div>
+ <div class="window" id="study-window">
+  <header><div><div class="brand">Signal &amp; Sound / Episode 01</div><div class="episode-title">The first listen</div></div><div class="head-actions" aria-label="Editing mode"><button id="listen-mode" type="button" aria-pressed="true">Listen</button><button id="arrange-mode" type="button" aria-pressed="false">Arrange</button><button id="review-toggle" type="button" aria-expanded="false" aria-controls="review-outbox">Review <span id="note-count">0</span></button></div></header>
+  <div class="overview"><div class="overview-caption"><span>Episode overview · selected passage outlined</span><span>18:16–18:35 / 42:18</span></div><div class="map" aria-label="Illustrative full episode overview"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><i class="window-mark"></i></div></div>
+  <div class="workspace" id="listen-workspace">
+   <section class="score" aria-label="Spoken script">
+    <div class="section-label"><span>Spoken script</span><span>Passage timing · no word alignment</span></div>
+    <article class="passage" data-line="0"><button class="select-passage" type="button" aria-pressed="false"><span class="byline"><span class="speaker eli">Eli</span><span>18:16 · Take A</span></span><span class="speech">An agent prepares the draft. Then we listen.</span></button><svg class="wave" viewBox="0 0 320 32" preserveAspectRatio="none" role="img" aria-label="Illustrative passage waveform"><path d="M0 16 L8 13 13 20 20 7 25 25 30 10 38 20 43 4 48 28 55 10 64 22 70 7 76 25 82 12 89 18 98 16 112 16 122 7 129 26 136 9 145 22 151 4 158 28 166 11 173 20 181 7 188 25 196 13 204 19 216 16 320 16" fill="none" stroke="currentColor" stroke-width="2"/></svg><button class="context-toggle" data-open-performance type="button" aria-expanded="false">Performance · compare takes</button></article>
+    <div class="pause">Pause 0.35 s</div>
+    <article class="passage active" data-line="1"><button class="select-passage" type="button" aria-pressed="true"><span class="byline"><span class="speaker">Maya</span><span>18:21 · Take A · current</span></span><span class="speech">Leave a little more room before the welcome. Let the story breathe.</span></button><svg class="wave" viewBox="0 0 320 32" preserveAspectRatio="none" role="img" aria-label="Illustrative selected-passage waveform"><path d="M0 16 L18 16 26 11 32 21 38 5 44 28 51 7 58 23 64 2 70 30 77 9 84 24 91 5 98 27 105 12 115 18 125 16 148 16 159 8 165 25 172 4 179 29 188 11 195 22 203 7 211 25 219 10 226 22 233 3 241 28 250 8 258 23 265 12 275 18 288 16 320 16" fill="none" stroke="currentColor" stroke-width="2"/></svg><button class="context-toggle" data-open-performance type="button" aria-expanded="false">Performance · compare takes</button></article>
+    <div class="pause">Pause 0.55 s</div>
+    <article class="passage" data-line="2"><button class="select-passage" type="button" aria-pressed="false"><span class="byline"><span class="speaker eli">Eli</span><span>18:28 · Take A</span></span><span class="speech">And keep the performance that already feels right.</span></button><button class="context-toggle" data-open-performance type="button" aria-expanded="false">Performance · compare takes</button></article>
+   </section>
+   <aside class="context" id="performance" data-open="false" aria-label="Selected passage performance">
+    <div class="context-title" id="context-title">Maya · passage 127</div><div class="small" id="current-summary">Current A pinned · all cached</div>
+    <div class="direction"><div class="small">Direction for the next performance</div><div id="direction-text">Warmer welcome. More breathing room.</div></div>
+    <div class="takes" aria-label="Compare performances">
+     <div class="take"><button type="button" data-take="A" aria-pressed="true">A</button><div><div class="take-identity"><strong>Current · in this episode</strong><span>6.80s</span></div><div class="take-name">Original delivery</div></div></div>
+     <div class="take"><button type="button" data-take="B" aria-pressed="false">B</button><div><div class="take-identity"><strong>Candidate</strong><span>+0.45s</span></div><div class="take-name">Warmer · longer pause</div></div></div>
+     <div class="take"><button type="button" data-take="C" aria-pressed="false">C</button><div><div class="take-identity"><strong>Candidate</strong><span>−0.20s</span></div><div class="take-name">Brighter · quicker pace</div></div></div>
+    </div>
+    <button id="context-audition" type="button">Preview A in context</button>
+    <label><input id="ripple-choice" type="checkbox"> Move later speech with this take</label>
+    <div class="effect" id="edit-effect">A is current. Your timeline is unchanged.</div>
+    <button class="main-action" id="apply-take" type="button">Use A locally</button>
+    <div class="effect">Local edit · undoable. Cloud choice is a separate action.</div>
+   </aside>
+  </div>
+  <section class="arrange" id="arrange-workspace" aria-label="Arrange workspace" hidden>
+   <div class="section-label"><span>Arrange · local window</span><span>18:16–18:35 · fit selection</span></div>
+   <div class="ruler"><span>18:16</span><span>18:21</span><span>18:26</span><span>18:31</span></div>
+   <div class="track"><div class="track-name">Maya</div><div class="track-canvas"><div class="region" style="left:27%;width:36%">Welcome · current take</div></div></div>
+   <div class="track"><div class="track-name">Eli</div><div class="track-canvas"><div class="region eli" style="left:0;width:25%">Draft</div><div class="region eli" style="left:66%;width:34%">Keep</div></div></div>
+   <div class="edit-summary"><span class="small">Precise clip geometry, local time scale.</span><button id="precision-control" type="button">Position / trim</button></div>
+   <p class="small">Same passage selection and transport. Portrait keeps the same editing capabilities.</p>
+  </section>
+  <div class="transport"><div class="transport-group"><span class="time">18:21 / 42:18</span><button id="play-study" type="button" aria-pressed="false">Play</button><button id="fix-note" type="button">Fix</button><button id="praise-note" type="button">Praise</button></div><button id="undo-study" type="button">Undo</button></div>
+  <div class="notice" id="study-notice" role="status" aria-live="polite">Select a passage, compare A/B/C, or mark Fix / Praise.</div>
+  <section class="review" id="review-outbox" aria-label="Review outbox" hidden><div class="review-top"><div class="context-title">Review outbox</div><span class="small" id="delivery-state">Unsent · stays on this device</span></div><div id="review-notes"><p class="small">Mark a passage with Fix or Praise. Its exact take and revision travel with the note.</p></div><p class="small">Example package: quoted passage, take ID, source range, listening revision. No real delivery occurs in this study.</p><button class="main-action" id="send-study" type="button">Review sending</button></section>
+ </div>
+</div>
+<script>
+(()=>{const root=document.getElementById('audio-study'),get=id=>root.querySelector('#'+id);let selected=1,take='A',playing=false,notes=[],history=[];const currentTakes=['A','A','A'];const current=()=>currentTakes[selected];const speakers=['Eli','Maya','Eli'],quotes=['An agent prepares the draft. Then we listen.','Leave a little more room before the welcome. Let the story breathe.','And keep the performance that already feels right.'];
+const say=text=>{get('study-notice').textContent=text};
+function effect(){get('current-summary').textContent=`Current ${current()} pinned · all cached`;root.querySelectorAll('[data-take]').forEach(button=>button.closest('.take').querySelector('strong').textContent=button.dataset.take===current()?'Current · in this episode':'Candidate');get('apply-take').disabled=take===current();const delta=take==='B'?'+0.45':take==='C'?'−0.20':'0.00';get('context-audition').textContent=`Preview ${take} in context`;get('apply-take').textContent=`Use ${take} locally`;get('edit-effect').textContent=take===current()?`${take} is current. Your timeline is unchanged.`:`${delta}s duration change. ${get('ripple-choice').checked?'Later speech moves by that difference.':'Later clips stay put; inspect any overlap.'}`}
+function review(){get('note-count').textContent=String(notes.length);const list=get('review-notes');list.replaceChildren();if(!notes.length){const p=document.createElement('p');p.className='small';p.textContent='No notes yet. Fix and Praise capture the selected passage and performance.';list.append(p)}notes.forEach(note=>{const row=document.createElement('div');row.className='review-note';const title=document.createElement('div');title.textContent=`${note.kind} · ${speakers[note.line]} · Take ${note.take}`;const ctx=document.createElement('div');ctx.className='small';ctx.textContent=`“${quotes[note.line]}” · listening revision 18`;const field=document.createElement('textarea');field.placeholder=note.kind==='Fix'?'What should change?':'What should the agent preserve?';field.setAttribute('aria-label',`${note.kind} comment`);field.value=note.comment;field.addEventListener('input',()=>{note.comment=field.value;get('delivery-state').textContent='Edited locally · unsent'});row.append(title,ctx,field);list.append(row)})}
+function note(kind){const line=playing?1:selected;notes.push({kind,line,take:currentTakes[line],comment:''});history.push({kind:'note'});review();say(`${kind} saved in the study for ${speakers[line]}, Take ${currentTakes[line]}, revision 18. Continue listening; add a comment in Review.`)}
+root.querySelectorAll('.select-passage').forEach(button=>button.addEventListener('click',()=>{selected=Number(button.closest('[data-line]').dataset.line);root.querySelectorAll('.passage').forEach(row=>{const active=Number(row.dataset.line)===selected;row.classList.toggle('active',active);row.querySelector('button.select-passage').setAttribute('aria-pressed',String(active))});get('context-title').textContent=`${speakers[selected]} · passage ${126+selected}`;effect();say(`Selected ${speakers[selected]}. Selection is separate from playback position.`)}));
+root.querySelectorAll('[data-take]').forEach(button=>button.addEventListener('click',()=>{take=button.dataset.take;root.querySelectorAll('[data-take]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));effect();say(`Comparing ${take}. Your current audio remains ${current()}; this study does not play sound.`)}));
+get('ripple-choice').addEventListener('change',effect);get('apply-take').addEventListener('click',()=>{if(take===current()){say(`${take} is already current. No edit created.`);return}history.push({kind:'take',line:selected,previous:current()});currentTakes[selected]=take;effect();say(`Study: take ${current()} chosen locally. ${get('ripple-choice').checked?'Later speech would ripple.':'Other clips would keep their timing.'} Cloud choice unchanged; Undo available.`)});
+get('context-audition').addEventListener('click',()=>say(`Study: audition ${take} with preceding and following speech. No audio plays in this concept.`));get('fix-note').addEventListener('click',()=>note('Fix'));get('praise-note').addEventListener('click',()=>note('Praise'));
+get('review-toggle').addEventListener('click',()=>{const open=get('review-outbox').hidden;get('review-outbox').hidden=!open;get('review-toggle').setAttribute('aria-expanded',String(open))});get('send-study').addEventListener('click',()=>say(notes.length?`Study package: ${notes.length} notes with original passage, take and revision. A real send requires explicit confirmation of this package; nothing sent here.`:'Add a Fix or Praise before preparing a review package.'));
+get('play-study').addEventListener('click',()=>{playing=!playing;get('play-study').textContent=playing?'Pause':'Play';get('play-study').setAttribute('aria-pressed',String(playing));say(playing?'Illustrative listening mode. Fix and Praise stay available; this concept has no audio.':'Illustrative playback paused.')});get('undo-study').addEventListener('click',()=>{const edit=history.pop();if(!edit){say('No study edits to undo.');return}if(edit.kind==='note'){notes.pop();review()}else{currentTakes[edit.line]=edit.previous;effect()}say('Previous study state restored. No real project was changed.')});
+function mode(arrange){get('listen-workspace').hidden=arrange;get('arrange-workspace').hidden=!arrange;get('listen-mode').setAttribute('aria-pressed',String(!arrange));get('arrange-mode').setAttribute('aria-pressed',String(arrange));say(arrange?'Arrange keeps the same passage selection and listening controls.':'Listen follows the spoken script. Performance controls belong to the selected passage.')}
+get('listen-mode').addEventListener('click',()=>mode(false));get('arrange-mode').addEventListener('click',()=>mode(true));get('precision-control').addEventListener('click',()=>say('Proposed precision sheet: timeline position, source in/out, split and gain. Available in portrait and landscape.'));
+get('device-toggle').addEventListener('click',()=>{const phone=get('study-window').classList.toggle('phone');get('device-toggle').setAttribute('aria-pressed',String(phone));get('device-toggle').textContent=phone?'Desktop layout':'iPhone layout'});root.querySelectorAll('[data-open-performance]').forEach(button=>button.addEventListener('click',()=>{const open=get('performance').dataset.open!=='true';get('performance').dataset.open=String(open);button.setAttribute('aria-expanded',String(open))}));effect();
+})();
+</script></body></html>

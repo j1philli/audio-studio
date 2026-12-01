@@ -1,0 +1,1600 @@
+/** Production, agent-proposal, provider-task and Fish MCP tools. Sync and creative tools live with their APIs. */
+import type {Production} from '../production';
+import type {Agents} from '../agents';
+import type {Worker} from '../worker';
+import type {FishVoices} from '../fish-voice';
+import type {TranscriptionGroups} from '../transcription-groups';
+import type {Kick, ProviderTasks, TrialJobs} from '../provider-tasks';
+import type {FishAccount} from '../fish-account';
+import type {ReviewNotes} from '../review-notes';
+import {fishCreditView} from '../fish-credits';
+import {READ_MEASURE_WAIT_MS} from '../loudness';
+import {quoteEpisode} from '../credit-plan';
+import {GAIN_LIMIT} from '../../studio/mix-controls';
+import {resolveLaneOperations} from '../../studio/proposals';
+import {Forbidden, Invalid, NotFound} from '../errors';
+import {allowsEpisode, allowsShow, callerScope} from '../resource-scope';
+import {
+  anyObject,
+  cursorArg,
+  decodeCursor,
+  defineTool,
+  editOperations,
+  encodeCursor,
+  nextCursor,
+  out,
+  outPage,
+  pagePosition,
+  sha256,
+  uuid,
+  withNextCursor,
+  z,
+  type ToolDefinition,
+} from './registry';
+
+export type ServiceToolDeps = {
+  production: Production;
+  agents: Agents;
+  worker: Worker;
+  voices: FishVoices;
+  transcriptions: TranscriptionGroups;
+  tasks: ProviderTasks;
+  trial: TrialJobs;
+  kick: Kick;
+  /** Materializes the first shared context of an episode before agents list contexts. */
+  initialAgentContext: (episode: string) => unknown;
+  /** The owner's Fish account balance (`get_credit_balance`, cached 60 s). */
+  fishAccount: Pick<FishAccount, 'read'>;
+  /** W11: review notes written by agent connections. */
+  reviewNotes: ReviewNotes;
+};
+const empty = () => z.object({}).strict();
+const before = () => z.number().int().min(1).optional();
+const sequence = () => z.number().int().min(1);
+const pageSize = (fallback: number, max: number) =>
+  z.number().int().min(1).max(max).default(fallback).describe(`Maximum items per page (default ${fallback}).`);
+const readOnly = {readOnlyHint: true},
+  idempotent = {idempotentHint: true};
+const beforeNote = '`before` → use `cursor`';
+/** Round 4: inclusive 1-based line numbers, as get_episode numbers its lines. */
+const lineRange = z
+  .object({
+    from: z.number().int().min(1).describe('First line number (1-based, inclusive).'),
+    to: z.number().int().min(1).describe('Last line number (inclusive).'),
+  })
+  .strict();
+
+/** Output schemas (MCP-3). Loose objects: the listed members are guaranteed, others may be added. */
+const id = () => z.string();
+const timestamp = () => z.number();
+const taskSource = out({episode: id(), revision: z.number(), clips: z.array(z.string())});
+const providerError = out({
+  status: z.number().optional(),
+  code: z.string().optional(),
+  message: z.string(),
+}).describe('The provider’s own reason, sanitized and bounded to about 2 KB.');
+const taskSummary = out({
+  id: id(),
+  provider: z.string(),
+  operation: z.string(),
+  source: taskSource,
+  status: z.string(),
+  reserved: z.number(),
+  charged: z.number().nullable(),
+  created: timestamp(),
+  updated: timestamp(),
+  result: z.unknown(),
+});
+const taskView = out({
+  id: id(),
+  provider: z.string(),
+  operation: z.string(),
+  source: taskSource,
+  status: z.string(),
+  reserved: z.number(),
+  charged: z.number().nullable(),
+  created: timestamp(),
+  updated: timestamp(),
+  result: z.unknown().describe('Null until completed; audio results carry a protected url.'),
+  receipt: z.record(z.string(), z.unknown()).nullable(),
+  billing: z.unknown(),
+  reason: z.string(),
+  canRecover: z.boolean(),
+});
+const contextSummary = out({id: id(), client: z.string(), identity: z.string(), created: timestamp()});
+const proposalSummary = out({
+  id: id(),
+  context: id(),
+  status: z.string(),
+  created: timestamp(),
+  label: z.string(),
+  explanation: z.string(),
+  revision: z.number(),
+  range: z.unknown(),
+  operationCount: z.number().int(),
+});
+const voiceOperation = out({
+  id: id(),
+  kind: z.string(),
+  tool: z.string(),
+  status: z.string(),
+  error: z.string().nullable(),
+  created: timestamp(),
+});
+const show = out({
+  id: id(),
+  revision: z.number().int(),
+  name: z.string(),
+  cast: z.array(
+    out({
+      name: z.string(),
+      voiceId: z.string(),
+      personality: z.string(),
+      model: z.string().optional().describe('Fish speech model; absent means s2.1-pro.'),
+    }),
+  ),
+  renderWrapper: out({wrap: z.string(), exemptTerms: z.array(z.string()), directionOutside: z.boolean()})
+    .optional()
+    .describe('Render-time wrapper applied to the text sent to Fish (see save_show).'),
+  checkLines: z.boolean().optional().describe('Automatic line checks after each Fish line succeeds.'),
+  adPolicy: out({maxSegmentMinutes: z.number(), minSegmentMinutes: z.number(), minTailMinutes: z.number()})
+    .optional()
+    .describe('Ad-break spacing policy; absent means the defaults (12, 4, 3 minutes).'),
+  agentsMaySelectPronunciations: z
+    .boolean()
+    .optional()
+    .describe('Whether agents may choose show pronunciations; absent means true.'),
+});
+const episodeSummary = out({
+  id: id(),
+  title: z.string(),
+  showId: id(),
+  showName: z.string(),
+  status: z.string(),
+  lineCount: z.number().int(),
+  completed: z.number().int(),
+  reserved: z.number(),
+  created: timestamp(),
+});
+
+export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
+  const {production, agents, worker, voices, transcriptions, tasks, trial, kick} = d;
+  const credits = out({
+    limit: z.number().int().describe('The owner’s Fish credit limit (owner-set; agents cannot change it).'),
+    used: z.number().describe('Credits spent: reconciled charges plus older finished work at its reservation.'),
+    reserved: z.number().describe('Credits held by lines in flight or awaiting review of an uncertain submission.'),
+    charged: z.number().describe('The reconciled part of used: actual Fish charges.'),
+    available: z.number().describe('max(0, limit − used − reserved).'),
+    limitChangedAt: timestamp()
+      .nullable()
+      .describe('When the owner’s limit last changed value (epoch ms); null if it was never changed.'),
+    limitChangedBy: z
+      .string()
+      .nullable()
+      .describe('Who changed it: the owner’s paired device name when known, else "Owner"; null if never changed.'),
+    show: out({
+      showId: id(),
+      limit: z
+        .number()
+        .int()
+        .nullable()
+        .describe('The show’s own Fish credit limit; null when only the global one applies.'),
+      used: z.number(),
+      reserved: z.number(),
+      charged: z.number(),
+      available: z.number().nullable().describe('Under the show limit; null without one.'),
+      remaining: z.number().describe('What this show may still reserve under both limits.'),
+      limitChangedAt: timestamp().nullable().describe('When the show’s limit last changed (epoch ms); null if never.'),
+      limitChangedBy: z.string().nullable().describe('Who changed it: the owner’s device name, else "Owner".'),
+    }).nullable(),
+    account: out({plan: z.string(), remaining: z.number(), checkedAt: timestamp()})
+      .nullable()
+      .describe('The Fish account balance from Fish (cached 60 s); null when unknown.'),
+    accountError: z.string(),
+    reservationRule: z.string(),
+  });
+  return [
+    defineTool({
+      name: 'get_fish_credits',
+      access: 'read',
+      scope: v => (v.showId === undefined ? [] : {show: v.showId}),
+      description:
+        'Read Fish credits: the owner’s credit limit with used, reserved and available credits, when the limit last changed and who changed it (limitChangedAt, limitChangedBy: tells an unsaved change from a delay), a show’s own limit and usage when showId is given, and the Fish account balance (plan, remaining). Free; generates no audio. Limits are owner-set and cannot be changed by agents. reservationRule explains how lines reserve and settle credits.',
+      annotations: readOnly,
+      input: z.object({showId: uuid().optional()}).strict(),
+      output: credits,
+      handler: async v => {
+        if (v.showId !== undefined && !production.shows().some(s => s.id === v.showId))
+          throw new NotFound('Show not found.');
+        return fishCreditView(production.store, await d.fishAccount.read(), v.showId);
+      },
+    }),
+    defineTool({
+      name: 'get_provider_capabilities',
+      access: 'read',
+      scope: 'global',
+      description:
+        'List a provider’s models, operations and the exact input schema for each. Call this before queue_provider_task (openai/xai) or search_fish_voices (fish). Fish schemas come live from the connected Fish service; an `error` explains a missing connection. A connected key never overrides the owner’s spending limits.',
+      annotations: readOnly,
+      input: z.object({provider: z.enum(['fish', 'openai', 'xai'])}).strict(),
+      output: out({provider: z.string(), billingUnit: z.string(), operations: z.array(out({}))}),
+      handler: v => tasks.capabilities(v.provider),
+    }),
+    defineTool({
+      name: 'get_fish_voice_capabilities',
+      access: 'read',
+      scope: 'global',
+      description:
+        'List the connected Fish voice tools (create, design, verify, upload) with their live schemas. Call before propose_fish_voice_operation or prepare_fish_voice_reference. Voice operations never synthesize speech; speech generation is billed separately.',
+      annotations: readOnly,
+      input: empty(),
+      output: out({tools: z.array(out({name: z.string()})), note: z.string()}),
+      handler: () => voices.capabilities(),
+    }),
+    defineTool({
+      name: 'prepare_fish_voice_reference',
+      access: 'generate',
+      scope: 'global',
+      description:
+        'Draft sending a verified, already uploaded reference recording (by SHA-256) to Fish, for owner approval. Nothing is uploaded to Fish until the owner records speaker and rights consent. Supply arguments matching Fish’s live get_upload_url schema; reuse requestKey after a lost reply. Next: bind the returned reference in propose_fish_voice_operation.',
+      annotations: idempotent,
+      input: z
+        .object({
+          hash: sha256(),
+          label: z.string().max(200).optional(),
+          args: anyObject(),
+          requestKey: z.string().max(128),
+        })
+        .strict(),
+      handler: async v => {
+        const result = await voices.prepareReference(v);
+        kick('voices');
+        return result;
+      },
+    }),
+    defineTool({
+      name: 'propose_fish_voice_operation',
+      access: 'propose',
+      scope: 'global',
+      description:
+        'Draft a Fish voice creation, design or verification for owner approval; this never dispatches it. args must match the live Fish schema (get_fish_voice_capabilities). bindings replace JSON-pointer fields with verified reference URLs. Verification requires the actual speaker reading the exact returned prompt. Next: the owner approves; poll get_fish_voice_operation.',
+      annotations: idempotent,
+      input: z
+        .object({
+          tool: z.enum(['create_voice_clone', 'verify_voice_clone', 'design_voice', 'save_designed_voice']),
+          args: anyObject(),
+          requestKey: z.string().max(128),
+          bindings: z
+            .array(z.object({pointer: z.string(), reference: uuid()}).strict())
+            .max(10)
+            .optional(),
+          parent: uuid().optional(),
+        })
+        .strict(),
+      handler: v => voices.propose(v),
+    }),
+    defineTool({
+      name: 'approve_fish_voice_operation',
+      access: 'owner',
+      description:
+        'Owner-only approval of a drafted voice operation’s immutable settings and reference identities, recording speaker and rights consent. Actual-speaker verification cannot be delegated to a generated substitute.',
+      annotations: idempotent,
+      input: z
+        .object({
+          taskId: uuid().describe('The voice operation id.'),
+          speaker: z.string().max(160),
+          rights: z.literal(true),
+          actualSpeaker: z.boolean().optional(),
+          prompt: z.string().max(2000).optional(),
+        })
+        .strict(),
+      deprecated: {aliases: {id: 'taskId'}},
+      handler: ({taskId, ...consent}) => {
+        const result = voices.approve(taskId, consent);
+        kick('voices');
+        return result;
+      },
+    }),
+    defineTool({
+      name: 'get_fish_voice_operation',
+      access: 'read',
+      scope: 'global',
+      description:
+        'Read one voice operation: status, returned voice id, verification state and redacted receipt. Poll this after proposing or after owner approval. An unknown outcome is never automatically resubmitted.',
+      annotations: readOnly,
+      input: z.object({taskId: uuid().describe('The voice operation id.')}).strict(),
+      deprecated: {aliases: {id: 'taskId'}},
+      output: voiceOperation,
+      handler: v => voices.view(v.taskId),
+    }),
+    defineTool({
+      name: 'list_fish_voice_operations',
+      access: 'read',
+      scope: 'global',
+      description:
+        'List the 100 most recent voice operations, newest first, with their current state. Use get_fish_voice_operation for one operation.',
+      annotations: readOnly,
+      input: empty(),
+      output: out({items: z.array(voiceOperation), nextCursor: nextCursor()}),
+      handler: () => ({...voices.list(), nextCursor: null}),
+    }),
+    defineTool({
+      name: 'queue_recording_transcription',
+      access: 'generate',
+      scope: v => [{context: v.contextId}, {version: v.version}],
+      description:
+        'Transcribe a verified recording from an episode context in independently journaled windows of at most five minutes (paid provider work within owner budgets). Optional reference text is compared lexically once every chunk completes. Unknown chunks are never retried automatically; the script and cloud head are not changed. Next: poll get_recording_transcription with the returned id.',
+      annotations: idempotent,
+      input: z
+        .object({
+          contextId: uuid(),
+          provider: z.enum(['openai', 'xai']),
+          version: sha256(),
+          src: z.string(),
+          hash: sha256(),
+          requestKey: z.string().max(160),
+          reference: z.string().max(250000).optional(),
+        })
+        .strict(),
+      deprecated: {aliases: {context: 'contextId'}},
+      handler: ({contextId, ...rest}) => {
+        const result = transcriptions.queue({...rest, context: contextId});
+        kick('provider');
+        return result;
+      },
+    }),
+    defineTool({
+      name: 'get_recording_transcription',
+      access: 'read',
+      scope: v => ({transcription: v.taskId}),
+      description:
+        'Read a recording transcription: chunk progress, source hashes, one 4,000-character text page and lexical differences from the reference. Follow nextCursor for further text pages. Word timing appears only when the provider returned actual word intervals.',
+      annotations: readOnly,
+      input: z
+        .object({
+          taskId: uuid().describe('The id returned by queue_recording_transcription.'),
+          cursor: cursorArg().optional(),
+        })
+        .strict(),
+      deprecated: {
+        aliases: {id: 'taskId'},
+        params: {page: z.number().int().min(0).optional()},
+        notes: ['`page` → use `cursor`'],
+      },
+      output: out({
+        id: id(),
+        episode: id(),
+        provider: z.string(),
+        complete: z.boolean(),
+        chunks: z.array(out({id: id(), index: z.number().int(), status: z.string()})),
+        completed: z.number().int(),
+        pages: z.number().int(),
+        page: z.number().int(),
+        text: z.string(),
+        alignment: z.string(),
+        comparison: z.unknown(),
+        comparisonError: z.string(),
+        nextCursor: nextCursor(),
+      }),
+      handler: async v => {
+        const page =
+            pagePosition('get_recording_transcription', v.cursor, z.number().int().min(0), {
+              name: 'page',
+              value: v.page,
+            }) ?? 0,
+          result = await transcriptions.read(v.taskId, page);
+        return {
+          ...result,
+          nextCursor:
+            result.page + 1 < result.pages ? encodeCursor('get_recording_transcription', result.page + 1) : null,
+        };
+      },
+    }),
+    defineTool({
+      name: 'queue_provider_task',
+      access: 'generate',
+      scope: v => ({context: v.contextId}),
+      description:
+        'Queue a durable OpenAI/xAI operation (assistant, synthesis, transcription or research) against one immutable episode context. Read get_provider_capabilities for the operation’s input schema first; get a contextId from list_episode_contexts or create_episode_context. Spends only within owner budgets (default zero). Unknown outcomes are never resubmitted; assistant output is a pending proposal. Next: poll get_provider_task.',
+      annotations: idempotent,
+      input: z
+        .object({
+          contextId: uuid(),
+          provider: z.enum(['openai', 'xai']),
+          operation: z.enum(['assistant', 'synthesis', 'transcription', 'research']),
+          requestKey: z.string().min(1).max(160),
+          clips: z.array(z.string().min(1).max(128)).max(2000).optional(),
+          input: anyObject(),
+        })
+        .strict(),
+      deprecated: {aliases: {context: 'contextId'}},
+      handler: ({contextId, ...rest}) => tasks.queue({...rest, context: contextId}),
+    }),
+    defineTool({
+      name: 'request_provider_task_again',
+      access: 'generate',
+      scope: v => ({task: v.taskId}),
+      description:
+        'Explicitly retry cancelled or definitely rejected provider work, or repeat a completed text request, under current credentials and budget. Persist a new attempt UUID before calling and reuse it after a lost reply. Never accepts uncertain work; old receipts are retained. Returns the new task.',
+      input: z.object({taskId: uuid(), attempt: uuid()}).strict(),
+      handler: v => tasks.again(v.taskId, {attempt: v.attempt}),
+    }),
+    defineTool({
+      name: 'list_provider_tasks',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'List an episode’s provider tasks, newest first (200 per page), including work completed while native apps were closed. Follow nextCursor for older tasks; use get_provider_task for receipts and full results.',
+      annotations: readOnly,
+      input: z.object({episodeId: uuid(), cursor: cursorArg().optional()}).strict(),
+      deprecated: {params: {before: before()}, notes: [beforeNote]},
+      output: outPage(taskSummary),
+      handler: v =>
+        withNextCursor(
+          'list_provider_tasks',
+          tasks.list(
+            v.episodeId,
+            pagePosition('list_provider_tasks', v.cursor, sequence(), {name: 'before', value: v.before}),
+          ),
+        ),
+    }),
+    defineTool({
+      name: 'get_provider_task',
+      access: 'read',
+      scope: v => ({task: v.taskId}),
+      description:
+        'Read one provider task: status, result, redacted receipt and billing. A completed task may still hold a reserved, unreconciled amount. needs_review means the outcome is uncertain; do not queue the same work again.',
+      annotations: readOnly,
+      input: z.object({taskId: uuid()}).strict(),
+      output: taskView,
+      handler: v => tasks.view(v.taskId),
+    }),
+    defineTool({
+      name: 'cancel_provider_task',
+      access: 'generate',
+      scope: v => ({task: v.taskId}),
+      description:
+        'Cancel a provider task that is still queued. Submitted or uncertain work cannot be cancelled into a refund. Returns the task.',
+      input: z.object({taskId: uuid()}).strict(),
+      handler: v => tasks.cancel(v.taskId),
+    }),
+    defineTool({
+      name: 'repair_job_audio',
+      access: 'propose',
+      scope: v => ({job: v.jobId}),
+      description:
+        'Download a retained Fish result again without generating (or paying for) another take. Known valid recordings are reused; uncertain submissions without a retained result need owner inspection.',
+      input: z.object({jobId: uuid()}).strict(),
+      handler: v => {
+        const job = worker.repairDownload(v.jobId);
+        kick();
+        return job;
+      },
+    }),
+
+    defineTool({
+      name: 'list_episode_contexts',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'List the immutable episode states (contexts) shared by native clients and the cloud, newest first (50 per page). Pick one contextId before create_edit_proposal, queue_provider_task or queue_recording_transcription; read it with get_episode_context. Deprecated side effect: the first page also records the episode’s initial context when none exists; call create_episode_context explicitly instead.',
+      annotations: readOnly,
+      input: z.object({episodeId: uuid(), cursor: cursorArg().optional()}).strict(),
+      deprecated: {params: {before: before()}, notes: [beforeNote]},
+      output: outPage(contextSummary),
+      handler: v => {
+        const position = pagePosition('list_episode_contexts', v.cursor, sequence(), {name: 'before', value: v.before});
+        if (position === undefined) d.initialAgentContext(v.episodeId);
+        return withNextCursor('list_episode_contexts', agents.contexts(v.episodeId, position));
+      },
+    }),
+    defineTool({
+      name: 'get_episode_context',
+      access: 'read',
+      scope: v => ({context: v.contextId}),
+      description:
+        'Read one shared state exactly: script, clips (ids, gains, source ranges) and its identity. Use the clip ids in create_edit_proposal operations.',
+      annotations: readOnly,
+      input: z.object({contextId: uuid()}).strict(),
+      output: out({
+        id: id(),
+        episode: id(),
+        client: z.string(),
+        identity: z.string(),
+        created: timestamp(),
+        project: out({}),
+      }),
+      handler: v => agents.context(v.contextId),
+    }),
+    defineTool({
+      name: 'create_edit_proposal',
+      access: 'propose',
+      scope: v => ({context: v.contextId}),
+      description:
+        'Propose a complete, reversible gain (up to +12 dB)/timing/remove/automation/duck/master/crossfade edit against one context for the owner to review. duck {clip or lane, floor?, attack?, release?, hold?} changes placed music’s ducking without regenerating anything (lane: every ducked music clip on that lane, e.g. "Music"; fields left out keep each clip’s values). automation times are seconds from the clip’s start. master {gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard). crossfade {from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, as the script’s crossfade N. It does not change audio, authorize spending or approve itself; reuse requestKey after a lost reply. Next: watch get_edit_proposal or get_agent_activity for the decision.',
+      annotations: idempotent,
+      input: z
+        .object({
+          contextId: uuid(),
+          requestKey: z.string().max(160),
+          label: z.string().max(160),
+          explanation: z.string().max(4000),
+          operations: editOperations(),
+        })
+        .strict(),
+      handler: ({contextId, ...rest}) =>
+        agents.propose({
+          ...rest,
+          context: contextId,
+          operations: resolveLaneOperations(agents.project(contextId), rest.operations),
+        }),
+    }),
+    defineTool({
+      name: 'list_edit_proposals',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'List an episode’s edit proposal summaries, newest first (100 per page). Pending proposals have not changed any audio. Follow nextCursor for older proposals.',
+      annotations: readOnly,
+      input: z.object({episodeId: uuid(), cursor: cursorArg().optional()}).strict(),
+      deprecated: {params: {before: before()}, notes: [beforeNote]},
+      output: outPage(proposalSummary),
+      handler: v =>
+        withNextCursor(
+          'list_edit_proposals',
+          agents.proposals(
+            v.episodeId,
+            pagePosition('list_edit_proposals', v.cursor, sequence(), {name: 'before', value: v.before}),
+          ),
+        ),
+    }),
+    defineTool({
+      name: 'get_edit_proposal',
+      access: 'read',
+      scope: v => ({proposal: v.proposalId}),
+      description:
+        'Read one proposal: its operations, affected listening interval, status and the owner’s decision receipt. After acceptance, acceptedContext is the new state to build on.',
+      annotations: readOnly,
+      input: z.object({proposalId: uuid()}).strict(),
+      output: out({
+        id: id(),
+        episode: id(),
+        context: id(),
+        status: z.string(),
+        created: timestamp(),
+        proposal: out({}),
+        authorization: z.unknown(),
+        range: z.unknown(),
+        decision: z.unknown(),
+        acceptedContext: z.string().nullable(),
+      }),
+      handler: v => agents.proposal(v.proposalId),
+    }),
+    defineTool({
+      name: 'get_agent_activity',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Read an episode’s activity log oldest first: contexts saved, proposals created and owner decisions. Follow nextCursor while it is non-null; to poll for newer events later, pass pollCursor as cursor.',
+      annotations: readOnly,
+      input: z.object({episodeId: uuid(), cursor: cursorArg().optional(), limit: pageSize(100, 200)}).strict(),
+      deprecated: {params: {after: z.number().int().min(0).optional()}, notes: ['`after` → use `cursor`']},
+      output: out({
+        events: z.array(
+          out({
+            sequence: z.number().int(),
+            kind: z.string(),
+            target: z.string(),
+            data: z.unknown(),
+            created: timestamp(),
+          }),
+        ),
+        hasMore: z.boolean(),
+        next: z.number().int(),
+        nextCursor: nextCursor(),
+        pollCursor: z
+          .string()
+          .describe('Always present: pass as cursor later to receive only events newer than this page.'),
+      }),
+      handler: v => {
+        const page = agents.activity(
+          v.episodeId,
+          pagePosition('get_agent_activity', v.cursor, z.number().int().min(0), {name: 'after', value: v.after}),
+          v.limit,
+        );
+        return {
+          ...withNextCursor('get_agent_activity', page),
+          pollCursor: encodeCursor('get_agent_activity', page.next),
+        };
+      },
+    }),
+
+    defineTool({
+      name: 'resume_episode',
+      access: 'generate',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Resume held episode lines and retry retained polling or downloads. Never repeats an uncertain paid submission; for failed lines without a recoverable result, read why (providerError in list_line_takes, or get_take_response), request a take (request_line_retake), adopt it once it succeeds (adopt_line_take, generate scope), then resume. Returns the episode.',
+      annotations: idempotent,
+      input: z.object({episodeId: uuid()}).strict(),
+      handler: v => {
+        const episode = production.resume(v.episodeId);
+        kick();
+        return episode;
+      },
+    }),
+    defineTool({
+      name: 'list_line_takes',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'List candidate and adopted takes for one episode line, newest first; limit defaults to the last 3 and 0 means all. Each take has its status and credits (reserved, quoted, charged); a failed take also has providerError {status?, code?, message}, the provider’s own reason (sanitized, about 2 KB; get_take_response has the full retained response). Includes audioRevision, which adopt_line_take (generate scope) requires for conflict-safe adoption of a succeeded take.',
+      annotations: readOnly,
+      input: z
+        .object({episodeId: uuid(), lineId: z.string(), limit: z.number().int().min(0).max(5000).default(3)})
+        .strict(),
+      output: out({
+        episodeId: id(),
+        lineId: z.string(),
+        provider: z.string(),
+        audioRevision: z.number().int(),
+        creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
+        showCreditLimit: z
+          .number()
+          .int()
+          .nullable()
+          .describe('The show’s own Fish credit limit, if the owner set one.'),
+        remaining: z.number().describe('Fish credits still available under the owner’s limit and any show limit.'),
+        total: z.number().int(),
+        takes: z.array(
+          out({
+            id: id(),
+            status: z.string(),
+            adopted: z.boolean(),
+            original: z.boolean(),
+            created: timestamp(),
+            providerError: providerError
+              .nullable()
+              .optional()
+              .describe('Failed takes only: why the provider refused or failed it.'),
+          }),
+        ),
+      }),
+      handler: v => production.takes.list(v.episodeId, v.lineId, v.limit),
+    }),
+    defineTool({
+      name: 'get_take_response',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Read the provider response the studio retained for one take (takeId from list_line_takes, or a line’s jobId from get_episode), to learn why Fish refused or failed it. Never calls the provider and costs nothing. The response is sanitized (credentials, paths and signed URL queries redacted) and bounded to about 32 KB; past that, response is null, truncated is true and responseText holds the first 32 KB. Next: adjust the text or direction and request_line_retake.',
+      annotations: readOnly,
+      input: z
+        .object({
+          episodeId: uuid(),
+          takeId: uuid().optional().describe('A take id from list_line_takes.'),
+          jobId: uuid().optional().describe('A line jobId from get_episode (the same id space as takeId).'),
+        })
+        .strict()
+        .refine(v => (v.takeId === undefined) !== (v.jobId === undefined), {
+          message: 'Pass exactly one of takeId or jobId.',
+          path: ['takeId'],
+        }),
+      output: out({
+        episodeId: id(),
+        takeId: id(),
+        lineId: z.string(),
+        status: z.string(),
+        error: z.string(),
+        providerError: providerError.nullable(),
+        retained: z.boolean().describe('False when no provider response was retained for this take.'),
+        response: z.unknown().describe('The sanitized retained response, or null when absent or truncated.'),
+        truncated: z.boolean(),
+        responseText: z.string().optional().describe('When truncated: the first 32 KB of the sanitized JSON.'),
+      }),
+      handler: v => production.takes.response(v.episodeId, (v.takeId ?? v.jobId)!),
+    }),
+    defineTool({
+      name: 'request_line_retake',
+      access: 'generate',
+      scope: v => ({episode: v.episodeId}),
+      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. A retake always calls Fish; it never reuses an earlier take. The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Next: poll list_line_takes.`,
+      annotations: idempotent,
+      input: z
+        .object({
+          episodeId: uuid(),
+          lineId: z.string(),
+          requestKey: z.string().max(80),
+          text: z.string(),
+          direction: z.string().default(''),
+          options: anyObject()
+            .describe(
+              'Per-passage overrides for actual provider controls; the recurring show cast stays unchanged. For Fish, options.model picks the model for this take only; otherwise the pinned cast model is sent.',
+            )
+            .default({}),
+          confirmUncertain: z
+            .boolean()
+            .describe(
+              'Explicit authorization for a separate paid take when any earlier take submission outcome is unknown. Owner-only: inspect provider history first.',
+            )
+            .default(false),
+          range: z
+            .object({startChar: z.number().int().min(0), endChar: z.number().int().min(1)})
+            .strict()
+            .optional()
+            .describe(
+              'Span retake (Fish): replace only characters [startChar, endChar) of the adopted take’s text; `text` is then just the new span. Fish generates and bills only the span, which is spliced into a copy of the adopted take at the same onset; leftover time is silence. The result is an ordinary take to audition and adopt.',
+            ),
+          sentence: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe('Span retake by 0-based sentence of the adopted take’s text, instead of range.'),
+          sourceStart: z
+            .number()
+            .min(0)
+            .optional()
+            .describe(
+              'Span retake: seconds in the adopted take where the replaced span starts. Required with sourceEnd unless word timings from a provider transcription of that take exist.',
+            ),
+          sourceEnd: z.number().min(0).optional().describe('Span retake: seconds where the replaced span ends.'),
+        })
+        .strict(),
+      handler: async ({episodeId, ...retake}, c) => {
+        if (retake.confirmUncertain && !c.owner)
+          throw new Forbidden('Only the owner can authorize separate paid work after an uncertain submission.');
+        const result = await production.takes.request(episodeId, retake);
+        kick();
+        return result;
+      },
+    }),
+    defineTool({
+      name: 'adopt_line_take',
+      access: 'generate',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Select a succeeded take for one episode line as the line’s audio, without generating or spending anything. The owner and agent credentials with the generate scope (limited to their shows/episodes) may call it; only a succeeded take of that line can be adopted. It changes which take the line uses and bumps audioRevision; it is reversible: adopt the original or any other succeeded take the same way. Each adoption is recorded in get_agent_activity (kind take_adopted, with who adopted it). Requires expectedAudioRevision from list_line_takes; a conflict preserves the existing choice and must be reconciled. After replacing a failed line’s take, call resume_episode to continue held lines.',
+      annotations: idempotent,
+      input: z
+        .object({episodeId: uuid(), lineId: z.string(), takeId: uuid(), expectedAudioRevision: z.number().int().min(0)})
+        .strict(),
+      handler: ({episodeId, ...adoption}, c) =>
+        production.takes.adopt(
+          episodeId,
+          adoption,
+          c.owner || !c.principal ? {kind: 'owner'} : {kind: 'agent', id: c.principal.id, label: c.principal.label},
+        ),
+    }),
+    defineTool({
+      name: 'list_shows',
+      access: 'read',
+      scope: 'filtered',
+      description:
+        'List reusable shows (recurring cast, voices and personalities), newest first. Start here: pass a show id as showId to prepare_episode. A credential limited to specific shows lists only those. Follow nextCursor for more.',
+      annotations: readOnly,
+      input: z.object({cursor: cursorArg().optional(), limit: pageSize(50, 200)}).strict(),
+      output: out({items: z.array(show), nextCursor: nextCursor()}),
+      legacyText: page => page.items,
+      handler: (v, c) => {
+        const scope = callerScope(c),
+          all = scope ? production.shows().filter(s => allowsShow(scope, s.id)) : production.shows(),
+          after = v.cursor === undefined ? undefined : decodeCursor('list_shows', v.cursor, z.string());
+        const start = after === undefined ? 0 : all.findIndex(s => s.id === after) + 1;
+        if (start === 0 && after !== undefined)
+          throw new Invalid('This cursor no longer matches a show. Omit cursor to start from the first page.', {
+            code: 'invalid_cursor',
+          });
+        const items = all.slice(start, start + v.limit);
+        return {
+          items,
+          nextCursor: start + items.length < all.length ? encodeCursor('list_shows', items.at(-1)!.id) : null,
+        };
+      },
+    }),
+    defineTool({
+      name: 'save_show',
+      access: 'generate',
+      scope: v => (v.showId === undefined ? {newShow: true} : {show: v.showId, whole: true}),
+      description:
+        'Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. Returns the saved show.',
+      input: z
+        .object({
+          showId: z.string().optional(),
+          expectedRevision: z.number().int().min(0).optional(),
+          name: z.string(),
+          cast: z.array(
+            z
+              .object({
+                name: z.string(),
+                voiceId: z.string(),
+                personality: z.string(),
+                provider: z.enum(['fish', 'openai', 'xai']).optional(),
+                language: z.string().optional(),
+                speed: z.number().min(0.7).max(1.5).optional(),
+                model: z
+                  .string()
+                  .optional()
+                  .describe(
+                    'Fish members only. The Fish text_to_speech model: "s2.1-pro" (default) or "drama-3" (acting: [directions], <whisper>, <slow>…). Validated against the live Fish schema; unknown values are refused.',
+                  ),
+                options: anyObject()
+                  .optional()
+                  .describe(
+                    'Other live Fish text_to_speech controls. options.model is a deprecated alias for model; it must not conflict with model.',
+                  ),
+              })
+              .strict(),
+          ),
+          renderWrapper: z
+            .object({
+              wrap: z.enum(['slow']).describe('The drama-3 paired tag each line is wrapped in.'),
+              exemptTerms: z
+                .array(z.string())
+                .max(500)
+                .optional()
+                .describe('Sentences naming one of these (case-insensitive, whole words) stay unwrapped.'),
+              directionOutside: z
+                .boolean()
+                .optional()
+                .describe('Keep a leading [direction] outside the wrapper (default true).'),
+            })
+            .strict()
+            .nullable()
+            .optional()
+            .describe('Render-time wrapper for Fish lines. Omit to keep the saved one; null removes it.'),
+          checkLines: z
+            .boolean()
+            .optional()
+            .describe('Check each Fish line with the local speech recognizer after it succeeds. Omit to keep.'),
+          duck: z
+            .object({
+              floor: z.number().min(0).max(1).optional().describe('Ducked level, 0–1 (default 0.25 ≈ −12 dB).'),
+              attack: z.number().min(0).max(5).optional().describe('Seconds to duck before speech (default 0.2).'),
+              release: z.number().min(0).max(10).optional().describe('Seconds to recover after speech (default 0.6).'),
+              hold: z
+                .number()
+                .min(0)
+                .max(30)
+                .optional()
+                .describe('Speech gaps shorter than this stay ducked (phrase-level, no pumping). Default 0.'),
+            })
+            .strict()
+            .nullable()
+            .optional()
+            .describe(
+              'The show’s default duck for cued music beds; episodes prepared later use it unless prepare_episode sets duck. Omit to keep the saved one; null clears it.',
+            ),
+          musicLevel: z
+            .object({
+              belowSpeechLU: z
+                .number()
+                .min(0)
+                .max(60)
+                .optional()
+                .describe('How far beds sit under the speech average, in LU (default 18).'),
+              musicUpLU: z
+                .number()
+                .min(-60)
+                .max(12)
+                .optional()
+                .describe(
+                  'Where automatic beds sit in un-ducked [GAP] music-ups, LU against the speech average (e.g. -2), measured on the part heard in each gap.',
+                ),
+            })
+            .strict()
+            .nullable()
+            .optional()
+            .describe(
+              'The show’s default music level: beds without their own gain or level sit belowSpeechLU under the measured speech average (as heard under speech, duck included), and "level auto" uses it; with musicUpLU, each un-ducked [GAP] an automatic bed plays through gets a volume move to that level. Episodes prepared later use it unless prepare_episode sets musicLevel. Omit to keep; null clears it.',
+            ),
+          adPolicy: z
+            .object({
+              maxSegmentMinutes: z
+                .number()
+                .min(1)
+                .max(120)
+                .optional()
+                .describe('Longest program segment between ad breaks (default 12).'),
+              minSegmentMinutes: z
+                .number()
+                .min(0)
+                .max(60)
+                .optional()
+                .describe('Shortest segment before an ad break (default 4).'),
+              minTailMinutes: z
+                .number()
+                .min(0)
+                .max(60)
+                .optional()
+                .describe('Shortest final segment after the last break (default 3).'),
+            })
+            .strict()
+            .nullable()
+            .optional()
+            .describe('Ad-break spacing warnings. Omit to keep; null restores the defaults; a subset keeps the rest.'),
+          agentsMaySelectPronunciations: z
+            .boolean()
+            .optional()
+            .describe('Let agents with the generate scope choose show pronunciations (default true). Omit to keep.'),
+        })
+        .strict(),
+      deprecated: {aliases: {id: 'showId'}},
+      handler: ({showId, ...rest}) => production.saveShow(showId === undefined ? rest : {...rest, id: showId}),
+    }),
+    defineTool({
+      name: 'prepare_episode',
+      access: 'propose',
+      scope: v =>
+        v.episodeId !== undefined
+          ? {episode: v.episodeId}
+          : v.showId !== undefined
+            ? {show: v.showId, whole: true}
+            : [],
+      description:
+        'Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (`reserved`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s owner-chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. Next: fix issues, then generate_episode with the returned id and revision.',
+      input: z
+        .object({
+          requestKey: z
+            .string()
+            .optional()
+            .describe('Required to create; when updating, omit it or send the draft’s own.'),
+          showId: z.string().optional().describe('Required to create; a draft cannot change show.'),
+          title: z.string().optional().describe('Required to create.'),
+          script: z.string().optional().describe('Required to create.'),
+          episodeId: uuid().optional().describe('Update this draft in place instead of creating one.'),
+          expectedRevision: z
+            .number()
+            .int()
+            .min(1)
+            .optional()
+            .describe('With episodeId: the draft revision you read; required to update.'),
+          pause: z.number().min(0).max(10).optional(),
+          adBreakGap: z
+            .number()
+            .min(0)
+            .max(30)
+            .nullable()
+            .optional()
+            .describe('Seconds of silence at each ad-break seam (default: pause). null clears it when updating.'),
+          cues: z
+            .array(
+              z
+                .object({
+                  afterLine: z
+                    .number()
+                    .int()
+                    .min(0)
+                    .describe('Spoken lines before the cue: 0 is before the first line.'),
+                  kind: z.enum(['ad_break', 'chapter', 'music', 'gap', 'pause']),
+                  label: z.string().optional().describe('Ad-break label or chapter title.'),
+                  gap: z.number().min(0).max(30).optional().describe('Ad-break gap override in seconds.'),
+                  seconds: z
+                    .number()
+                    .min(0)
+                    .max(600)
+                    .optional()
+                    .describe('gap: seconds of true silence to insert; pause: the pause at this seam (at most 30).'),
+                  music: z
+                    .object({
+                      ref: z.string().describe('Music library item id or title.'),
+                      action: z.enum(['bed_start', 'bed_stop', 'sting', 'intro', 'outro', 'swell', 'dip']),
+                      gain: z.number().min(0).max(GAIN_LIMIT).optional().describe('Linear gain, up to 3.981 (+12 dB).'),
+                      duck: z
+                        .union([
+                          z.boolean(),
+                          z.number().min(0).max(1),
+                          z
+                            .object({
+                              floor: z.number().min(0).max(1),
+                              attack: z.number().min(0).max(5).optional(),
+                              release: z.number().min(0).max(10).optional(),
+                              hold: z.number().min(0).max(30).optional(),
+                            })
+                            .strict(),
+                        ])
+                        .optional()
+                        .describe('true, false, the ducked level (floor) 0–1, or {floor, attack?, release?, hold?}.'),
+                      fadeIn: z.number().min(0).max(30).optional(),
+                      fadeOut: z.number().min(0).max(30).optional(),
+                      length: z.number().positive().max(7200).optional(),
+                      overlap: z.number().min(0).max(60).optional(),
+                      inPoint: z.number().min(0).max(7200).optional().describe('Source second the track starts from.'),
+                      outPoint: z.number().min(0).max(7200).optional().describe('Source second the track ends at.'),
+                      automation: z
+                        .array(
+                          z
+                            .object({
+                              at: z.number().min(0).max(7200),
+                              gainDb: z.number().min(-60).max(12),
+                              ramp: z.number().min(0).max(60),
+                            })
+                            .strict(),
+                        )
+                        .max(256)
+                        .optional()
+                        .describe(
+                          'Volume moves, at seconds from where this cue’s music starts (a looping bed’s pieces share that clock): from at, ramp (linear in dB) to gainDb.',
+                        ),
+                      gainDb: z
+                        .number()
+                        .min(-60)
+                        .max(12)
+                        .optional()
+                        .describe('swell/dip: the bed level to reach, in dB.'),
+                      ramp: z
+                        .number()
+                        .min(0)
+                        .max(60)
+                        .optional()
+                        .describe('swell/dip: seconds to get there (default 1).'),
+                      hold: z
+                        .union([z.number().min(0).max(600), z.literal('line'), z.literal('cue')])
+                        .optional()
+                        .describe(
+                          'swell/dip: seconds to stay before going back, "line" (until the next holdLines spoken lines have ended) or "cue" (until the next cue after a spoken line), resolved from the generated audio.',
+                        ),
+                      holdLines: z
+                        .number()
+                        .int()
+                        .min(1)
+                        .max(50)
+                        .optional()
+                        .describe('swell/dip with hold "line": how many spoken lines to span (default 1).'),
+                      back: z.number().min(0).max(60).optional().describe('swell/dip: seconds to ramp back to 0 dB.'),
+                      level: z
+                        .union([z.literal('auto'), z.literal('off'), z.number().min(-60).max(12)])
+                        .optional()
+                        .describe(
+                          'Instead of gain: "auto" or LU relative to the speech average (−18 is 18 LU under), computed from measured loudness. "off" keeps the fixed gain (gain, else the default) even under a show/episode musicLevel.',
+                        ),
+                      crossfade: z
+                        .number()
+                        .gt(0)
+                        .max(10)
+                        .optional()
+                        .describe('bed_start: equal-power crossfade seconds from a bed stopped at the same afterLine.'),
+                      loopCrossfade: z
+                        .number()
+                        .min(0)
+                        .max(10)
+                        .optional()
+                        .describe(
+                          'bed_start: equal-power splice seconds at each loop seam (default 0.25; 0 butts them).',
+                        ),
+                      loopEnd: z
+                        .enum(['auto', 'file'])
+                        .optional()
+                        .describe(
+                          'bed_start: "auto" (default) loops before a measured tail of near-silence when there is no outPoint and snaps the seam to the quietest point within 0.5 s; "file" loops exactly at outPoint, else the file’s end.',
+                        ),
+                      musicUp: z
+                        .union([z.literal('off'), z.number().min(-60).max(12)])
+                        .optional()
+                        .describe(
+                          'bed_start: LU against the speech average the bed sits at in each un-ducked [GAP] (else musicLevel.musicUpLU for an automatic bed), or "off".',
+                        ),
+                    })
+                    .strict()
+                    .optional(),
+                })
+                .strict(),
+            )
+            .max(2000)
+            .nullable()
+            .optional()
+            .describe(
+              'Structured cues, equivalent to inline cue lines; they follow inline cues at the same afterLine. null clears them when updating.',
+            ),
+          duck: z
+            .object({
+              floor: z.number().min(0).max(1).optional().describe('Ducked level, 0–1 (default 0.25 ≈ −12 dB).'),
+              attack: z.number().min(0).max(5).optional().describe('Seconds to duck before speech (default 0.2).'),
+              release: z.number().min(0).max(10).optional().describe('Seconds to recover after speech (default 0.6).'),
+              hold: z
+                .number()
+                .min(0)
+                .max(30)
+                .optional()
+                .describe('Speech gaps shorter than this stay ducked (phrase-level, no pumping). Default 0.'),
+            })
+            .strict()
+            .nullable()
+            .optional()
+            .describe(
+              'This episode’s default duck for music beds (else the show’s, else floor 0.25, attack 0.3, release 1.5, hold 2: the bed stays down through pauses under 2 s between lines and always comes up in a [GAP]). null clears it when updating.',
+            ),
+          musicLevel: z
+            .object({
+              belowSpeechLU: z
+                .number()
+                .min(0)
+                .max(60)
+                .optional()
+                .describe('How far beds sit under the speech average, in LU (default 18).'),
+              musicUpLU: z
+                .number()
+                .min(-60)
+                .max(12)
+                .optional()
+                .describe('Where automatic beds sit in un-ducked [GAP] music-ups, LU against the speech average.'),
+            })
+            .strict()
+            .nullable()
+            .optional()
+            .describe(
+              'This episode’s default music level (else the show’s): beds without gain or level, and "level auto", sit belowSpeechLU under the speech average; musicUpLU sets automatic beds in un-ducked [GAP]s. null clears it when updating.',
+            ),
+        })
+        .strict(),
+      handler: (v, c) => {
+        if (v.episodeId !== undefined) {
+          if (v.expectedRevision === undefined)
+            throw new Invalid(
+              'expectedRevision is required to update a draft (its current revision from get_episode).',
+            );
+          return production.updateDraft(v);
+        }
+        const missing = (['requestKey', 'showId', 'title', 'script'] as const).filter(k => v[k] === undefined);
+        if (missing.length)
+          throw new Invalid(
+            `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} required to prepare a new episode.`,
+          );
+        if (v.expectedRevision !== undefined) throw new Invalid('expectedRevision applies only with episodeId.');
+        const nulls = (['adBreakGap', 'cues', 'duck', 'musicLevel'] as const).filter(k => v[k] === null);
+        if (nulls.length) throw new Invalid(`null clears ${nulls.join(', ')} only when updating a draft (episodeId).`);
+        const episode = production.prepare(v);
+        // delete_episode lets an agent delete only episodes its own connection created.
+        if (!c.owner && c.principal) production.recordCreator(episode.id, c.principal);
+        return episode;
+      },
+    }),
+    defineTool({
+      name: 'list_episodes',
+      access: 'read',
+      scope: 'filtered',
+      description:
+        'List episode summaries with generation progress, newest first. Jobs keep running while native apps are closed. A credential limited to specific shows or episodes lists only those. Follow nextCursor for more; use get_episode for lines and feedback.',
+      annotations: readOnly,
+      input: z.object({cursor: cursorArg().optional(), limit: pageSize(50, 200)}).strict(),
+      output: out({items: z.array(episodeSummary), nextCursor: nextCursor()}),
+      legacyText: page => page.items,
+      handler: (v, c) => {
+        const before = v.cursor === undefined ? undefined : decodeCursor('list_episodes', v.cursor, z.string()),
+          scope = callerScope(c);
+        if (scope) {
+          // Resource-scoped credentials page over their own episodes only (SEC-7).
+          const all = production.list().filter(e => allowsEpisode(scope, e.showId, e.id)),
+            start = before === undefined ? 0 : all.findIndex(e => e.id === before) + 1;
+          if (start === 0 && before !== undefined)
+            throw new Invalid('This cursor no longer matches an episode. Omit cursor to start from the first page.', {
+              code: 'invalid_cursor',
+            });
+          const items = all.slice(start, start + v.limit);
+          return {
+            items,
+            nextCursor: start + items.length < all.length ? encodeCursor('list_episodes', items.at(-1)!.id) : null,
+          };
+        }
+        const rows = production.list({limit: v.limit + 1, before}),
+          items = rows.slice(0, v.limit);
+        return {items, nextCursor: rows.length > v.limit ? encodeCursor('list_episodes', items.at(-1)!.id) : null};
+      },
+    }),
+    defineTool({
+      name: 'get_episode',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the pronunciations captured at prepare with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback, speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.',
+      annotations: readOnly,
+      input: z.object({episodeId: uuid()}).strict(),
+      output: out({
+        id: id(),
+        title: z.string(),
+        status: z.string(),
+        revision: z.number().int(),
+        audioRevision: z.number().int(),
+        creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
+        showCreditLimit: z
+          .number()
+          .int()
+          .nullable()
+          .describe('The show’s own Fish credit limit, if the owner set one.'),
+        remaining: z.number().describe('Fish credits still available under the owner’s limit and any show limit.'),
+        reserved: z
+          .number()
+          .describe(
+            'Cap-safe Fish credits for the episode: offline estimates (bytes ×1, ×2 known foreign PVC, +16/line), a fresh cached quote instead for lines not queued yet.',
+          ),
+        estimate: z
+          .number()
+          .describe(
+            'Expected Fish charge for the episode: settled charges, else quotes, else bytes × creditsPerByte (estimateBasis). Not used for reservation.',
+          ),
+        estimateBasis: out({
+          creditsPerByte: z.number(),
+          source: z.enum(['history', 'default']).describe('history: observed from recently settled lines.'),
+          settledJobs: z.number().int(),
+          quotedLines: z.number().int().describe('Lines not yet queued that use a cached Fish quote.'),
+        }),
+        ungenerated: out({
+          lines: z.array(z.string()),
+          reserved: z.number(),
+          estimate: z.number(),
+        })
+          .nullable()
+          .describe('After a partial generation: lines not queued yet and what they would reserve and cost.'),
+        heldForCredits: out({
+          lines: z.array(z.string()),
+          needed: z.number().describe('Extra credits the held lines’ quotes need beyond what they already reserve.'),
+          available: z.number().describe('Credits available now under the limits.'),
+          message: z.string(),
+        })
+          .nullable()
+          .describe('Lines held unsubmitted because Fish’s quote no longer fit a limit; null when none.'),
+        show: out({id: id(), name: z.string()}),
+        charged: z.number().describe('Fish credits charged so far across every take of every line.'),
+        lines: z.array(
+          out({
+            id: z.string(),
+            speaker: z.string(),
+            text: z.string(),
+            sentText: z
+              .string()
+              .describe('The text Fish receives (show wrapper and respellings applied); empty for other providers.'),
+            status: z.string(),
+            heldReason: z
+              .enum(['credits', 'line_review'])
+              .nullable()
+              .optional()
+              .describe('Held lines only: credits (quote over the limit) or line_review (another line needs review).'),
+            jobId: z.string(),
+            reserved: z.number().describe('Credits reserved for the adopted take.'),
+            quoted: z.number().nullable().describe('Fish’s dry-run quote for the adopted take, when taken.'),
+            charged: z.number().nullable().describe('Credits charged for the adopted take; null until settled.'),
+            takeCount: z.number().int(),
+            takesCharged: z.number().describe('Credits charged across every take of this line.'),
+            reusedFrom: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('The earlier job whose audio this line reuses at 0 credits (take reuse); null when generated.'),
+            providerError: providerError
+              .nullable()
+              .optional()
+              .describe('Failed lines only: why the provider refused or failed the adopted take.'),
+          }),
+        ),
+        appliedPronunciations: z
+          .array(
+            out({
+              term: z.string(),
+              rendering: z.string(),
+              provider: z.string(),
+              method: z.string().describe('text (respelled in the text sent to Fish), instructions, or replace (xAI).'),
+              lines: z.array(z.string()),
+            }),
+          )
+          .describe('Captured owner-chosen pronunciations that will be applied at generation.'),
+        feedback: z.array(z.unknown()),
+        reuse: out({lines: z.number().int(), savedCredits: z.number()})
+          .optional()
+          .describe(
+            'Take reuse: Fish lines whose audio is (or, for a draft, will be) reused from an identical earlier take, and the credits that saves.',
+          ),
+        adBreaks: z
+          .array(out({at: z.number().nullable(), label: z.string(), afterLine: z.number().int()}))
+          .describe(
+            'Ad breaks as point markers (seconds), for mid-roll timestamps; at is null until every line has audio. They are not chapters.',
+          ),
+        speechLoudness: z
+          .number()
+          .nullable()
+          .describe('The speech average (LUFS, duration-weighted over every line); null until every line is measured.'),
+        loudnessPending: z
+          .number()
+          .int()
+          .describe(
+            'Lines and tracks whose loudness is still being measured in the background; speechLoudness and auto musicLevels settle once it is 0 (read again).',
+          ),
+        musicLevels: z
+          .array(
+            out({
+              afterLine: z.number().int(),
+              ref: z.string(),
+              action: z.string(),
+              status: z.enum(['fixed', 'auto', 'unmeasured']),
+              gain: z.number().describe('The linear clip gain the cue is placed at.'),
+              gainDb: z.number().nullable(),
+              relativeLU: z.number().describe('The level asked for: LU relative to the speech average.'),
+              target: z.number().nullable().describe('auto: the loudness (LUFS) the music sits at under speech.'),
+              clamped: z.boolean().describe('The wanted gain was above +12 dB (held there) or below −60 dB (muted).'),
+              trackLoudness: z.number().nullable(),
+              heardLoudness: z
+                .number()
+                .nullable()
+                .describe('Loudness of the part heard (a bed’s loop region, a one-shot’s span), which auto matches.'),
+              speechLoudness: z.number().nullable(),
+              loop: out({
+                inPoint: z.number(),
+                end: z.number().describe('The source second the bed loops at.'),
+                endSource: z.enum(['out', 'audible', 'file']),
+                requested: z.number().describe('The end before snapping (out point, audible end or file end).'),
+                snapped: z.number().describe('Seconds the seam moved to a quiet point.'),
+                trailingQuiet: z.number().nullable().describe('Seconds of near-silence at the file’s end.'),
+                mode: z.enum(['auto', 'file']),
+              })
+                .nullable()
+                .describe('Beds: the loop region chosen.'),
+              musicUps: z
+                .array(
+                  out({
+                    at: z.number(),
+                    afterLine: z.number().int(),
+                    seconds: z.number(),
+                    heardLoudness: z.number().nullable(),
+                    beforeLU: z.number().nullable(),
+                    targetLU: z.number(),
+                    gainDb: z.number(),
+                    status: z.enum(['applied', 'within', 'unmeasured', 'ducked', 'automation']),
+                  }),
+                )
+                .describe('Beds with a music-up level: each un-ducked [GAP] and the volume move it got.'),
+              peak: out({
+                truePeak: z.number(),
+                at: z.number().nullable(),
+                ceiling: z.number(),
+                over: z.boolean(),
+                estimated: z.boolean(),
+              })
+                .nullable()
+                .describe('The placed music’s loudest true peak (gain and moves included); null until laid out.'),
+            }),
+          )
+          .describe(
+            'The gain each music cue got and why. auto: gain = speech average + relativeLU − track loudness − the duck floor’s dB (a ducking bed’s level is as heard under speech).',
+          ),
+        musicWarnings: z
+          .array(
+            out({
+              kind: z.string(),
+              afterLine: z.number().int(),
+              ref: z.string(),
+              at: z.number().nullable(),
+              truePeak: z.number(),
+              ceiling: z.number(),
+              message: z.string(),
+            }),
+          )
+          .describe('Non-blocking music warnings: music_peak_over_ceiling.'),
+        adSegments: z
+          .array(out({start: z.number(), end: z.number(), minutes: z.number()}))
+          .describe('Program segments between ad breaks (empty without breaks); estimated until every line has audio.'),
+        adSegmentsEstimated: z.boolean(),
+        warnings: z
+          .array(
+            out({
+              kind: z.string(),
+              segment: z.number().int(),
+              minutes: z.number(),
+              limitMinutes: z.number(),
+              message: z.string(),
+              suggestion: z
+                .unknown()
+                .describe(
+                  '{action add|move, breakIndex?, at, afterLine, minutes[], seam, seamLabel?} or null. seam says why that line end: chapter, music change, music-up ([GAP]) or scene break (a long [PAUSE]) when a natural seam lies near the balanced point, else none (the balanced line end).',
+                ),
+            }),
+          )
+          .describe('Non-blocking ad-break spacing warnings under the show’s adPolicy.'),
+      }),
+      handler: async v => {
+        // R4 (gap 11): answer promptly; loudness still measuring finishes in the background (loudnessPending).
+        const measured = await production
+          .measureLoudness(v.episodeId, {waitMs: READ_MEASURE_WAIT_MS})
+          .catch(() => ({pending: 0}));
+        return {...production.agentEpisode(v.episodeId), loudnessPending: measured.pending};
+      },
+    }),
+    defineTool({
+      name: 'quote_episode',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send; identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates.',
+      annotations: {...readOnly, ...idempotent},
+      input: z
+        .object({
+          episodeId: uuid(),
+          lines: lineRange.optional().describe('Quote only these lines (1-based, inclusive).'),
+          reuseTakes: z.boolean().optional().describe('Default true, as generate_episode: reusable lines cost 0.'),
+          refresh: z.boolean().optional().describe('Ask Fish again instead of using cached quotes.'),
+        })
+        .strict(),
+      output: out({
+        episodeId: id(),
+        revision: z.number().int(),
+        status: z.string(),
+        quoted: z.boolean().describe('Every Fish line has a Fish quote (none fell back to an estimate).'),
+        quoteError: z.string().optional(),
+        total: z.number().describe('Expected credits for the quoted lines.'),
+        reserved: z.number().describe('What generate_episode would reserve for them now.'),
+        lines: z.array(
+          out({
+            id: z.string(),
+            speaker: z.string(),
+            bytes: z.number().int(),
+            credits: z.number(),
+            source: z.enum(['dry_run', 'cached', 'estimate', 'reused', 'not_fish']),
+            reserved: z.number(),
+            reusedFrom: z.string().optional(),
+            error: z.string().optional(),
+          }),
+        ),
+        quotedLines: z.number().int(),
+        alreadyGenerated: z.number().int().describe('Lines already queued or generated (not quoted).'),
+        reuse: out({lines: z.number().int(), savedCredits: z.number()}),
+        creditLimit: z.number().int(),
+        showCreditLimit: z.number().int().nullable(),
+        available: z.number(),
+        fits: z.boolean(),
+        shortBy: z.number(),
+        fitsThrough: z.string().nullable(),
+        estimateBasis: out({creditsPerByte: z.number(), source: z.string(), settledJobs: z.number().int()}),
+      }),
+      handler: v =>
+        quoteEpisode(production, v.episodeId, {lines: v.lines, reuseTakes: v.reuseTakes, refresh: v.refresh}),
+    }),
+    defineTool({
+      name: 'generate_episode',
+      access: 'generate',
+      scope: v => ({episode: v.episodeId}),
+      description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. Captured show pronunciations are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Next: poll get_episode until ready_for_review (or partial).`,
+      annotations: idempotent,
+      input: z
+        .object({
+          episodeId: uuid(),
+          revision: z.number().int().min(1),
+          reuseTakes: z
+            .boolean()
+            .optional()
+            .describe(
+              'Default true: reuse the audio of an identical succeeded Fish take of this show for 0 credits. false generates every line with Fish.',
+            ),
+          lines: lineRange.optional().describe('Generate only these lines (1-based, inclusive).'),
+          maxCredits: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe('Queue lines in order while their reservations fit this many credits (and what remains).'),
+        })
+        .strict(),
+      handler: async v => {
+        const episode = await production.generate(v.episodeId, v.revision, {
+          reuseTakes: v.reuseTakes,
+          lines: v.lines,
+          maxCredits: v.maxCredits,
+        });
+        kick();
+        return episode;
+      },
+    }),
+    defineTool({
+      name: 'delete_episode',
+      access: 'generate',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Delete an episode your own connection created (for example a test episode); the owner deletes others in the app. Refused while any line or provider task is running or uncertain: cancel queued provider tasks (cancel_provider_task) or wait, then try again. Lines reserved but never submitted are cancelled and their Fish reservations released. A soft delete: the episode leaves list_episodes and accepts no further work, while its receipts, takes and activity log are kept for audit (get_agent_activity still reads it). Repeating the call returns the same result.',
+      annotations: {...idempotent, destructiveHint: true},
+      input: z
+        .object({
+          episodeId: uuid(),
+          expectedRevision: z
+            .number()
+            .int()
+            .min(1)
+            .optional()
+            .describe('The episode revision you read (get_episode); a different one refuses the delete.'),
+        })
+        .strict(),
+      output: out({
+        episodeId: id(),
+        deleted: z.boolean(),
+        deletedAt: timestamp(),
+        released: z.array(z.string()).describe('Never-submitted jobs whose reservations were released.'),
+        replayed: z.boolean(),
+      }),
+      handler: (v, c) =>
+        production.deleteEpisode(v.episodeId, {
+          expectedRevision: v.expectedRevision,
+          actor: c.owner || !c.principal ? {owner: true} : {owner: false, principal: c.principal},
+        }),
+    }),
+    defineTool({
+      name: 'add_review_note',
+      access: 'propose',
+      scope: v => [
+        ...(v.episodeId === undefined ? [] : [{episode: v.episodeId}]),
+        ...(v.versionId === undefined ? [] : [{version: v.versionId}]),
+      ],
+      description:
+        'Add a review note to an episode (episodeId) or to the episode of a cloud version (versionId): a moment or range in seconds, kind fix|keep|note, and a comment, optionally tied to a line. It changes no audio. The owner sees it in the episode’s Review section, labelled with this connection’s name. Pass requestKey to make a retry safe.',
+      annotations: idempotent,
+      input: z
+        .object({
+          episodeId: uuid().optional(),
+          versionId: sha256()
+            .optional()
+            .describe('A cloud version id (list_sync_versions); the note goes to its episode.'),
+          at: z.number().min(0).max(7200).describe('Seconds into the episode.'),
+          end: z.number().min(0).max(7200).optional().describe('End of a range, in seconds (default: at).'),
+          kind: z.enum(['fix', 'keep', 'note']),
+          comment: z.string().min(1).max(4000),
+          lineId: z.string().max(40).optional(),
+          requestKey: z.string().min(1).max(160).optional(),
+        })
+        .strict(),
+      output: out({
+        id: id(),
+        episodeId: id(),
+        versionId: z.string().nullable(),
+        at: z.number(),
+        end: z.number(),
+        kind: z.string(),
+        comment: z.string(),
+        lineId: z.string(),
+        from: out({connectionId: z.string(), label: z.string()}),
+        created: timestamp(),
+        replayed: z.boolean(),
+      }),
+      handler: (v, c) =>
+        d.reviewNotes.add(v, c.owner || !c.principal ? {owner: true} : {owner: false, principal: c.principal}),
+    }),
+    defineTool({
+      name: 'search_fish_voices',
+      access: 'read',
+      scope: 'global',
+      description:
+        'Search the Fish voice library (free; generates no audio). args must match the live search_voices input schema from get_provider_capabilities with provider "fish". Returns Fish’s own result, including voice ids for a show cast’s voiceId.',
+      annotations: readOnly,
+      input: z.object({args: anyObject()}).strict(),
+      handler: v => trial.searchVoices(v.args),
+    }),
+    defineTool({
+      name: 'fish_voice_schema',
+      access: 'owner',
+      description:
+        'Owner-only legacy tool: the live Fish search_voices schema. Agents read it from get_provider_capabilities.',
+      annotations: readOnly,
+      input: empty(),
+      handler: () => trial.schema('search_voices'),
+    }),
+    defineTool({
+      name: 'trial_status',
+      access: 'owner',
+      description: 'Owner-only legacy tool: direct Fish speech jobs and the owner’s Fish credit limit (budget).',
+      annotations: readOnly,
+      input: empty(),
+      handler: () => trial.status(),
+    }),
+    defineTool({
+      name: 'fish_generation_schema',
+      access: 'owner',
+      description:
+        'Owner-only legacy tool: the live Fish text_to_speech schema. Agents read it from get_provider_capabilities.',
+      annotations: readOnly,
+      input: empty(),
+      handler: () => trial.schema('text_to_speech'),
+    }),
+    defineTool({
+      name: 'generate_trial',
+      access: 'owner',
+      description:
+        'Owner-only legacy tool: queue Fish speech with validated live arguments and a stable request key. Repeating a key returns the same job. Agents produce speech through prepare_episode and generate_episode.',
+      input: z.object({requestKey: z.string().min(1).max(128), args: anyObject()}).strict(),
+      handler: v => trial.queue(v.args, v.requestKey),
+    }),
+  ];
+}

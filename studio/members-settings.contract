@@ -1,0 +1,212 @@
+// Settings: the speech provider form and agent connections (labels, scopes, a new credential shown only in its sheet).
+use AgentEpisodePick, ProviderSettings, AgentConnections, Reply, IssuedConnection from "./shapes.contract"
+use agentConnectionRoute from "./policy.contract"
+
+members Studio
+  resource providerSettings = providerSettings(endpoint) when top(nav).name == "providers" as shape ProviderSettings else empty()
+  resource agentConnections = agentConnections(endpoint) when agentConnectionRoute(top(nav).name) as shape AgentConnections else empty()
+  mutation settingsRefreshed as shape Reply queue refreshes providerSettings, agentConnections, production
+  mutation providerSaved as shape Reply queue refreshes providerSettings, production then afterProviderSaved
+  mutation fishAccountRefreshed as shape Reply queue refreshes providerSettings
+  mutation fishDisconnected as shape Reply queue refreshes providerSettings, production
+  mutation connectionIssued as shape IssuedConnection queue refreshes agentConnections then afterConnectionIssued
+  mutation connectionRevoked as shape Reply queue refreshes agentConnections then afterConnectionRevoked
+  // "Apply its edits automatically" on one connection; the switch shows the wanted value while it saves.
+  mutation connectionAutoApplied as shape Reply queue refreshes agentConnections
+  state autoApplyAim = ""
+  state autoApplyWant = false
+  derive connectionAutoApplyError = match connectionAutoApplied { case some(r) => r.error, case none => "" }
+  action setConnectionAutoApply(on: bool)
+    autoApplyAim = top(nav).params.connection
+    autoApplyWant = on
+    send connectionAutoApplied = setAgentAutoApply(endpoint, token, top(nav).params.connection, on)
+  state providerName = "fish"
+  state providerKey = ""
+  state providerCap = "0"
+  state providerLoaded = ""
+  state connectionLabel = ""
+  state connectionGenerate = false
+  state connectionAccess = "all"
+  state connectionShows: string[] = []
+  state connectionNarrowed: string[] = []
+  state connectionEpisodes: AgentEpisodePick[] = []
+  derive connectionPickedShows = agentConnections.shows.filter(s => connectionShows.includes(s.id))
+  derive connectionSentShows = connectionAccess == "all" ? [] : connectionPickedShows.map(s => s.id)
+  derive connectionSentEpisodes = connectionAccess == "all" ? [] : connectionEpisodes.filter(p => connectionSentShows.includes(p.show) and connectionNarrowed.includes(p.show)).map(p => p.episode)
+  derive connectionEpisodeIds = connectionEpisodes.map(p => p.episode)
+  derive connectionEmptyShow = connectionPickedShows.filter(s => connectionNarrowed.includes(s.id) and connectionEpisodes.filter(p => p.show == s.id).length == 0).map(s => s.name).slice(0, 1).join("")
+  derive connectionHint = connectionLabel.trim() == "" ? "Name the connection to create it." : connectionAccess == "selected" and connectionPickedShows.length == 0 ? "Choose at least one show." : connectionAccess == "selected" and connectionEmptyShow != "" ? `Choose an episode in ${connectionEmptyShow}, or allow all its episodes.` : ""
+  // A new connection's credential lives only in the New connection sheet's "Connection ready" step:
+  // Done, a swipe down or any other route clears it, and the list never draws it.
+  state issuedToken = ""
+  state issuedId = ""
+  state issuedExpires = 0
+  state connectionNow = 0
+  // The copy button that last copied ("token", "command", "url", "header", "address"): its label
+  // reads "Copied" until `copiedReset` fires; `copyCount` restarts the timer on a repeat copy.
+  state copiedItem = ""
+  state copyCount = 0
+  state revokeConnectionAim = ""
+  state revokeConnectionName = ""
+  derive issuedConnection = agentConnections.items.filter(c => c.id == issuedId)
+  derive issuedAccess = issuedConnection.length > 0 ? issuedConnection.map(c => c.access).join("") : connectionAccess == "all" ? "All shows" : connectionPickedShows.map(s => s.name).join(", ")
+  derive openConnection = agentConnections.items.filter(c => c.id == top(nav).params.connection)
+  derive providerError = match providerSaved { case some(r) => r.error, case none => "" }
+  // Fish (docs/providers/FISH-SETTINGS.md): its row on /v1/providers says whether the service is
+  // signed in to fish.audio; a service without that row still answers it on /v1/status.
+  derive fishListed = providerSettings.providers.filter(p => p.provider == "fish").length > 0
+  derive fishConnected = fishListed ? providerSettings.providers.filter(p => p.provider == "fish" and p.configured).length > 0 : production.connected
+  // After Connect opens fish.audio, Providers checks every 3 s for up to 3 minutes (a deadline on
+  // performanceNow) until the approval lands.
+  state fishWaitUntil = 0
+  derive fishWaiting = fishWaitUntil > 0 and not fishConnected
+  derive fishAccountError = match fishAccountRefreshed { case some(r) => r.error, case none => "" }
+  derive fishDisconnectError = match fishDisconnected { case some(r) => r.error, case none => "" }
+  derive providerCapNow = providerName == "fish" ? formatNumber(sum(providerSettings.providers.filter(p => p.provider == "fish").map(p => p.cap)), "decimal") : `${sum(providerSettings.providers.filter(p => p.provider == providerName).map(p => p.cap)) / 1000000}`
+  task watchFishApproval when top(nav).name == "providers" and fishWaitUntil > 0
+    every(3000, watchFishApproval)
+  action watchFishApproval
+    if fishConnected or performanceNow() >= fishWaitUntil
+      fishWaitUntil = 0
+    else
+      if not pending(settingsRefreshed)
+        send settingsRefreshed = refreshServiceSettings(endpoint, token)
+  action refreshFishAccount
+    send fishAccountRefreshed = refreshFishAccount(endpoint, token)
+  action askDisconnectFish
+    showModal("disconnect-fish")
+  action disconnectFish
+    fishWaitUntil = 0
+    send fishDisconnected = disconnectFish(endpoint, token)
+  derive settingsError = match settingsRefreshed { case some(r) => r.error, case none => "" }
+  derive connectionIssueError = match connectionIssued { case some(r) => r.error, case none => "" }
+  derive connectionRevokeError = match connectionRevoked { case some(r) => r.error, case none => "" }
+  task loadProviderForm when top(nav).name == "providers" and current(providerSettings) and providerSettings.ok and providerLoaded != `${providerName}-${providerSettings.revision}` key=`${providerName}-${providerSettings.revision}`
+    after(1, loadProviderForm)
+  action loadProviderForm
+    providerLoaded = `${providerName}-${providerSettings.revision}`
+    providerCap = providerCapNow
+    providerKey = ""
+  task clearSettingsSecrets when top(nav).name != "providers" and not agentConnectionRoute(top(nav).name) key=top(nav).url
+    after(1, clearSettingsSecrets)
+  action clearSettingsSecrets
+    providerKey = ""
+  // Off the sheet (Done, a swipe down, Back), the credential is gone: nothing else draws it.
+  task clearIssuedCredential when top(nav).name != "newConnection" and issuedToken != "" key=top(nav).url
+    after(1, clearAgentCredential)
+  // The clock the connection rows read for "Expires …" and "Expired …", ticked while those pages show.
+  task connectionClockStart when agentConnectionRoute(top(nav).name) key=top(nav).url
+    after(1, tickConnectionClock)
+  task connectionClock when agentConnectionRoute(top(nav).name)
+    every(60000, tickConnectionClock)
+  action tickConnectionClock
+    connectionNow = time.epochAtZero + performanceNow()
+  task copiedReset when copiedItem != "" key=copyCount
+    after(1800, clearCopied)
+  action openProviderSettings
+    visit(path("providers"))
+  action openAgentConnections
+    visit(path("connections"))
+  action refreshServiceSettings
+    send settingsRefreshed = refreshServiceSettings(endpoint, token)
+  action setProvider(v: string)
+    providerName = v
+    providerKey = ""
+    providerSaved = none
+  action setProviderKey(v: string)
+    providerKey = v
+  action setProviderCap(v: string)
+    providerCap = v
+  action saveProvider(action: string)
+    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, providerName, action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerKey, providerCap)
+  action afterProviderSaved
+    match providerSaved
+      case some(r)
+        if r.ok
+          providerKey = ""
+      case none
+  action setConnectionLabel(v: string)
+    connectionLabel = v
+  action setConnectionGenerate(v: bool)
+    connectionGenerate = v
+  action openNewConnection
+    connectionLabel = ""
+    connectionGenerate = false
+    connectionAccess = "all"
+    connectionShows = []
+    connectionNarrowed = []
+    connectionEpisodes = []
+    connectionIssued = none
+    issuedToken = ""
+    issuedId = ""
+    issuedExpires = 0
+    copiedItem = ""
+    visit(path("newConnection"))
+  action setConnectionAccess(v: string)
+    connectionAccess = v
+  action toggleConnectionShow(id: string)
+    connectionShows = connectionShows.includes(id) ? connectionShows.filter(s => s != id) : connectionShows.concat([id])
+  action setConnectionEpisodesNarrowed(id: string, narrowed: bool)
+    connectionNarrowed = narrowed ? connectionNarrowed.filter(s => s != id).concat([id]) : connectionNarrowed.filter(s => s != id)
+  action toggleConnectionEpisode(show: string, episode: string)
+    connectionEpisodes = connectionEpisodeIds.includes(episode) ? connectionEpisodes.filter(p => p.episode != episode) : connectionEpisodes.concat([AgentEpisodePick(show=show, episode=episode)])
+  action issueConnection
+    if connectionHint == "" and not pending(connectionIssued)
+      issuedToken = ""
+      issuedId = ""
+      copiedItem = ""
+      send connectionIssued = issueAgentConnection(endpoint, token, connectionLabel, connectionGenerate, connectionAccess == "selected", connectionSentShows, connectionSentEpisodes)
+  action afterConnectionIssued
+    match connectionIssued
+      case some(r)
+        if r.ok and top(nav).name == "newConnection"
+          issuedToken = r.token
+          issuedId = r.id
+          issuedExpires = r.expires
+          haptic("success")
+      case none
+  action copyConnectionText(item: string, value: string)
+    copyText(value)
+    copiedItem = item
+    copyCount = copyCount + 1
+  action clearCopied
+    copiedItem = ""
+  action clearAgentCredential
+    issuedToken = ""
+    issuedId = ""
+    issuedExpires = 0
+    copiedItem = ""
+  // Done on the ready step: the connection is already on the list beneath the sheet.
+  action finishNewConnection
+    issuedToken = ""
+    issuedId = ""
+    issuedExpires = 0
+    copiedItem = ""
+    connectionIssued = none
+    if top(nav).name == "newConnection"
+      nav = back(nav)
+  action openConnectionDetail(id: string)
+    connectionRevoked = none
+    copiedItem = ""
+    visit(path("connectionDetail", id))
+  action aimConnection(id: string, name: string)
+    revokeConnectionAim = id
+    revokeConnectionName = name
+  // The detail page and the list's long-press menu each hold their own alert (both routes stay mounted).
+  action askRevokeConnection(id: string, name: string, fromList: bool)
+    revokeConnectionAim = id
+    revokeConnectionName = name
+    connectionRevoked = none
+    if fromList
+      showModal("revoke-connection-list")
+    else
+      showModal("revoke-connection")
+  action revokeConnection
+    if revokeConnectionAim != ""
+      send connectionRevoked = revokeAgentConnection(endpoint, token, revokeConnectionAim)
+  action afterConnectionRevoked
+    match connectionRevoked
+      case some(r)
+        if r.ok and top(nav).name == "connectionDetail" and top(nav).params.connection == revokeConnectionAim
+          nav = back(nav)
+      case none

@@ -1,0 +1,89 @@
+// The episode's Live Activity (iOS): its title and show, where playback is, and Fix, which opens
+// the app at the Mark composer for this moment. An activity renders read-only, so its controls are
+// links: `audiostudio://open` (the episode) and `audiostudio://fix` (app.json `protocol_handlers`,
+// handled by `receiveLink`). Each placement's first link is also its tap target, so every placement
+// that has one starts with the episode's, and Fix comes after it. Text stays outside links, which
+// would draw it in the link tint.
+// The title is as public as the system's own Now Playing, which shows it on a locked phone too.
+use stamp from "./format.contract"
+
+shape EpisodeActivityState
+  episode: string
+  show: string
+  showId: string
+  source: string
+  playing: bool
+  at: number
+  duration: number
+  // The wall-clock instant (epoch ms) at which playback was at `at`.
+  anchor: number
+
+fn activityQuery(showId: string, source: string): string = `show=${encodeURIComponent(showId)}&source=${encodeURIComponent(source)}`
+fn openLink(showId: string, source: string): string = `audiostudio://open?${activityQuery(showId, source)}`
+fn fixLink(showId: string, source: string, at: number, anchor: number, playing: bool): string = `audiostudio://fix?${activityQuery(showId, source)}&at=${at}&anchor=${anchor}&playing=${playing ? "1" : "0"}`
+
+component EpisodeActivity
+  props
+    episode: string
+    show: string
+    showId: string
+    source: string
+    playing: bool
+    at: number
+    duration: number
+    anchor: number
+  // Where the episode's first second would have played: the timer and bar run from it.
+  derive origin = anchor - at * 1000
+  view
+    view slot="lockScreen" data-privacy="public"
+      column gap=10
+        row gap=10 align-items="center"
+          link href=openLink(showId, source)
+            image "symbol:sf/waveform" font-size="-exact-title3" aria-label="Open the episode"
+          column flex=1 min-width=0 gap=2
+            text episode font-weight=600 line-clamp=1
+            text show font="-exact-subheadline" color="-exact-secondary-label" line-clamp=1
+        row gap=10 align-items="center"
+          if playing
+            progress start=origin end=(origin + duration * 1000) flex=1 aria-label="Episode position"
+            time datetime=origin format="timer" font="-exact-footnote" font-variant-numeric="tabular-nums"
+          else
+            progress value=at max=max(0.001, duration) flex=1 aria-label="Episode position"
+            text `Paused · ${stamp(at)}` font="-exact-footnote" font-variant-numeric="tabular-nums"
+          link href=fixLink(showId, source, at, anchor, playing) aria-label="Mark a fix here"
+            row gap=4 align-items="center" padding="6px 12px" border-radius=14 background-color="-exact-fill"
+              image "symbol:sf/flag" font="-exact-footnote"
+              text "Fix" font="-exact-footnote" font-weight=600
+    view slot="compactLeading" data-privacy="public"
+      image "symbol:sf/waveform" aria-label="Audio Studio"
+    view slot="compactTrailing" data-privacy="public"
+      if playing
+        time datetime=origin format="timer" font-variant-numeric="tabular-nums"
+      else
+        image "symbol:sf/pause.fill" aria-label="Paused"
+    view slot="minimal" data-privacy="public"
+      image "symbol:sf/waveform" aria-label="Audio Studio"
+    view slot="expanded"
+      view slot="leading" data-privacy="public"
+        link href=openLink(showId, source)
+          image "symbol:sf/waveform" font-size="-exact-title2" aria-label="Open the episode"
+      view slot="trailing" data-privacy="public"
+        if playing
+          time datetime=origin format="timer" font-variant-numeric="tabular-nums"
+        else
+          text stamp(at) font-variant-numeric="tabular-nums"
+      view slot="center" data-privacy="public"
+        column gap=2 align-items="center"
+          text episode font-weight=600 line-clamp=1
+          text show font="-exact-caption1" color="-exact-secondary-label" line-clamp=1
+      view slot="bottom" data-privacy="public"
+        row gap=10 align-items="center"
+          link href=openLink(showId, source) flex=1 min-width=0
+            if playing
+              progress start=origin end=(origin + duration * 1000) aria-label="Episode position"
+            else
+              progress value=at max=max(0.001, duration) aria-label="Episode position"
+          link href=fixLink(showId, source, at, anchor, playing) aria-label="Mark a fix here"
+            row gap=4 align-items="center" padding="6px 12px" border-radius=14 background-color="-exact-fill"
+              image "symbol:sf/flag" font="-exact-footnote"
+              text "Fix" font="-exact-footnote" font-weight=600

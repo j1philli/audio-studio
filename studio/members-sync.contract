@@ -1,0 +1,100 @@
+// Episode sync with the service (compare, choose, back up) and the agent inbox it brings down.
+use SyncStatus, AgentInbox, SyncReply, AgentReply, SyncEdits, SyncEditReply, Reply from "./shapes.contract"
+
+members Studio
+  resource syncStatus = syncStatus(project.src, endpoint) when top(nav).name == "sync" or top(nav).name == "syncCompare" as shape SyncStatus else empty()
+  mutation syncChanged as shape SyncReply queue refreshes syncStatus, syncEdits, project, workspace, episodeStatus, agentInbox, navigation then afterSyncChanged
+  state addressedSyncAttempt = ""
+  task loadAddressedSync when top(nav).name == "syncCompare" and documentReady and current(syncStatus) and syncStatus.version != top(nav).params.version and syncStatus.error == "" and not pending(syncChanged) and addressedSyncAttempt != `${project.src}|${top(nav).params.version}`
+    after(1, loadAddressedSync)
+  action loadAddressedSync
+    if top(nav).name == "syncCompare" and documentReady
+      addressedSyncAttempt = `${project.src}|${top(nav).params.version}`
+      syncRun("compare",top(nav).params.version)
+  mutation syncChosen as shape SyncReply queue refreshes syncStatus
+  derive syncError = match syncChanged { case some(r) => r.source == project.src ? r.error : "", case none => "" }
+  task watchSync when pending(syncChanged) and top(nav).name == "sync"
+    every(1000, watchSync)
+  action watchSync
+    refresh syncStatus
+  derive syncChoiceError = match syncChosen { case some(r) => r.source == project.src ? r.error : "", case none => "" }
+  action enableSync
+    leavePreview()
+    paused = true
+    let intent = activationIntent + 1
+    activationIntent = intent
+    send episodeOpened = enableEpisodeSync(project.src, endpoint, token, top(nav).url, top(nav).id, intent)
+  action openSync
+    leavePreview()
+    visit(path("sync", owner, project.src))
+  state syncOperation = ""
+  state syncRequestedVersion = ""
+  state syncRequestSource = ""
+  action afterSyncChanged
+    match syncChanged
+      case some(r)
+        if r.ok and r.source == syncRequestSource and project.src == syncRequestSource and (top(nav).name == "sync" or top(nav).name == "syncCompare")
+          if syncOperation == "compare"
+            nav = top(nav).name == "syncCompare" ? replace(nav,path("syncCompare",owner,project.src,syncRequestedVersion)) : go(nav,path("syncCompare",owner,project.src,syncRequestedVersion))
+          else if syncOperation == "adopt-cloud" or syncOperation == "adopt-merge" or syncOperation == "restore-local"
+            if top(nav).name == "syncCompare"
+              nav = back(nav)
+      case none
+  action syncRun(kind: string, version: string)
+    syncOperation = kind
+    syncRequestedVersion = version
+    syncRequestSource = project.src
+    let ticket = transportTicket + 1
+    leavePreview()
+    paused = true
+    transportTicket = ticket
+    send syncChanged = syncAction(project.src, endpoint, token, kind, version, syncStatus.fingerprint)
+  action syncPick(id: string, choice: string)
+    leavePreview()
+    send syncChosen = syncChoice(project.src, endpoint, syncStatus.version, syncStatus.fingerprint, id, choice)
+  action hearSyncBackup(revision: number)
+    historyContext = false
+    beginPreview("history",revision.toString())
+  action hearSync(side: string, focus: string)
+    beginPreviewAt(`sync-${side}`,syncStatus.version,focus)
+  resource agentInbox = agentInbox(project.src) as shape AgentInbox else empty()
+  mutation agentSynced as shape AgentReply queue refreshes agentInbox, assistantInbox
+  mutation agentDecided as shape AgentReply queue refreshes project, workspace, agentInbox, takePanel, episodeStatus
+  derive agentError = match agentDecided { case some(r) => (r.source == project.src ? r.error : ""), case none => "" }
+  derive agentSyncError = match agentSynced { case some(r) => (r.source == project.src ? r.error : ""), case none => "" }
+  // Agent edits (sync-edits.ts): what waits for the owner ("Needs you"), what last arrived (the notice) and
+  // the Versions screen's Current and History. Read from this device; each automatic sync refreshes it.
+  resource syncEdits = syncEdits(project.src, endpoint, time.utcOffset) when project.src.startsWith("episode:") and documentReady as shape SyncEdits else empty()
+  mutation syncEditDone as shape SyncEditReply queue refreshes syncEdits, syncStatus, project, workspace, episodeStatus
+  state versionsAdvanced = false
+  state arrivalDetails = false
+  derive syncEditError = match syncEditDone { case some(r) => (r.source == project.src ? r.error : ""), case none => "" }
+  // An overlap the last apply or revert stopped at, in plain words, and the version Review compares.
+  derive syncEditMessage = match syncEditDone { case some(r) => (r.source == project.src and r.ok ? r.message : ""), case none => "" }
+  derive syncEditReview = match syncEditDone { case some(r) => (r.source == project.src and r.ok ? r.review : ""), case none => "" }
+  derive syncEditReverted = match syncEditDone { case some(r) => r.source == project.src and r.ok and r.kind == "revert" and r.reverted, case none => false }
+  // The notice lasts until the next edit, undo or redo (the timeline's revision moves).
+  derive arrivalShown = syncEdits.arrivalName != "" and syncEdits.arrivalRevision == project.revision
+  derive versionsDeviceText = syncEdits.deviceState == "up-to-date" ? "This device is up to date" : syncEdits.deviceState == "sharing" ? "Sharing your edits…" : syncEdits.deviceState == "downloading" ? (autoSyncNotice != "" ? `Couldn’t load the newer version · ${autoSyncNotice}` : (incomingAgent != "" ? `${incomingAgent}’s changes load when you pause` : "Getting the newer version…")) : syncEdits.deviceState == "review" ? "Changed here and on another device · choose what to keep" : "Not shared yet"
+  derive versionsSubtitle = syncEdits.count > 0 ? (syncEdits.count == 1 ? "1 change needs you" : `${syncEdits.count} changes need you`) : autoSyncNotice
+  action applyAgentEdits(versions: string)
+    send syncEditDone = syncEditAction(project.src, endpoint, token, "apply", versions, "", not paused or auditionActive)
+  action revertSyncChange(version: string, before: string)
+    send syncEditDone = syncEditAction(project.src, endpoint, token, "revert", version, before, not paused or auditionActive)
+  action dismissAgentEdits(versions: string)
+    send syncEditDone = syncEditAction(project.src, endpoint, token, "dismiss", versions, "", not paused or auditionActive)
+  action reviewSyncEdit(version: string)
+    if version != ""
+      leavePreview()
+      visit(path("syncCompare", owner, project.src, version))
+  // The notice's close button: gone for good (the change itself stays; Undo and Versions still reach it).
+  mutation arrivalDismissed as shape Reply queue refreshes syncEdits
+  action dismissArrival
+    arrivalDetails = false
+    send arrivalDismissed = dismissArrival(project.src, endpoint)
+  action toggleArrivalDetails
+    arrivalDetails = not arrivalDetails
+  action toggleVersionsAdvanced
+    versionsAdvanced = not versionsAdvanced
+  action refreshVersions
+    syncRun("refresh","")

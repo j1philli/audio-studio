@@ -1,0 +1,31 @@
+// Pure display and identity helpers (times, clip ids, fills, comment drafts) shared by the
+// root, its members files and the UI component files. Leaf file: it uses only shapes.
+use PlaybackBucket, CommentDraft, Marker from "./shapes.contract"
+
+fn passageAt(index: PlaybackBucket[], at: number): string = match index.at(max(0,min(index.length - 1,floor(at / 5)))) { case some(b) => b.points.filter(p => p.at <= at).slice(-1).map(p => p.id).join(""), case none => "" }
+fn waveAt(waves: string[], index: number): string = match waves.at(index) { case some(w) => w, case none => "" }
+fn taskName(operation: string, status: string): string = `${operation == "synthesis" ? "Voice generation" : operation == "transcription" ? "Transcript" : operation == "research" ? "Pronunciation research" : "Edit plan"} · ${status == "completed" ? "ready" : status == "queued" ? "waiting" : status == "submitting" ? "working" : status == "needs_review" ? "check outcome" : status == "cancelled" ? "cancelled" : "declined"}`
+fn markerNumber(id: string): number = match parseNumber(id) { case some(n) => n, case none => 0 }
+fn stamp(t: number): string = `${floor(t / 60)}:${floor(t % 60) < 10 ? "0" : ""}${floor(t % 60)}`
+fn fraction(t: number): number = floor(t * 1000) % 1000
+fn clipMatches(speaker: string, words: string, query: string): bool = query.trim() == "" or `${speaker} ${words}`.toLowerCase().includes(query.trim().toLowerCase())
+fn tenths(t: number): string = `${floor(round(max(0,t) * 10) / 600)}:${round(max(0,t) * 10) % 600 < 100 ? "0" : ""}${(round(max(0,t) * 10) % 600 / 10).toFixed(1)}`
+// A clip's place for people: "0:05.4 – 0:11.3" (tenths; Timing shows milliseconds).
+fn clipSpan(start: number, end: number): string = `${tenths(start)} – ${tenths(end)}`
+fn precise(t: number): string = `${stamp(t)}.${fraction(t) < 10 ? "00" : fraction(t) < 100 ? "0" : ""}${fraction(t)}`
+fn clipFill(t: string): string = t == "track.blue" ? "clip.blue" : t == "track.coral" ? "clip.coral" : t == "track.lilac" ? "clip.lilac" : t == "track.gold" ? "clip.gold" : t == "track.teal" ? "clip.teal" : t == "track.rose" ? "clip.rose" : t == "track.lime" ? "clip.lime" : "clip.mint"
+// A note's saved version: the newer of the workspace's and the last one this app's own save produced.
+fn savedVersion(markers: Marker[], versions: CommentDraft[], source: string, id: string): number = max(sum(markers.filter(m => m.id == id).map(m => m.version)), sum(versions.filter(v => v.source == source and v.id == id).map(v => v.version)))
+// The service address as typed, with https:// added to a bare host (http:// for this machine), as browsers do.
+fn serviceAddress(v: string): string = v.trim() == "" or v.trim().split("://").length > 1 ? v.trim() : (v.trim().startsWith("localhost") or v.trim().startsWith("127.") ? `http://${v.trim()}` : `https://${v.trim()}`)
+fn commentValue(drafts: CommentDraft[], source: string, id: string, fallback: string): string = drafts.filter(d => d.source == source and d.id == id).length > 0 ? drafts.filter(d => d.source == source and d.id == id).map(d => d.text).join("") : fallback
+// An agent connection's setup, in the words an MCP client takes. The credential is "<credential>"
+// where it can't be shown again (a connection's detail page).
+fn mcpAuthHeader(credential: string): string = `Authorization: Bearer ${credential}`
+fn mcpSetupCommand(endpoint: string, credential: string): string = `claude mcp add --transport http audio-studio ${endpoint}/mcp --header "Authorization: Bearer ${credential}"`
+fn connectionAbilities(scopes: string[]): string = scopes.includes("generate") ? "Read, propose edits and generate audio" : "Read and propose edits"
+// `now` is the clock the Agent connections pages tick (0 before the first tick: nothing has lapsed yet).
+fn connectionLapsed(expires: number, now: number): bool = expires > 0 and now > 0 and expires <= now
+fn connectionExpiry(revoked: bool, expires: number, now: number, offset: number): string = revoked ? "Revoked" : expires <= 0 ? "Expires in 30 days" : connectionLapsed(expires, now) ? `Expired ${formatDate(expires, offset, "medium")}` : `Expires ${formatDate(expires, offset, "medium")}`
+fn componentControl(enabled: bool, ident: string): string = enabled ? ident : `background-${ident}`
+fn clipControl(prefix: string, ident: string): string = `${prefix}${ident}`

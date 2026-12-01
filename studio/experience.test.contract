@@ -1,0 +1,399 @@
+// Behavior journeys for the redesigned navigation. These assertions establish
+// content, ownership and working actions. Tree assertions do not establish
+// onscreen frames, safe-area clearance, ordering or transition smoothness;
+// those require the separate native screenshot/frame acceptance gate.
+
+test "first use opens Shows and a created show has its own empty catalog"
+  size 402x874
+  clock data
+  clock settle
+  expect text "library-title" == "Library"
+  expect tree missing "episode-player"
+  tap "library-new-show"
+  clock settle
+  type "new-show-name" "Field recordings"
+  type "new-show-name" key "Enter"
+  clock settle
+  tap "create-show"
+  clock data
+  clock settle
+  expect text "show-title" == "Field recordings"
+  expect state production.showId == "2"
+  tap "show-prepare"
+  clock data
+  clock settle
+  expect text "episode-title" == "Untitled episode"
+  expect text "episode-script" == ""
+  expect state production.showId == "2"
+  back
+  clock settle
+  expect text "show-title" == "Field recordings"
+  back
+  clock settle
+  expect text "library-title" == "Library"
+  expect tree has "show-1"
+  expect tree has "show-2"
+
+test "paused Library opens show rows and Settings without an idle editor player"
+  size 402x874
+  at "/shows"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  expect text "library-title" == "Library"
+  expect tree has "show-1"
+  expect tree missing "play"
+  expect tree missing "mark-options"
+  expect tree missing "episode-player"
+  expect tree missing "mini-player"
+  expect state transportMode == "none"
+  tap "library-settings"
+  clock data
+  clock settle
+  expect tree has "endpoint"
+  expect tree has "provider-settings"
+  expect tree missing "episode-player"
+  expect tree missing "mini-player"
+  expect state keyboardPlaybackAllowed == false
+  back
+  clock settle
+  expect text "library-title" == "Library"
+  tap "show-1"
+  clock settle
+  expect text "show-title" == "Signal & Sound"
+  expect tree has "catalog-audio:assets/trial.wav"
+
+test "ongoing playback becomes a Library mini player that stays while paused mid-episode"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "play"
+  clock +300 real
+  clock data
+  back
+  clock settle
+  back
+  clock settle
+  expect text "library-title" == "Library"
+  expect state paused == false
+  expect state transportMode == "mini"
+  expect tree has "mini-player"
+  expect tree missing "episode-player"
+  expect tree missing "play"
+  expect tree missing "mark-options"
+  expect tree missing "add-marker"
+  expect tree missing "undo"
+  tap "mini-pause"
+  clock data
+  clock settle
+  expect state paused == true
+  expect state transportMode == "mini"
+  expect tree has "mini-player"
+
+test "the Library mini player opens its own episode without changing the audio owner"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "play"
+  clock +300 real
+  clock data
+  back
+  clock settle
+  back
+  clock settle
+  tap "mini-open"
+  clock data
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  expect state project.src == "assets/trial.wav"
+  expect state paused == false
+  expect tree has "episode-player"
+  tap "play"
+
+test "selecting passage three at playhead zero shows only its mobile Arrange detail and edits that passage"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  tap "clip-3"
+  clock data
+  clock settle
+  expect state at == 0
+  expect state focusedClip == "3"
+  expect text "line-3" == "Try seeking through the waveform. Lower the volume of a line, then close and reopen the app."
+  expect tree missing "line-1"
+  expect tree missing "line-2"
+  expect tree missing "line-4"
+  tap "performance-panel"
+  clock data
+  clock settle
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock settle
+  expect text "volume" == "Volume 50%"
+  expect state workspace.clips.0 .gain == 1
+  expect state workspace.clips.1 .gain == 1
+  expect state workspace.clips.2 .gain == 0.5
+  expect state workspace.clips.3 .gain == 1
+  expect state at == 0
+  back
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  expect text "line-3" == "Try seeking through the waveform. Lower the volume of a line, then close and reopen the app."
+
+test "the four episode workflow destinations expose their actions without overflow discovery"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  expect enabled "section-edit"
+  expect enabled "section-produce"
+  expect enabled "section-review"
+  expect enabled "section-agents"
+  tap "section-produce"
+  clock data
+  clock settle
+  expect state episodeSection == "produce"
+  expect enabled "open-music"
+  expect enabled "open-pronunciations"
+  expect enabled "open-generation-controls"
+  expect enabled "episode-script-cast"
+  tap "open-music"
+  clock data
+  clock settle
+  expect tree has "music-query"
+  expect tree has "music-search"
+  back
+  clock settle
+  expect state episodeSection == "produce"
+  expect enabled "open-pronunciations"
+  tap "section-review"
+  clock data
+  clock settle
+  expect state episodeSection == "review"
+  expect enabled "open-quality"
+  expect enabled "open-transcription"
+  expect enabled "history-panel"
+  expect enabled "open-sync"
+  tap "open-quality"
+  clock data
+  clock settle
+  expect tree has "quality-run"
+  back
+  clock settle
+  expect state episodeSection == "review"
+  expect enabled "open-transcription"
+  tap "section-agents"
+  clock data
+  clock settle
+  expect state episodeSection == "agents"
+  expect tree has "assistant-prompt"
+  expect tree has "sync-agent"
+  tap "section-edit"
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  expect enabled "arrange-view"
+  expect enabled "workspace-menu"
+  expect enabled "header-export"
+
+test "New episode starts an empty show-owned draft and retains the earlier draft"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "show-1"
+  clock settle
+  tap "show-prepare"
+  clock data
+  clock settle
+  expect text "episode-title" == "Untitled episode"
+  expect text "episode-script" == ""
+  expect state production.showId == "1"
+  expect state production.draftId == "2"
+  type "episode-title" "A saved draft"
+  type "episode-script" "Maya: Keep these words in their own draft."
+  clock data
+  clock settle
+  back
+  clock settle
+  expect text "show-title" == "Signal & Sound"
+  tap "show-prepare"
+  clock data
+  clock settle
+  expect text "episode-title" == "Untitled episode"
+  expect text "episode-script" == ""
+  expect state production.showId == "1"
+  expect state production.draftId == "3"
+  back
+  clock settle
+  tap "catalog-draft:1:2"
+  clock data
+  clock settle
+  expect text "episode-title" == "A saved draft"
+  expect text "episode-script" == "Maya: Keep these words in their own draft."
+
+test "native Back returns from a passage to its episode then its named show and Shows"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  clock data
+  clock settle
+  expect state focusedClip == "3"
+  expect tree has "passage-context"
+  back
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  expect enabled "section-edit"
+  back
+  clock settle
+  expect text "show-title" == "Signal & Sound"
+  expect tree has "catalog-audio:assets/trial.wav"
+  back
+  clock settle
+  expect text "library-title" == "Library"
+
+test "Settings keyboard never borrows episode playback controls" on ios
+  size 402x874
+  at "/shows"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "https://example.test"
+  clock data
+  expect state keyboardPlaybackAllowed == false
+  expect tree missing "play"
+  expect tree missing "mini-pause"
+  expect tree has "dismiss-keyboard"
+  tap "dismiss-keyboard"
+  clock settle
+  expect tree missing "episode-player"
+  expect tree missing "mini-player"
+
+test "New Show keeps its native keyboard controls separate from guidance and playback" on ios
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-new-show"
+  clock settle
+  type "new-show-name" "Keyboard check"
+  clock data
+  clock settle
+  expect text "new-show-name" == "Keyboard check"
+  expect tree has "dismiss-keyboard"
+  expect tree missing "episode-player"
+  expect tree missing "mini-player"
+  expect no failures
+
+
+test "episode sections are peers and Back returns to the owning show"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "section-produce"
+  clock data
+  clock settle
+  tap "section-review"
+  clock data
+  clock settle
+  tap "section-agents"
+  clock data
+  clock settle
+  back
+  clock settle
+  expect text "show-title" == "Signal & Sound"
+  back
+  clock settle
+  expect text "library-title" == "Library"
+
+test "voice library opened from a show returns to that same show"
+  size 402x874
+  at "/shows/1"
+  clock data
+  clock settle
+  tap "show-voices"
+  clock data
+  clock settle
+  expect tree has "voice-refresh"
+  back
+  clock settle
+  expect text "show-title" == "Signal & Sound"
+
+test "playing review keeps the full transport with Mark and Timing hides expanded takes"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "play"
+  clock +200
+  tap "section-review"
+  clock data
+  clock settle
+  expect tree has "episode-player"
+  expect tree has "add-marker"
+  expect tree missing "mini-player"
+  tap "play"
+  clock settle
+  expect state paused == true
+  expect tree has "episode-player"
+  tap "section-edit"
+  clock settle
+  expect tree has "arrange-view"
+  tap "score" into "p1"
+  tap "clip-1"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  tap "performance-panel"
+  clock data
+  clock settle
+  tap "compare-takes"
+  clock data
+  clock settle
+  expect state takesExpanded == true
+  tap "passage-arrange"
+  clock settle
+  expect state takesExpanded == false
+  expect tree missing "request-retake"
+  expect tree has "clip-position"
+
+
+test "a short wide clip keeps the sections and document actions in the toolbar" on macos
+  size 1200x520
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  clock data
+  clock settle
+  expect tree has "episode-sections"
+  expect tree missing "episode-section-picker"
+  expect tree has "undo"
+  expect tree has "workspace-menu"
+  expect tree has "clip-tool-picker"
+  expect state focusedClip == "3"
+
+test "a landscape iPhone keeps the selected-clip strip and opens the clip editor"
+  size 874x402
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "clip-2"
+  clock data
+  clock settle
+  expect tree has "selected-clip-summary"
+  expect enabled "audition"
+  expect enabled "passage-compare"
+  tap "performance-panel"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state focusedClip == "2"
+  expect tree has "passage-context"

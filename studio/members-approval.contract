@@ -1,0 +1,75 @@
+// Agent approval rules and the automatic acceptance of verified proposals.
+use ApprovalPolicy, AgentReply, AutomaticReply from "./shapes.contract"
+
+members Studio
+  resource approvalPolicy = approvalPolicy(project.src, endpoint) when top(nav).name == "approval" as shape ApprovalPolicy else empty()
+  mutation policySaved as shape AgentReply queue refreshes approvalPolicy then afterPolicySaved
+  mutation autoApplied as shape AutomaticReply queue refreshes project, workspace, agentInbox, takePanel, episodeStatus then afterAutoApplied
+  state policyLoaded = ""
+  state policyEnabled = false
+  state policyConfidence = "99"
+  state policyClips = "3"
+  state policySeconds = "6"
+  state policyRemoval = false
+  state autoOwner = ""
+  state autoAttempt = ""
+  state autoReconfiguring = false
+  derive autoBusy = autoOwner == project.src and (pending(autoApplied) or autoReconfiguring)
+  derive autoCandidate = agentInbox.items.filter(p => p.eligible and not p.stale).slice(0,1)
+  derive autoCandidateKey = `${project.src}-${project.revision}-${autoCandidate.map(p => p.id).join("")}`
+  derive policyError = match policySaved { case some(r) => r.source == project.src ? r.error : "", case none => "" }
+  derive autoError = match autoApplied { case some(r) => r.source == project.src ? r.error : "", case none => "" }
+  task loadApprovalForm when top(nav).name == "approval" and current(approvalPolicy) and approvalPolicy.source == project.src and policyLoaded != `${project.src}-${approvalPolicy.revision}` key=`${project.src}-${approvalPolicy.revision}`
+    after(1, loadApprovalForm)
+  action loadApprovalForm
+    policyLoaded = `${project.src}-${approvalPolicy.revision}`
+    policyEnabled = approvalPolicy.enabled
+    policyConfidence = (approvalPolicy.minimumConfidence * 100).toString()
+    policyClips = approvalPolicy.maxChangedClips.toString()
+    policySeconds = approvalPolicy.maxAffectedSeconds.toString()
+    policyRemoval = approvalPolicy.allowRemoval
+  action openApprovalRules
+    visit(path("approval", owner, project.src))
+  action setPolicyEnabled(v: bool)
+    policyEnabled = v
+  action setPolicyClips(v: string)
+    policyClips = v
+  action setPolicySeconds(v: string)
+    policySeconds = v
+  action saveApprovalRules
+    send policySaved = saveApprovalPolicy(project.src, endpoint, token, approvalPolicy.revision, policyEnabled, policyConfidence, policyClips, policySeconds, policyRemoval)
+  action afterPolicySaved
+    match policySaved
+      case some(r)
+        if r.ok and r.source == project.src
+          autoAttempt = ""
+          send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp)
+      case none
+  task acceptVerifiedProposal when top(nav).name == "agent" and documentReady and paused and not auditionActive and mixReady and not autoBusy and not (pending(saved) or autoBusy) and not pending(agentDecided) and not pending(agentSynced) and not pending(assistantAsked) and autoCandidate.length > 0 and autoAttempt != autoCandidateKey key=autoCandidateKey
+    after(1, acceptVerifiedProposal)
+  action acceptVerifiedProposal
+    let ticket = transportTicket + 1
+    let id = autoCandidate.map(p => p.id).join("")
+    autoAttempt = autoCandidateKey
+    autoOwner = project.src
+    paused = true
+    transportTicket = ticket
+    send autoApplied = applyAutomaticProposal(project.src, id, endpoint, token, ticket)
+  action afterAutoApplied
+    match autoApplied
+      case some(r)
+        if r.ok
+          send agentDecided = acknowledgeAgentProposal(r.source, r.id, endpoint, token)
+        if r.source == project.src and r.ticket == transportTicket
+          if r.parked
+            at = min(project.duration,r.at)
+            seekTarget = min(project.duration,r.at)
+            seekRequest = seekRequest + 1
+          if r.ok
+            paused = true
+            playbackReady = false
+            autoReconfiguring = true
+            playbackReset = playbackReset + 1
+            transportTicket = transportTicket + 1
+            noteNotice = "Verified level edit accepted under your approval rules. Undo is available."
+      case none

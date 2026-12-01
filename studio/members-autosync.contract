@@ -1,0 +1,41 @@
+// Episode edits sync between the person's devices on their own (sync-auto.ts), with no Share step.
+use AutoSyncReply from "./shapes.contract"
+
+members Studio
+  // This device's edits are shared a moment after they stop, and a newer edit from another device is taken
+  // while nothing plays. When both changed the episode nothing is automatic: Versions compares them.
+  mutation autoSynced as shape AutoSyncReply then afterAutoSync
+  state autoSyncedKey = ""
+  derive canAutoSync = project.src.startsWith("episode:") and documentReady and top(nav).name != "syncCompare"
+  // The timeline's revision moves with every edit, undo and redo, and never with a note.
+  derive autoSyncEditKey = `${project.src}|${project.revision}`
+  // On open and 3 s after the last edit; an edit made while a sync was in flight goes when it ends
+  // (checked each second); every 30 s otherwise, to take edits made on another device.
+  task autoSyncAfterEdit when canAutoSync key=autoSyncEditKey
+    after(3000, runAutoSync)
+  task followAutoSync when canAutoSync and autoSyncedKey != "" and autoSyncEditKey != autoSyncedKey
+    every(1000, runAutoSync)
+  task pollAutoSync when canAutoSync key=project.src
+    every(30000, runAutoSync)
+  action runAutoSync
+    if canAutoSync and not pending(autoSynced) and not pending(syncChanged)
+      autoSyncedKey = autoSyncEditKey
+      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive)
+  action afterAutoSync
+    match autoSynced
+      case some(r)
+        if r.source == project.src and r.action == "updated"
+          refresh project
+          refresh workspace
+        if r.source == project.src and r.action != "none"
+          refresh syncStatus
+        if r.source == project.src
+          refresh syncEdits
+      case none
+  // An agent's newer edit waiting for playback to pause ("Grokbot's changes load when you pause"); it loads
+  // a moment after the pause rather than at the next 30 s poll.
+  derive incomingAgent = match autoSynced { case some(r) => (r.source == project.src and r.ok and r.action == "waiting" ? r.incoming : ""), case none => "" }
+  task autoSyncOnPause when canAutoSync and incomingAgent != "" and paused and not auditionActive key=project.src
+    after(800, runAutoSync)
+  // Quiet: said only on Versions, and only when the person has something to do or the sync failed.
+  derive autoSyncNotice = match autoSynced { case some(r) => r.source != project.src ? "" : (r.action == "conflict" ? "Changed on another device too · compare to keep both" : r.error), case none => "" }

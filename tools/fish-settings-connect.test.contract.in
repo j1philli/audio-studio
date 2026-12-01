@@ -1,0 +1,94 @@
+// Fish Audio's Connect flow against tools/native_fish_settings_fixture.ts's stand-in service on
+// 127.0.0.1:4318. Connect calls openURL, which on the Mac host opens the real browser, so the
+// fixture runs this file on the iOS simulator only (it journals the URL instead). The tests run in
+// order: the first Connect is approved on fish.audio, the second never is.
+
+test "Fish Audio is the default; Connect waits for approval on fish.audio and notices it"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  clock settle
+  type "token" "fish-settings-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "provider-settings"
+  clock data
+  clock settle
+  expect state providerName == "fish"
+  expect text "provider-fish-status" == "Not connected"
+  expect tree has "provider-connect-fish"
+  expect tree missing "provider-disconnect-fish"
+  expect tree missing "provider-fish-plan"
+  expect text "provider-cap" == "10,000"
+  expect text "provider-fish-available" == "8,500 credits"
+  tap "provider-connect-fish"
+  clock data
+  clock settle
+  expect text "provider-fish-waiting" == "Waiting for approval on fish.audio…"
+  expect disabled "provider-connect-fish"
+  expect text "provider-fish-status" == "Not connected"
+  clock +3000
+  clock data
+  clock settle
+  expect tree has "provider-fish-waiting"
+  clock +3000
+  clock data
+  clock settle
+  expect tree missing "provider-fish-waiting"
+  expect text "provider-fish-status" == "Connected"
+  expect tree has "provider-reconnect-fish"
+  expect tree has "provider-disconnect-fish"
+  expect tree missing "provider-connect-fish"
+  expect text "provider-fish-plan" == "Plus"
+  expect text "provider-fish-remaining" == "182,345"
+  expect text "provider-fish-updated" == "Updated 2 minutes ago. Your balance on fish.audio."
+  expect text "provider-fish-used" == "1,200 credits"
+  expect text "provider-fish-reserved" == "300 credits"
+  expect text "provider-fish-available" == "8,500 credits"
+  clock +3000
+  clock data
+  clock settle
+  expect state fishWaitUntil == 0
+
+test "the approval check gives up after three minutes"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  clock settle
+  type "token" "fish-settings-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "provider-settings"
+  clock data
+  clock settle
+  expect text "provider-fish-status" == "Connected"
+  tap "provider-disconnect-fish"
+  clock settle
+  tap "provider-disconnect-fish-confirm"
+  clock data
+  clock settle
+  expect text "provider-fish-status" == "Not connected"
+  tap "provider-connect-fish"
+  clock data
+  clock settle
+  expect tree has "provider-fish-waiting"
+  clock +90000
+  clock data
+  clock settle
+  expect tree has "provider-fish-waiting"
+  clock +93000
+  clock data
+  clock settle
+  expect tree missing "provider-fish-waiting"
+  expect text "provider-fish-status" == "Not connected"
+  expect enabled "provider-connect-fish"

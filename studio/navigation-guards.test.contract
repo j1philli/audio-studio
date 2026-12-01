@@ -1,0 +1,171 @@
+test "wide script search selects in place and deletion selects the next passage"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1320x900
+  clock data
+  clock settle
+  tap "workspace-menu"
+  clock settle
+  tap "open-outline"
+  clock settle
+  type "score-query" "Eli"
+  clock data
+  clock settle
+  expect text "score-matches" == "2 of 4 clips"
+  expect tree missing "clip-1"
+  tap "clip-4"
+  clock data
+  clock settle
+  expect state selected == "4"
+  expect state nav.tabs.0 .stack.length == 3
+  tap "clip-2"
+  clock data
+  clock settle
+  expect state selected == "2"
+  expect state nav.tabs.0 .stack.length == 3
+  type "score-query" ""
+  clock data
+  clock settle
+  expect tree has "clip-1"
+  tap "passage-arrange"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  tap "remove-clip"
+  clock data
+  clock settle
+  expect state selected == "3"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state workspace.clips.length == 3
+  expect no failures
+
+test "Mac audio shortcuts yield to text editing and use native Edit undo redo" on macos
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1320x900
+  clock data
+  clock settle
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock settle
+  expect state workspace.clips.0 .gain == 0.5
+  type "root" key "Meta+z"
+  clock data
+  clock settle
+  expect state workspace.clips.0 .gain == 1
+  type "root" key "Meta+Shift+z"
+  clock data
+  clock settle
+  expect state workspace.clips.0 .gain == 0.5
+  type "root" key "Space"
+  clock data
+  expect state paused == false
+  type "root" key "Space"
+  clock data
+  expect state paused == true
+  type "undo" key "Space"
+  clock data
+  clock settle
+  expect state workspace.clips.0 .gain == 1
+  expect state paused == true
+  type "redo" key "Space"
+  clock data
+  clock settle
+  expect state workspace.clips.0 .gain == 0.5
+  expect state paused == true
+  tap "add-marker"
+  clock data
+  clock settle
+  type "marker-comment" "Keep this"
+  clock data
+  clock settle
+  expect state textEditing == true
+  type "marker-comment" key "Space"
+  clock +600
+  clock data
+  expect state paused == true
+  expect state workspace.markers.0 .comment == "Keep this "
+  type "marker-comment" key "Meta+z"
+  clock +600
+  clock data
+  expect state workspace.markers.0 .comment == ""
+  expect state workspace.clips.0 .gain == 0.5
+  type "marker-comment" key "Meta+Shift+z"
+  clock +600
+  clock data
+  expect state workspace.markers.0 .comment == "Keep this "
+  expect state workspace.clips.0 .gain == 0.5
+  type "marker-comment" key "Escape"
+  clock settle
+  expect state textEditing == false
+  expect no failures
+
+test "wide addressed deletion reconciles focus and the last-passage fallback"
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/2"
+  clock data
+  clock settle
+  expect state focusedClip == "2"
+  tap "passage-arrange"
+  clock settle
+  tap "remove-clip"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .params.clip == "3"
+  expect state focusedClip == "3"
+  expect state selected == "3"
+  tap "clip-4"
+  clock settle
+  tap "passage-arrange"
+  clock settle
+  tap "remove-clip"
+  clock data
+  clock settle
+  expect state focusedClip == "3"
+  expect state workspace.clips.length == 2
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock settle
+  expect state workspace.clips.1 .id == "3"
+  expect state workspace.clips.1 .gain == 0.5
+  expect no failures
+
+test "a wide sheet retains its episode workspace"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1320x900
+  clock data
+  clock settle
+  tap "header-export"
+  clock data
+  clock settle
+  expect tree has "close-export"
+  expect tree has "background-clip-1"
+  back
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect tree has "clip-1"
+  expect tree has "line-1"
+  expect no failures
+
+
+test "a wide addressed clip remains the selected detail after narrowing" on macos
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  size 1320x900
+  clock data
+  clock settle
+  expect state focusedClip == "3"
+  expect state nav.tabs.0 .stack.length == 4
+  expect text "episode-heading" == "The first listen"
+  expect text "selected-passage-title" == "Maya"
+  resize 402x874
+  clock data
+  clock settle
+  expect text "episode-heading" == "Maya"
+  expect text "clip-subtitle" == "0:11.8 – 0:17.2"
+  expect tree has "passage-listen"
+  expect state focusedClip == "3"
+  back
+  clock settle
+  expect text "episode-heading" == "The first listen"

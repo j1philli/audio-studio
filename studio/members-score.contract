@@ -1,0 +1,166 @@
+// The score: find in script, play/pause and seek, a line's tap, play, edit or compare a clip, the editor's view.
+use scorePaneRoute from "./policy.contract"
+
+members Studio
+  // Find in script… (⋯ menu, ⌘F): the score's own search field, no sheet. It
+  // shows the Script view of Edit, then focuses the field in the score's first row.
+  action openOutline
+    if viewMode != "listen"
+      setView("listen")
+    if not scorePaneRoute(top(nav).name, wide)
+      openSection(episodeURL)
+    findRequest = findRequest + 1
+  task revealScoreSearch when findRequest > 0 and scorePaneRoute(top(nav).name, wide) and viewMode == "listen" and documentReady key=findRequest
+    after(1, revealScoreSearch)
+  action revealScoreSearch
+    scrollIntoView("score", "intro", block="start", behavior="instant")
+    findFocusRequest = findFocusRequest + 1
+  task focusScoreSearch when findFocusRequest > 0 key=findFocusRequest
+    after(1, focusScoreSearch)
+  action focusScoreSearch
+    focus("score-query")
+  action editScoreQuery(v: string)
+    scoreQuery = v
+  action scoreQueryKey(k: string)
+    if k == "Escape"
+      scoreQuery = ""
+      blur()
+  action toggle
+    if project.src != ""
+      if auditionActive
+        let nextPaused = not auditionPaused
+        auditionPaused = nextPaused
+        previewPlaying = not nextPaused
+      else
+        if paused
+          followPlayback = true
+        paused = not paused
+        selectionOnly = false
+      transportTicket = transportTicket + 1
+  action scrub(t: number)
+    scrubAt = t
+  action seek(t: number)
+    scrubAt = -1
+    if auditionActive
+      auditionSeekTarget = max(0, min(auditionDuration, t))
+      auditionSeek = auditionSeek + 1
+      auditionAt = max(0, min(auditionDuration, t))
+    else
+      selectionOnly = false
+      if listeningLoadedSource == project.src
+        send listeningSaved = saveListening(project.src, max(0, min(project.duration, t)), selected, viewMode, rangeStart, rangeEnd, reviewRange, windowStart, zoom, followPlayback, scoreKey, scoreOffset, arrangeScroll, top(nav).params.source == project.src ? top(nav).url : placeLocation)
+      seekTarget = max(0, min(project.duration, t))
+      seekRequest = seekRequest + 1
+      at = max(0, min(project.duration, t))
+    transportTicket = transportTicket + 1
+  action pickLine(id: string, start: number, end: number)
+    let position = auditionActive ? parkedAt : at
+    let changing = wide and top(nav).name == "performance" and top(nav).params.clip != id
+    let next = changing ? replace(nav, path("performance", owner, project.src, id)) : nav
+    if id != focusedClip
+      leavePreview()
+      detailLoaded = ""
+      if passageView == "takes"
+        passageView = "listen"
+    if changing
+      nav = next
+    selected = id
+    clipStep = 0
+    followPlayback = false
+    if listeningLoadedSource == project.src
+      send listeningSaved = saveListening(project.src, position, id, viewMode, rangeStart, rangeEnd, reviewRange, windowStart, zoom, false, scoreKey, scoreOffset, arrangeScroll, top(next).params.source == project.src ? top(next).url : placeLocation)
+  // A script line or its waveform: select the clip and move the playhead to its
+  // start, on every width. It never navigates; the selected-clip strip (iPhone)
+  // or the inspector (wide) offers Play, Edit and Takes. While a preview of this
+  // same clip plays, the tap only selects, so the preview keeps its place.
+  action selectScorePassage(id: string, start: number, end: number)
+    let changing = wide and top(nav).name == "performance" and top(nav).params.clip != id
+    let next = changing ? replace(nav, path("performance", owner, project.src, id)) : nav
+    let keepPreview = auditionActive and id == focusedClip
+    let position = keepPreview ? parkedAt : max(0, min(project.duration, start))
+    let nextSeek = seekRequest + 1
+    let nextTicket = transportTicket + 1
+    blur()
+    if id != focusedClip
+      leavePreview()
+      detailLoaded = ""
+      if passageView == "takes"
+        passageView = "listen"
+    if changing
+      nav = next
+    selected = id
+    clipStep = 0
+    if not keepPreview
+      selectionOnly = false
+      seekTarget = position
+      seekRequest = nextSeek
+      at = position
+      transportTicket = nextTicket
+    if listeningLoadedSource == project.src
+      send listeningSaved = saveListening(project.src, position, id, viewMode, rangeStart, rangeEnd, reviewRange, windowStart, zoom, followPlayback, scoreKey, scoreOffset, arrangeScroll, top(next).params.source == project.src ? top(next).url : placeLocation)
+  action clearRange
+    rangeStart = 0
+    rangeEnd = 0
+    reviewRange = false
+  action playPassage(id: string, start: number, end: number)
+    let nextTicket = transportTicket + 1
+    let nextSeek = seekRequest + 1
+    let location = auditionActive ? parkedAt : at
+    leavePreview()
+    previewPlaying = false
+    followPlayback = true
+    selected = id
+    at = start
+    rangeStart = start
+    rangeEnd = end
+    reviewRange = true
+    selectionOnly = true
+    seekTarget = start
+    seekRequest = nextSeek
+    transportTicket = nextTicket
+    paused = false
+  // Edit (the selected-clip strip, Produce's "Open this clip"). On iPhone it pushes
+  // the clip screen once, or replaces the clip already on screen. A wide window
+  // already shows the clip in its inspector, so it never navigates there: the
+  // inspector changes in place (a clip entry on top is retargeted with replace).
+  action editPassage(id: string, start: number, end: number)
+    leavePreview()
+    detailLoaded = ""
+    selected = id
+    clipStep = 0
+    panel = "script"
+    retakeOwner = `${project.src}|${id}`
+    retakeText = workspace.clips.filter(c => c.id == id).map(c => c.text).join("")
+    if wide
+      passageView = "arrange"
+    else if passageView == "takes"
+      passageView = "listen"
+    if top(nav).name == "performance"
+      nav = replace(nav, path("performance", owner, project.src, id))
+    else if not (wide and top(nav).name == "home")
+      visit(path("performance", owner, project.src, id))
+  action comparePassage(id: string, start: number, end: number)
+    leavePreview()
+    blur()
+    selected = id
+    clipStep = 0
+    retakeOwner = `${project.src}|${id}`
+    retakeText = workspace.clips.filter(c => c.id == id).map(c => c.text).join("")
+    passageView = "takes"
+    if top(nav).name == "performance"
+      nav = replace(nav, path("performance", owner, project.src, id))
+    else if not (wide and top(nav).name == "home")
+      visit(path("performance", owner, project.src, id))
+    takesRevealRequest = takesRevealRequest + 1
+  action showEditorView(v: string)
+    if episodeSection == "edit"
+      setView(v)
+    else
+      viewMode = v
+      chooseEpisodeSection("edit")
+  action setView(v: string)
+    viewMode = v
+    if v == "listen"
+      revealRequest = revealRequest + 1
+    if listeningLoadedSource == project.src
+      send listeningSaved = saveListening(project.src, at, selected, v, rangeStart, rangeEnd, reviewRange, windowStart, zoom, followPlayback, scoreKey, scoreOffset, arrangeScroll, top(nav).params.source == project.src ? top(nav).url : placeLocation)

@@ -1,0 +1,33 @@
+test "local timeline zoom and precise review ranges use the visible time window"
+  size 1440x960
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  clock data
+  tap "focus-clip"
+  clock data
+  expect state arrangement.span <= 8
+  expect state arrangement.start == 0
+  tap "window-later"
+  clock data
+  expect state arrangement.start >= 1
+  tap "whole-episode"
+  clock data
+  expect state arrangement.start == 0
+  expect state zoom == 1
+  tap "range-editor"
+  type "range-start" "1.125"
+  type "range-end" "2.875"
+  type "range-end" key "Enter"
+  tap "apply-range"
+  clock +1
+  clock data
+  expect state rangeStart == 1.125
+  expect state rangeEnd == 2.875
+  tap "add-marker"
+  clock data
+  expect state workspace.markers.0 .at == 1.125
+  expect state workspace.markers.0 .end == 2.875
+

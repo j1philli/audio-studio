@@ -1,0 +1,114 @@
+// Production: the episode's script and cast drafts, cloud drafts, preparing and generating, opening an episode.
+use OpenProgress from "./shapes.contract"
+
+members Studio
+  // A cloud episode opening (downloading every line and music bed can take minutes): its row reads
+  // this once a second while the reply is pending, and keeps what it says after the person leaves.
+  resource openProgress = openProgress() as shape OpenProgress else empty()
+  state openingEpisode = ""
+  task watchOpenProgress when pending(episodeOpened)
+    every(1000, refreshOpenProgress)
+  action refreshOpenProgress
+    refresh openProgress
+  action openEpisodeScript
+    let draft = navigation.items.filter(item => item.kind == "audio" and item.source == project.src and item.showId == owner and item.draftId != "").map(item => item.draftId).join("")
+    if draft != ""
+      openCatalogDraft(owner, draft)
+    else
+      newCatalogDraft(owner)
+  action openProduction
+    productionTab = "script"
+    openingPreparation = true
+    let show = top(nav).params.show != "" and production.shows.filter(s => s.id == top(nav).params.show).length > 0 ? top(nav).params.show : production.showId
+    preparationRoute = top(nav).url
+    preparationShow = show
+    preparationDraft = ""
+    send draftOpened = openDraft(show, "", clientStamp)
+  action draftEdit(show: string, draft: string, field: string, value: string)
+    if draftReady and top(nav).params.show == show and top(nav).params.draft == draft
+      if field == "title"
+        editorTitle = value
+      if field == "script"
+        editorScript = value
+      if field == "pause"
+        editorPause = value
+      send productionSaved = draftField(show, draft, field, value, clientStamp)
+  action memberEdit(name: string, field: string, value: string)
+    send productionSaved = castField(top(nav).params.show, top(nav).params.draft, name, field, value, clientStamp)
+  action detectCast
+    send productionSaved = detectSpeakers(top(nav).params.show, top(nav).params.draft, clientStamp)
+  action selectDraft(id: string)
+    retargetDraft = true
+    send draftChosen = chooseDraft(top(nav).params.show, top(nav).params.draft, id, clientStamp)
+    scriptEditorKey = scriptEditorKey + 1
+  action selectShow(id: string)
+    retargetDraft = true
+    scriptEditorKey = scriptEditorKey + 1
+    send draftChosen = chooseShow(top(nav).params.show, top(nav).params.draft, id, clientStamp)
+  action editNewShow(v: string)
+    newShowName = v
+  action addShow
+    retargetDraft = true
+    send draftChosen = newShow(top(nav).params.show, top(nav).params.draft, newShowName, clientStamp)
+    newShowName = ""
+  action loadCloudDraft(id: string)
+    retargetDraft = true
+    scriptEditorKey = scriptEditorKey + 1
+    send draftChosen = cloudDraft(top(nav).params.show, top(nav).params.draft, id, endpoint, token, clientStamp)
+  action loadCloudCast(id: string)
+    retargetDraft = true
+    send draftChosen = cloudCast(top(nav).params.show, top(nav).params.draft, id, clientStamp)
+  action productionPanel(v: string)
+    productionTab = v
+  action pickScript
+    scriptPickerShow = top(nav).params.show
+    scriptPickerDraft = top(nav).params.draft
+    showPicker("script-picker")
+  action scriptPicked(files: Picked[])
+    match files.at(0)
+      case some(f)
+        send scriptLoaded = importScript(scriptPickerShow, scriptPickerDraft, f.path, f.name, clientStamp)
+      case none
+  action afterScriptLoaded
+    if match scriptLoaded { case some(r) => r.ok, case none => false }
+      scriptEditorKey = scriptEditorKey + 1
+      editorScript = production.script
+  action refreshCloud
+    productionNotice = "Up to date."
+    send productionAction = refreshProduction(endpoint, token, clientStamp)
+  action afterProductionAction
+    if top(nav).name == "production"
+      scrollIntoView("production-notice", block="start")
+  action prepareDraft
+    productionNotice = "Saved for generation. Check the voices and cost, then tap Generate."
+    send productionAction = prepareProduction(top(nav).params.show, top(nav).params.draft, endpoint, token, clientStamp)
+  action generateDraft
+    productionNotice = "Generating. It keeps going when the app is closed."
+    send productionAction = generateProduction(endpoint, token, production.episodeId, clientStamp)
+    productionTab = "generate"
+  action openEpisode(id: string)
+    // A second tap on the row that is already opening waits for the first; its downloads continue.
+    if not (pending(episodeOpened) and openingEpisode == id)
+      let intent = activationIntent + 1
+      activationIntent = intent
+      openingEpisode = id
+      send episodeOpened = openProduction(endpoint, token, id, top(nav).url, top(nav).id, intent)
+      refresh openProgress
+  action openSavedSession(src: string)
+    let intent = activationIntent + 1
+    activationIntent = intent
+    send episodeOpened = openSession(src, top(nav).url, top(nav).id, intent)
+  action afterEpisodeOpen
+    match episodeOpened
+      case some(r)
+        if r.ok and r.intent == activationIntent and r.entry == top(nav).id and r.requested == top(nav).url and r.source == project.src
+          playbackReset = playbackReset + 1
+          if r.source != r.beforeSource
+            paused = true
+            transportTicket = transportTicket + 1
+            previewPlaying = false
+            previewId = ""
+            noteNotice = ""
+          if r.location != ""
+            follow(r.location)
+      case none

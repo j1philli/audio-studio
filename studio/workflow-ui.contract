@@ -1,0 +1,322 @@
+use routeControl, editorTransportRoute, compactTransportRoute, auditionRepairRoute, transportPresentation from "./policy.contract"
+use stamp, componentControl from "./format.contract"
+
+// The player clamps a time before the start to 0:00.
+fn playerTime(seconds: number): string = stamp(max(0,seconds))
+
+shape WorkflowViewport
+  width: number
+  height: number
+  accessibilityTextSize: bool
+
+component EpisodeSections
+  props
+    selected: string
+    choose: action
+    controlsActive: bool
+    canUndo: bool
+    canRedo: bool
+    undo: action
+    redo: action
+    keys: bool
+  resource viewport = exactViewport() as shape WorkflowViewport
+  view
+    row gap=4 padding="4px 8px 4px 12px" align-items="center"
+      if viewport.accessibilityTextSize or viewport.height < 600
+        select value=selected change=choose aria-label="Episode workspace" flex=1 min-width=0 min-height=44 testId=componentControl(controlsActive,"episode-section-picker") color="studio.ink" accent-color="studio.accent"
+          option value="edit"
+            text "Edit"
+          option value="produce"
+            text "Produce"
+          option value="review"
+            text "Review"
+          option value="agents"
+            text "Agents"
+      else
+        row role="tablist" aria-label="Episode workspace" flex=1 min-width=0 testId=componentControl(controlsActive,"episode-sections")
+          button role="tab" aria-selected=(selected == "edit") press=choose("edit") testId=componentControl(controlsActive,"section-edit")
+            text "Edit"
+          button role="tab" aria-selected=(selected == "produce") press=choose("produce") testId=componentControl(controlsActive,"section-produce")
+            text "Produce"
+          button role="tab" aria-selected=(selected == "review") press=choose("review") testId=componentControl(controlsActive,"section-review")
+            text "Review"
+          button role="tab" aria-selected=(selected == "agents") press=choose("agents") testId=componentControl(controlsActive,"section-agents")
+            text "Agents"
+      button press=undo disabled=(not canUndo) aria-label="Undo audio edit" aria-keyshortcuts=(keys ? "Meta+z" : "") min-width=40 min-height=44 flex-shrink=0 testId=componentControl(controlsActive,"undo") color="studio.ink"
+        image "symbol:sf/arrow.uturn.backward" font-size="min(-exact-body, 24px)"
+      button press=redo disabled=(not canRedo) aria-label="Redo audio edit" aria-keyshortcuts=(keys ? "Meta+Shift+z" : "") min-width=40 min-height=44 flex-shrink=0 testId=componentControl(controlsActive,"redo") color="studio.ink"
+        image "symbol:sf/arrow.uturn.forward" font-size="min(-exact-body, 24px)"
+
+component ClipTools
+  props
+    selected: string
+    choose: action
+    canUndo: bool
+    canRedo: bool
+    undo: action
+    redo: action
+    active: bool
+    textEditing: bool
+    commands: bool
+  resource viewport = exactViewport() as shape WorkflowViewport
+  view
+    row gap=4 padding="6px 12px" align-items="center"
+      if viewport.accessibilityTextSize or viewport.height < 600
+        select value=selected change=choose aria-label="Clip tools" flex=1 min-width=0 min-height=44 testId=componentControl(active,"clip-tool-picker") color="studio.ink" accent-color="studio.accent"
+          option value="listen"
+            text "Performance"
+          option value="arrange"
+            text "Timing"
+          option value="mix"
+            text "Mix"
+          option value="takes"
+            text "Takes"
+      else
+        row role="tablist" aria-label="Clip tools" flex=1 min-width=0 testId=componentControl(active,"clip-tools")
+          button role="tab" aria-selected=(selected == "listen") press=choose("listen") testId=componentControl(active,"passage-listen")
+            text "Performance"
+          button role="tab" aria-selected=(selected == "arrange") press=choose("arrange") testId=componentControl(active,"passage-arrange")
+            text "Timing"
+          button role="tab" aria-selected=(selected == "mix") press=choose("mix") testId=componentControl(active,"passage-mix")
+            text "Mix"
+          button role="tab" aria-selected=(selected == "takes") press=choose("takes") testId=componentControl(active,"compare-takes")
+            text "Takes"
+      if commands
+        button press=undo disabled=(not canUndo) min-width=44 min-height=44 flex-shrink=0 aria-label="Undo audio edit" aria-keyshortcuts=(not active or textEditing ? "" : "Meta+z") testId=componentControl(active,"undo") color="studio.ink"
+          image "symbol:sf/arrow.uturn.backward" font-size="min(-exact-body, 24px)"
+        button press=redo disabled=(not canRedo) min-width=44 min-height=44 flex-shrink=0 aria-label="Redo audio edit" aria-keyshortcuts=(not active or textEditing ? "" : "Meta+Shift+z") testId=componentControl(active,"redo") color="studio.ink"
+          image "symbol:sf/arrow.uturn.forward" font-size="min(-exact-body, 24px)"
+
+// The episode's facts the transport reads, provided once by the root.
+shape TransportFacts
+  source: string
+  show: string
+  documentReady: bool
+  available: bool
+  episode: string
+  speaker: string
+  auditionActive: bool
+  auditionLabel: string
+  previewOwner: string
+  previewError: string
+  paused: bool
+  activePaused: bool
+  at: number
+  parkedAt: number
+  activeAt: number
+  duration: number
+  activeDuration: number
+  baseReady: bool
+  markReady: bool
+  textEditing: bool
+  controlFocused: bool
+  keyboardUp: bool
+  keyboardPlay: bool
+  expanded: bool
+  error: string
+  notice: string
+  repairReady: bool
+  repairBusy: bool
+  importFailure: bool
+  scrubAt: number
+
+// Every route's foot: a preview failure, then the transport layout.md §4 gives this route
+// (`transportPresentation`). Its height is set per mode: nothing appears or disappears on
+// play, pause or a notice. Inside a route the host keeps it above the home indicator.
+// At accessibility text sizes the full transport stacks (times and scrubber over the
+// buttons), its glyphs stop growing at a ceiling, and the capsule grows to fit its title.
+// A wide window never floats the capsule: outside the episode it is a docked bar.
+component RouteFooter
+  inject
+    transport: TransportFacts
+    transportToggle: action
+    transportSeek: action
+    transportScrub: action
+    transportMark: action
+    transportLocate: action
+    transportLeavePreview: action
+    transportRepair: action
+    transportDismissImport: action
+    transportExpand: action
+  props
+    entry: number
+    current: number
+    url: string
+    name: string
+    source: string
+    show: string
+  resource viewport = exactViewport() as shape WorkflowViewport
+  derive active = entry == current
+  derive wide = viewport.width >= 1100 and not viewport.accessibilityTextSize
+  derive large = viewport.accessibilityTextSize
+  derive owned = source == transport.source and show == transport.show and transport.documentReady
+  derive ownsPreview = transport.auditionActive and transport.previewOwner == url
+  derive mode = transportPresentation(name, owned, ownsPreview, transport.paused, transport.available, transport.at, transport.expanded, wide)
+  derive parked = transport.auditionActive and not ownsPreview
+  derive at = parked ? transport.parkedAt : (transport.scrubAt >= 0 ? transport.scrubAt : transport.activeAt)
+  derive duration = max(0.001, parked ? transport.duration : transport.activeDuration)
+  derive paused = parked ? true : transport.activePaused
+  derive ready = not parked and transport.baseReady
+  derive failure = transport.previewOwner == url and transport.previewError != "" and not editorTransportRoute(name)
+  derive shortPlayer = viewport.height > 0 and viewport.height < 600
+  derive label = mode == "preview" ? transport.auditionLabel : (not paused and transport.speaker != "" ? transport.speaker : transport.episode)
+  derive progress = `${floor(min(1, max(0, at / duration)) * 1000) / 10}%`
+  derive playKeys = not active or transport.textEditing ? "" : (transport.controlFocused ? "Meta+Shift+Space" : "Space Meta+Shift+Space")
+  derive markKeys = not active or transport.textEditing ? "" : "Meta+Shift+f"
+  // The scrubber takes the focus when clicked (its ring shows it), and then the keys move the playhead:
+  // ← → five seconds, with Shift one second, Home and End the ends; Space still plays and pauses.
+  state scrubFocused = false
+  action scrubFocus
+    scrubFocused = true
+  action scrubBlur
+    scrubFocused = false
+  action scrubKey(k: string, e: KeyboardEvent)
+    if k == "ArrowLeft" or k == "ArrowDown"
+      preventDefault()
+      transportSeek(max(0, at - (e.shiftKey ? 1 : 5)))
+    else if k == "ArrowRight" or k == "ArrowUp"
+      preventDefault()
+      transportSeek(min(duration, at + (e.shiftKey ? 1 : 5)))
+    else if k == "Home"
+      preventDefault()
+      transportSeek(0)
+    else if k == "End"
+      preventDefault()
+      transportSeek(duration)
+    else if k == " "
+      preventDefault()
+      transportToggle()
+  view
+    column flex-shrink=0
+      if failure
+        column padding="10px 16px" gap=6 background-color="studio.panel" testId=routeControl(entry, current, "audition-failure")
+          text transport.previewError role="alert" font="-exact-footnote" color="studio.warning" testId=routeControl(entry, current, "preview-error")
+          if source == transport.source and auditionRepairRoute(name)
+            button press=transportRepair disabled=transport.repairBusy min-height=44 testId=routeControl(entry, current, "repair-listening-audio") color="studio.ink"
+              text (transport.repairBusy ? "Repairing episode audio…" : "Repair episode audio")
+      if not transport.keyboardUp and mode != "none" and mode != "mini" and (transport.error != "" and not (failure and transport.error == transport.previewError) or transport.importFailure)
+        column padding="8px 16px" gap=4 background-color="studio.panel" testId=componentControl(active,"transport-alert")
+          if transport.error != ""
+            text transport.error role="alert" font="-exact-footnote" color="studio.warning" testId=componentControl(active,"transport-error")
+          row gap=8 flex-wrap="wrap"
+            if transport.error != "" and transport.repairReady
+              button press=transportRepair min-height=44 testId=componentControl(active,"repair-listening-audio") color="studio.ink"
+                text "Repair episode audio"
+            if transport.importFailure
+              button press=transportDismissImport min-height=44 testId=componentControl(active,"dismiss-import-error") color="studio.ink"
+                text "Dismiss import error"
+      if not transport.keyboardUp
+        if mode == "mini" and wide
+          // The Mac's (and a wide iPad's) now-playing bar: docked full width, flat, as the full transport is.
+          row min-height=52 padding="4px 12px" gap=10 align-items="center" background-color="studio.canvas" border-top-width=1 border-top-style="solid" border-color="studio.line" position="relative" testId=componentControl(active,"mini-player")
+            button press=transportToggle disabled=(not ready) min-width=44 min-height=44 aria-label=`${paused ? "Play" : "Pause"} ${transport.episode}` aria-keyshortcuts=playKeys testId=componentControl(active,"mini-pause") color="studio.ink"
+              image (paused ? "symbol:play-fill" : "symbol:pause-fill") font-size="min(-exact-title3, 24px)"
+            button press=transportLocate flex=1 min-width=0 min-height=44 text-align="left" aria-label=`Open ${transport.episode} at ${playerTime(at)}` testId=componentControl(active,"mini-open") color="studio.ink"
+              text transport.episode font="-exact-subheadline" line-clamp=1
+              text `${paused ? "Paused" : "Playing"} · ${playerTime(at)} of ${playerTime(duration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="studio.muted"
+            view position="absolute" left=0 right=0 bottom=0 height=2 background-color="studio.line" aria-hidden="true"
+              view width=progress height=2 background-color="studio.accent"
+        else if mode == "mini" or mode == "collapsed"
+          column padding="6px 12px 8px" align-items="center" testId=componentControl(active,"mini-player")
+            row width="100%" max-width="36rem" box-sizing="border-box" min-height=56 border-radius=28 background-color="studio.panel" padding=(large ? "6px 6px 8px 18px" : "0 6px 0 18px") gap=8 align-items="center" overflow="hidden" position="relative"
+              if mode == "mini"
+                button press=transportLocate flex=1 min-width=0 min-height=44 text-align="left" aria-label=`Open ${transport.episode} at ${playerTime(at)}` testId=componentControl(active,"mini-open") color="studio.ink"
+                  text transport.episode font="-exact-subheadline" line-clamp=(large ? 2 : 1)
+                  if not large
+                    text `${paused ? "Paused" : "Playing"} · ${playerTime(at)} of ${playerTime(duration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="studio.muted"
+              else
+                button press=transportExpand(true) flex=1 min-width=0 min-height=44 text-align="left" aria-label="Show the full player" testId=componentControl(active,"expand-player") color="studio.ink"
+                  text label font="-exact-subheadline" line-clamp=(large ? 2 : 1)
+                  if not large
+                    text `${playerTime(at)} of ${playerTime(duration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="studio.muted"
+              button press=transportToggle disabled=(not ready) min-width=44 min-height=44 flex-shrink=0 aria-label=`${paused ? "Play" : "Pause"} ${transport.episode}` aria-keyshortcuts=playKeys testId=componentControl(active,"mini-pause") color="studio.ink"
+                image (paused ? "symbol:play-fill" : "symbol:pause-fill") font-size="min(-exact-title3, 28px)"
+              view position="absolute" left=18 right=18 bottom=0 height=2 background-color="studio.line" aria-hidden="true"
+                view width=progress height=2 background-color="studio.accent"
+        else if mode == "full" or mode == "preview"
+          column padding=(shortPlayer ? "2px 12px" : "4px 12px 6px") gap=(large and not shortPlayer ? 4 : 0) background-color="studio.canvas" border-top-width=1 border-top-style="solid" border-color="studio.line" testId=componentControl(active,mode == "full" ? "episode-player" : "audition-player")
+            column id=routeControl(entry, current, `mark-menu-${entry}`) popover="auto" role="menu" aria-label="Mark"
+              button press=transportMark("fix") popovertarget=routeControl(entry, current, `mark-menu-${entry}`) popovertargetaction="hide" testId=componentControl(active,"fix-marker")
+                image "symbol:sf/flag"
+                text "Fix"
+              button press=transportMark("keep") popovertarget=routeControl(entry, current, `mark-menu-${entry}`) popovertargetaction="hide" aria-keyshortcuts=(not active or transport.textEditing or not transport.markReady ? "" : "Meta+Shift+p") testId=componentControl(active,"praise-marker")
+                image "symbol:sf/hand.thumbsup"
+                text "Praise"
+            if shortPlayer
+              row min-height=44 gap=8 align-items="center"
+                text (transport.notice != "" ? transport.notice : playerTime(at)) font-size=(large ? "min(-exact-subheadline, 20px)" : "-exact-subheadline") font-variant-numeric="tabular-nums" color=(mode == "preview" or transport.notice != "" ? "studio.accent" : "studio.ink") role=(transport.notice != "" ? "status" : "") testId=componentControl(active,"position")
+                input type="range" min=0 max=duration step=0.01 value=at input=transportScrub change=transportSeek key=scrubKey focus=scrubFocus blur=scrubBlur disabled=(not ready) flex=1 min-width=60 aria-label="Playback position" testId=componentControl(active,"playback-scrubber")
+                text playerTime(duration) font-size=(large ? "min(-exact-footnote, 18px)" : "-exact-footnote") font-variant-numeric="tabular-nums" color="studio.muted"
+                button press=transportToggle disabled=(not ready) min-width=52 min-height=44 buttonStyle="filled" testId=componentControl(active,"play") aria-label=`${paused ? "Play" : "Pause"} ${label}` aria-keyshortcuts=playKeys
+                  image (paused ? "symbol:play-fill" : "symbol:pause-fill") font-size="min(-exact-title3, 24px)"
+                if mode == "preview"
+                  button press=transportLeavePreview min-height=44 buttonStyle="bordered" testId=componentControl(active,"return-episode") aria-label="Stop preview and return to the episode"
+                    text "Stop preview" font-size="min(-exact-body, 20px)"
+                else
+                  button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
+                    image "symbol:sf/flag" font-size="min(-exact-body, 24px)"
+                  button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=24 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
+                    image "symbol:sf/chevron.up" font-size="min(-exact-caption1, 16px)"
+            else if large
+              // Accessibility sizes: the times and scrubber, then the buttons on a row of their
+              // own. The speaker line gives way; a notice takes the elapsed time's place.
+              row gap=8 align-items="center" testId=componentControl(active,"transport-times")
+                text (transport.notice != "" ? transport.notice : playerTime(at)) font-size="min(-exact-subheadline, 22px)" font-variant-numeric="tabular-nums" color=(mode == "preview" or transport.notice != "" ? "studio.accent" : "studio.ink") role=(transport.notice != "" ? "status" : "") testId=componentControl(active,(transport.notice != "" ? "transport-notice" : "position"))
+                input type="range" min=0 max=duration step=0.01 value=at input=transportScrub change=transportSeek key=scrubKey focus=scrubFocus blur=scrubBlur disabled=(not ready) flex=1 min-width=60 aria-label="Playback position" testId=componentControl(active,"playback-scrubber")
+                text `-${playerTime(duration - at)}` font-size="min(-exact-subheadline, 22px)" font-variant-numeric="tabular-nums" color="studio.muted" text-align="right"
+              row min-height=52 gap=4 align-items="center" justify-content="center" testId=componentControl(active,"transport-buttons")
+                button press=transportSeek(max(0,at - 5)) disabled=(not ready) min-width=44 min-height=44 aria-label="Back five seconds" testId=componentControl(active,"back") color="studio.ink"
+                  image "symbol:sf/gobackward.5" font-size="min(-exact-title3, 26px)"
+                button press=transportToggle disabled=(not ready) min-width=60 min-height=48 buttonStyle="filled" testId=componentControl(active,"play") aria-label=`${paused ? "Play" : "Pause"} ${label}` aria-keyshortcuts=playKeys
+                  image (paused ? "symbol:play-fill" : "symbol:pause-fill") font-size="min(-exact-title2, 28px)"
+                button press=transportSeek(min(duration,at + 5)) disabled=(not ready) min-width=44 min-height=44 aria-label="Forward five seconds" testId=componentControl(active,"forward") color="studio.ink"
+                  image "symbol:sf/goforward.5" font-size="min(-exact-title3, 26px)"
+                if mode == "preview"
+                  button press=transportLeavePreview min-height=44 testId=componentControl(active,"return-episode") aria-label="Stop preview and return to the episode" color="studio.accent"
+                    image "symbol:stop-fill" font-size="min(-exact-title3, 26px)"
+                else
+                  button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
+                    image "symbol:sf/flag" font-size="min(-exact-title3, 26px)"
+                  button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=32 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
+                    image "symbol:sf/chevron.up" font-size="min(-exact-caption1, 18px)"
+                  if owned and compactTransportRoute(name) and not wide
+                    button press=transportExpand(false) min-width=44 min-height=44 aria-label="Collapse the player" testId=componentControl(active,"collapse-player") color="studio.ink"
+                      image "symbol:sf/chevron.down" font-size="min(-exact-title3, 26px)"
+                  else
+                    button press=transportLocate min-width=44 min-height=44 aria-label="Show the playhead in the script" testId=componentControl(active,"locate") color="studio.ink"
+                      image "symbol:sf/text.line.first.and.arrowtriangle.forward" font-size="min(-exact-title3, 26px)"
+            else
+              row min-height=28 gap=8 align-items="center"
+                text playerTime(at) font="-exact-subheadline" font-variant-numeric="tabular-nums" color=(mode == "preview" or scrubFocused ? "studio.accent" : "studio.ink") min-width=40 testId=componentControl(active,"position")
+                input type="range" min=0 max=duration step=0.01 value=at input=transportScrub change=transportSeek key=scrubKey focus=scrubFocus blur=scrubBlur disabled=(not ready) flex=1 min-width=60 aria-label="Playback position" testId=componentControl(active,"playback-scrubber")
+                text `-${playerTime(duration - at)}` font="-exact-subheadline" font-variant-numeric="tabular-nums" color="studio.muted" min-width=40 text-align="right"
+              row min-height=44 gap=4 align-items="center"
+                row flex=1 min-width=0 align-items="center"
+                  if transport.notice != ""
+                    text transport.notice font="-exact-footnote" role="status" color="studio.accent" line-clamp=1 testId=componentControl(active,"transport-notice")
+                  else if scrubFocused
+                    text "← → 5 seconds · Shift 1 second · Home, End" font="-exact-footnote" color="studio.accent" line-clamp=1 testId=componentControl(active,"scrub-keys")
+                  else
+                    text label font="-exact-footnote" color=(mode == "preview" ? "studio.accent" : "studio.muted") line-clamp=1 testId=componentControl(active,mode == "preview" ? "audition-target" : "transport-speaker")
+                row gap=2 align-items="center" flex-shrink=0
+                  button press=transportSeek(max(0,at - 5)) disabled=(not ready) min-width=44 min-height=44 aria-label="Back five seconds" testId=componentControl(active,"back") color="studio.ink"
+                    image "symbol:sf/gobackward.5" font-size="min(-exact-title3, 24px)"
+                  button press=transportToggle disabled=(not ready) min-width=52 min-height=44 buttonStyle="filled" testId=componentControl(active,"play") aria-label=`${paused ? "Play" : "Pause"} ${label}` aria-keyshortcuts=playKeys
+                    image (paused ? "symbol:play-fill" : "symbol:pause-fill") font-size="min(-exact-title2, 26px)"
+                  button press=transportSeek(min(duration,at + 5)) disabled=(not ready) min-width=44 min-height=44 aria-label="Forward five seconds" testId=componentControl(active,"forward") color="studio.ink"
+                    image "symbol:sf/goforward.5" font-size="min(-exact-title3, 24px)"
+                row flex=1 min-width=0 gap=0 align-items="center" justify-content="flex-end"
+                  if mode == "preview"
+                    button press=transportLeavePreview min-height=44 testId=componentControl(active,"return-episode") aria-label="Stop preview and return to the episode" color="studio.accent"
+                      text "Stop preview" font="-exact-footnote"
+                  else
+                    button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
+                      image "symbol:sf/flag"
+                    button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=24 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
+                      image "symbol:sf/chevron.up" font-size="0.75rem"
+                    if owned and compactTransportRoute(name) and not wide
+                      button press=transportExpand(false) min-width=44 min-height=44 aria-label="Collapse the player" testId=componentControl(active,"collapse-player") color="studio.ink"
+                        image "symbol:sf/chevron.down"
+                    else
+                      button press=transportLocate min-width=44 min-height=44 aria-label="Show the playhead in the script" testId=componentControl(active,"locate") color="studio.ink"
+                        image "symbol:sf/text.line.first.and.arrowtriangle.forward"

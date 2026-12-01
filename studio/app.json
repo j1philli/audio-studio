@@ -1,0 +1,97 @@
+{
+  "$schema": "../vendor/exact/scripts/app.schema.json",
+  "name": "Audio Studio",
+  "short_name": "Audio Studio",
+  "id": "com.audiostudio.trial",
+  "start_url": "/shows",
+  "userInterfaceStyle": "dark",
+  "display": "standalone",
+  "app": {
+    "id": "com.audiostudio.trial",
+    "name": "Audio Studio"
+  },
+  "host": {
+    "ios": {
+      "minimumOS": "17.0",
+      "deviceFamily": [
+        "iphone",
+        "ipad"
+      ],
+      "backgroundModes": [
+        "audio"
+      ]
+    },
+    "macos": {
+      "window": {
+        "width": 1440,
+        "height": 960
+      }
+    }
+  },
+  "deploy": {
+    "store": {
+      "ios": "0",
+      "macos": "0"
+    }
+  },
+  "audio_session": "playback",
+  "icons": [
+    {
+      "src": "assets/icon.png",
+      "sizes": "2048x2048",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ],
+  "data": [
+    "privacy"
+  ],
+  "file_handlers": [
+    {
+      "action": "/shows",
+      "name": "Audio recording",
+      "accept": {
+        "audio/wav": [
+          ".wav"
+        ],
+        "audio/mpeg": [
+          ".mp3"
+        ],
+        "audio/mp4": [
+          ".m4a"
+        ],
+        "text/plain": [
+          ".txt"
+        ],
+        "text/markdown": [
+          ".md"
+        ]
+      }
+    }
+  ],
+  "protocol_handlers": [
+    {
+      "protocol": "audiostudio",
+      "url": "/link?u=%s"
+    }
+  ],
+  "live_activities": [
+    {
+      "kind": "episode",
+      "title": "Episode",
+      "description": "Follow the episode you are listening to and mark a fix.",
+      "component": "EpisodeActivity",
+      "state": "EpisodeActivityState",
+      "preview": {
+        "episode": "The first listen",
+        "show": "Signal & Sound",
+        "showId": "1",
+        "source": "assets/trial.wav",
+        "playing": false,
+        "at": 12.5,
+        "duration": 22.286,
+        "anchor": 1787915700000
+      }
+    }
+  ]
+}

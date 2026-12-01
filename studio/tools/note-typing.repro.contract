@@ -1,0 +1,172 @@
+// Typing a note on a long cloud episode while its notes sync on their own (the iPhone report: while
+// typing, "filesystem: EBUSY: the lock is held by another" under the note, with Reload; and "This comment
+// changed elsewhere"). Needs the stand-in service like long-open.repro.contract:
+//   sh tools/long-open-repro.sh .tools/long-open/jace2.json macos note-typing
+
+test "typing a note on a long cloud episode saves as typing pauses and syncs, with no lock error"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "long-open-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "catalog-episode:40000000-0000-4000-8000-000000000001"
+  clock data
+  clock +170000
+  clock data
+  clock settle
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"
+  tap "add-marker"
+  clock data
+  clock settle
+  type "marker-comment" "N"
+  clock +150
+  type "marker-comment" "Ni"
+  clock +150
+  type "marker-comment" "Nis"
+  clock +150
+  type "marker-comment" "Niss"
+  clock +150
+  type "marker-comment" "Nissa"
+  clock +150
+  type "marker-comment" "Nissa "
+  clock +150
+  type "marker-comment" "Nissa h"
+  clock +150
+  type "marker-comment" "Nissa ha"
+  clock +150
+  type "marker-comment" "Nissa has"
+  clock +150
+  type "marker-comment" "Nissa has "
+  clock +150
+  type "marker-comment" "Nissa has t"
+  clock +150
+  type "marker-comment" "Nissa has th"
+  clock +150
+  type "marker-comment" "Nissa has the"
+  clock +150
+  type "marker-comment" "Nissa has the "
+  clock +150
+  type "marker-comment" "Nissa has the w"
+  clock +150
+  type "marker-comment" "Nissa has the wr"
+  clock +150
+  type "marker-comment" "Nissa has the wro"
+  clock +150
+  type "marker-comment" "Nissa has the wron"
+  clock +150
+  type "marker-comment" "Nissa has the wrong"
+  clock +150
+  type "marker-comment" "Nissa has the wrong "
+  clock +150
+  type "marker-comment" "Nissa has the wrong l"
+  clock +150
+  type "marker-comment" "Nissa has the wrong la"
+  clock +150
+  type "marker-comment" "Nissa has the wrong las"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last n"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last na"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last nam"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name a"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name an"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and t"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and th"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the p"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pa"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pau"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the paus"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause a"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause af"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause aft"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause afte"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after i"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it r"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it ru"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it run"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it runs"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it runs "
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it runs l"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it runs lo"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it runs lon"
+  clock +150
+  type "marker-comment" "Nissa has the wrong last name and the pause after it runs long"
+  clock +150
+  clock data
+  clock +2000
+  clock data
+  clock +1000
+  clock data
+  clock settle
+  expect tree missing "comment-error"
+  expect state workspace.markers.length == 2
+  expect state workspace.markers.1 .comment == "Nissa has the wrong last name and the pause after it runs long"
+  expect state notesSyncError == ""
+  expect state workspace.pendingDelivery == false
+  expect state workspace.unsent == 0
+  expect no failures

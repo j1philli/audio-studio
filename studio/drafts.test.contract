@@ -1,0 +1,90 @@
+// Deleting local drafts from a show’s Drafts, and shows from the Library: swipe or long press, then a confirmation.
+test "a draft row deletes by swipe or long press, only after its confirmation"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "show-1"
+  clock settle
+  tap "show-prepare"
+  clock data
+  clock settle
+  expect state production.draftId == "2"
+  type "episode-title" "Throwaway"
+  clock data
+  clock settle
+  back
+  clock settle
+  expect tree has "catalog-draft:1:1"
+  expect tree has "catalog-draft:1:2"
+  tap "draft-row-2-delete"
+  clock settle
+  expect text "delete-draft-message" == "Its script on this device is removed. The show’s cast and voices stay."
+  expect state deleteDraftTitle == "Throwaway"
+  tap "delete-draft-cancel"
+  clock data
+  clock settle
+  expect tree has "catalog-draft:1:2"
+  tap "draft-row-2-delete"
+  clock settle
+  tap "delete-draft-confirm"
+  clock data
+  clock settle
+  expect tree missing "catalog-draft:1:2"
+  expect state production.draftId == "1"
+  tap "draft-row-1" contextmenu
+  clock settle
+  tap "draft-menu-delete"
+  clock settle
+  expect state deleteDraftTitle == "The first listen"
+  tap "delete-draft-confirm"
+  clock data
+  clock settle
+  expect tree missing "catalog-draft:1:1"
+  expect state production.draftId == "3"
+  expect text "show-title" == "Signal & Sound"
+
+test "a show row deletes by swipe or long press, only after its confirmation; the sample goes with its show"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-new-show"
+  clock settle
+  type "new-show-name" "Throwaway"
+  type "new-show-name" key "Enter"
+  clock settle
+  tap "create-show"
+  clock data
+  clock settle
+  expect text "show-title" == "Throwaway"
+  back
+  clock settle
+  expect tree has "show-2"
+  tap "show-row-2-delete"
+  clock settle
+  expect state deleteShowName == "Throwaway"
+  expect text "delete-show-message" == "The show and all its episodes leave your library for good, here and in the cloud. Lines not yet generated are cancelled and their credits released; receipts and activity are kept. Its drafts and downloaded episodes on this device are removed, and if one of its episodes is open, it closes."
+  tap "delete-show-cancel"
+  clock data
+  clock settle
+  expect tree has "show-2"
+  tap "show-row-2" contextmenu
+  clock settle
+  tap "show-menu-delete"
+  clock settle
+  tap "delete-show-confirm"
+  clock data
+  clock settle
+  expect tree missing "show-2"
+  expect state production.showId == "1"
+  tap "show-row-1-delete"
+  clock settle
+  tap "delete-show-confirm"
+  clock data
+  clock settle
+  expect tree missing "show-delete-error"
+  expect tree missing "show-1"
+  expect tree missing "catalog-audio:assets/trial.wav"
+  expect tree has "show-3"
+  expect state production.showId == "3"

@@ -1,0 +1,188 @@
+// Timeline editing: gain, mute and solo, zoom and pan, clip and selection drags, the range editor, marks and comments.
+use markerNumber, commentValue, savedVersion from "./format.contract"
+use markComposerRoute from "./policy.contract"
+use CommentDraft from "./shapes.contract"
+
+members Studio
+  action previewVolume(id: string, v: number)
+    gainClip = id
+    gainValue = v
+    send gainPreview = previewGain(project.src, id, v, soloForProject)
+  action volume(id: string, v: number)
+    gainClip = id
+    gainValue = v
+    committingGain = true
+    send gainPreview = previewGain(project.src, id, v, soloForProject)
+    send saved = setGain(project.src, id, v)
+  action direction(id: string, v: string)
+    retakeDirection = v
+    send directionSaved = setDirection(project.src, id, v)
+  action mute(speaker: string)
+    send saved = setMuted(project.src, speaker, not workspace.muted.includes(speaker))
+  action toggleSolo(speaker: string)
+    solo = soloForProject == speaker ? "" : speaker
+    soloSource = project.src
+  action setMode(v: string)
+    mode = v
+  action zoomBy(factor: number)
+    let next = max(1, min(project.duration / 0.25, zoom * factor))
+    let span = max(0.25, project.duration / next)
+    let center = at >= arrangement.start and at <= arrangement.end ? at : arrangement.start + arrangement.span / 2
+    zoom = next
+    windowStart = max(0,min(project.duration - span,center - span / 2))
+  action panWindow(sign: number)
+    windowStart = max(0,min(project.duration - arrangement.span,arrangement.start + sign * arrangement.span * 0.8))
+  action showWholeEpisode
+    zoom = 1
+    windowStart = 0
+  action focusClip
+    let clips = workspace.clips.filter(c => c.id == selected)
+    let start = sum(clips.map(c => c.start))
+    let length = sum(clips.map(c => c.end - c.start))
+    let span = min(project.duration,max(0.5,length * 1.5))
+    zoom = project.duration / span
+    windowStart = max(0,min(project.duration - span,start - length * 0.25))
+  action beginClipDrag(id: string, kind: string, x: number)
+    let clips = workspace.clips.filter(c => c.id == id)
+    selected = id
+    dragId = id
+    dragSource = project.src
+    dragRevision = project.revision
+    dragScale = arrangement.span / timelineWidth
+    dragKind = kind
+    dragX = x
+    dragStart = sum(clips.map(c => c.start))
+    dragIn = sum(clips.map(c => c.sourceStart))
+    dragOut = sum(clips.map(c => c.sourceEnd))
+    dragDuration = sum(clips.map(c => c.sourceDuration))
+    dragPosition = sum(clips.map(c => c.start))
+    dragSourceIn = sum(clips.map(c => c.sourceStart))
+    dragSourceOut = sum(clips.map(c => c.sourceEnd))
+    dragActive = false
+  action moveClipDrag(x: number)
+    if dragId != "" and max(x - dragX,dragX - x) >= 3
+      paused = true
+      transportTicket = transportTicket + 1
+      dragActive = true
+      let delta = (x - dragX) * dragScale
+      if dragKind == "move"
+        dragPosition = max(0,min(7200 - (dragOut - dragIn),dragStart + delta))
+      if dragKind == "in"
+        let edge = max(max(0,dragIn - dragStart),min(dragOut - 0.05,dragIn + delta))
+        dragPosition = dragStart + edge - dragIn
+        dragSourceIn = edge
+      if dragKind == "out"
+        dragSourceOut = max(dragIn + 0.05,min(dragDuration,min(7200 - dragStart + dragIn,dragOut + delta)))
+  action endClipDrag
+    if dragActive
+      send saved = setTimingAtRevision(dragSource, dragRevision, dragId, dragPosition, dragSourceIn, dragSourceOut)
+    dragId = ""
+    dragActive = false
+  action cancelClipDrag
+    dragId = ""
+    dragActive = false
+  action beginSelect(e: PointerEvent)
+    reviewRange = true
+    let t = max(0, min(project.duration, arrangement.start + e.offsetX / timelineWidth * arrangement.span))
+    anchor = t
+    at = t
+    rangeStart = t
+    rangeEnd = t
+    paused = true
+    transportTicket = transportTicket + 1
+    scrubbing = true
+    seekTarget = t
+    seekRequest = seekRequest + 1
+  action dragSelect(e: PointerEvent)
+    if scrubbing
+      let t = max(0, min(project.duration, arrangement.start + e.offsetX / timelineWidth * arrangement.span))
+      rangeStart = min(anchor, t)
+      rangeEnd = max(anchor, t)
+      at = t
+      seekTarget = t
+      seekRequest = seekRequest + 1
+      transportTicket = transportTicket + 1
+  action endSelect
+    scrubbing = false
+  action timelineKey(k: string)
+    if k == " " or k == "Space"
+      toggle()
+      preventDefault()
+    if k == "ArrowLeft"
+      seek(at - 0.1)
+      preventDefault()
+    if k == "ArrowRight"
+      seek(at + 0.1)
+      preventDefault()
+    if k == "Home"
+      seek(0)
+    if k == "End"
+      seek(project.duration)
+    if k == "+" or k == "="
+      zoomBy(2)
+    if k == "-"
+      zoomBy(0.5)
+  action toggleProvenance
+    provenanceShown = not provenanceShown
+  action toggleRangeEditor
+    visit(path("range", owner, project.src))
+  derive editedRangeValid = match parseNumber(rangeFirst) { case some(a) => match parseNumber(rangeLast) { case some(b) => a >= 0 and b > a and b <= project.duration, case none => false }, case none => false }
+  action commitEditedRange
+    match parseNumber(rangeFirst)
+      case some(a)
+        match parseNumber(rangeLast)
+          case some(b)
+            if a >= 0 and b > a and b <= project.duration
+              blur()
+              applyRange(a,b)
+          case none
+      case none
+  action applyRange(start: number, end: number)
+    if top(nav).name == "range"
+      nav = back(nav)
+    paused = true
+    transportTicket = transportTicket + 1
+    rangeStart = start
+    rangeEnd = end
+    reviewRange = true
+    at = start
+    seekTarget = start
+    seekRequest = seekRequest + 1
+    selectionOnly = false
+  action addReview(kind: string)
+    markAt(kind, at, not paused)
+  // Mark at `t`, heard while playing or not: the transport's Mark, and a Live Activity's Fix link.
+  action markAt(kind: string, t: number, playing: bool)
+    send saved = captureNote(project.src, project.revision, t, rangeStart, rangeEnd, kind, playing, reviewRange, soloForProject, focusedClip)
+    markingNote = true
+    noteIntent = kind
+    noteWasPlaying = playing
+    noteWasRange = reviewRange
+    noteNotice = ""
+    markerSelected = ""
+    markComposerSource = project.src
+    markComposerFloor = sum(sortBy(workspace.markers.map(m => markerNumber(m.id)), n => n).slice(-1))
+    if not playing and not markComposerRoute(top(nav).name)
+      openSection(path("review", owner, project.src))
+  action pickMarker(id: string, start: number, end: number)
+    let nextTicket = transportTicket + 1
+    let nextSeek = seekRequest + 1
+    leavePreview()
+    markerSelected = id
+    if workspace.markers.filter(m => m.id == id and m.previous).length == 0
+      rangeStart = start
+      rangeEnd = end
+      at = start
+      seekTarget = start
+      seekRequest = nextSeek
+      transportTicket = nextTicket
+  // Typing only changes the draft; members-mark.contract saves it when typing pauses.
+  action comment(source: string, id: string, v: string)
+    if source == project.src
+      let drafts = commentDrafts.filter(d => d.source == source and d.id == id)
+      let savedText = workspace.markers.filter(m => m.id == id).map(m => m.comment).join("")
+      let version = drafts.length > 0 ? sum(drafts.map(d => d.version)) : savedVersion(workspace.markers, commentVersions, source, id)
+      let sent = drafts.length > 0 ? drafts.map(d => d.sent).join("") : savedText
+      let previous = commentValue(commentDrafts, source, id, savedText)
+      if previous != v
+        commentDrafts = commentDrafts.filter(d => d.source != source or d.id != id).concat([CommentDraft(error="",source=source,id=id,text=v,version=version,sent=sent)])

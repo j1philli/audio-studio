@@ -1,0 +1,68 @@
+{
+  "source": "bd6afd048cc8b8c01ace12c93037ec92d144cc093155f6fc8bcdcd8d9b68de93",
+  "nativeCodeSource": "047e887332716344521c943d8ecc9cdee397d317ce8a688128cae92022d57d89",
+  "changedPackagingOnly": [
+    "Dockerfile",
+    "tools/coolify_bundle.py"
+  ],
+  "serviceStudioDependenciesIdentical": true,
+  "unit": {
+    "passed": 217,
+    "assertions": 2127
+  },
+  "native": {
+    "macos": {
+      "passed": 57,
+      "failed": 0,
+      "skipped": 1,
+      "exit": 0
+    },
+    "ios": {
+      "passed": 57,
+      "failed": 0,
+      "skipped": 1,
+      "exit": 0
+    }
+  },
+  "strictIPhone": {
+    "status": "changes required",
+    "passed": 57,
+    "failed": 0,
+    "findings": 2,
+    "largestTextScreens": 59,
+    "largestTextSpills": 0,
+    "reason": "Two explicit overflow-wrap:anywhere text styles; corrections prepared in private copy."
+  },
+  "originalQueuedStrict": "refused obsolete source manifest, exit 1 before verification",
+  "separateWorkspace": {
+    "exit": 0,
+    "studioFilesMatchedBeforeAndAfter": 60,
+    "cachedSDKAndDependencies": true
+  },
+  "macCurrentFixtures": {
+    "modelControls": "passed",
+    "externalMcpAssistantAndLostReply": "passed"
+  },
+  "providerCalls": 0,
+  "providerCreditsSpent": 0,
+  "productionDeployed": false,
+  "appdropBuild": 9,
+  "physicalDeviceVerified": false,
+  "acousticLatencyVerified": false,
+  "remainingAcceptanceCoordinator": {
+    "exit": 1,
+    "stoppedAt": "strict verification",
+    "laterFixtures": "not run"
+  },
+  "preparedCorrections": {
+    "workspace": ".tools/n7-review-fixes",
+    "files": ".tools/n7-review-fix-files.json",
+    "appliedToReviewedSource": false,
+    "tests": {
+      "passed": 222,
+      "failed": 0,
+      "assertions": 2176
+    },
+    "types": "clean"
+  }
+}

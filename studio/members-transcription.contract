@@ -1,0 +1,31 @@
+// Transcription: the episode's transcript status, its pages, reference text and provider.
+use TranscriptStatus, Reply from "./shapes.contract"
+
+members Studio
+  state newTranscription = false
+  action toggleNewTranscription
+    newTranscription = not newTranscription
+  state transcriptionReference = ""
+  state transcriptionPage = 0
+  resource transcriptionStatus = transcriptionStatus(project.src,transcriptionPage,project.revision) when top(nav).name == "transcription" and documentReady as shape TranscriptStatus else empty()
+  mutation transcriptionRefreshed as shape Reply queue refreshes transcriptionStatus
+  derive transcriptionRefreshError = match transcriptionRefreshed { case some(r) => r.error, case none => "" }
+  action openTranscription
+    transcriptionPage = 0
+    leavePreview()
+    visit(path("transcription",owner,project.src))
+  action setTranscriptionReference(v: string)
+    transcriptionReference = v
+  action retryTranscription(id: string)
+    send transcriptionRefreshed = retryTranscription(project.src,id,endpoint,token)
+  action refreshTranscription
+    send transcriptionRefreshed = refreshTranscription(project.src,endpoint,token)
+  action earlierTranscript
+    transcriptionPage = max(0,transcriptionPage - 1)
+  action laterTranscript
+    transcriptionPage = max(0,min(transcriptionStatus.pages - 1,transcriptionPage + 1))
+  action hearTranscriptionWindow(index: number)
+    beginPreviewAt("transcription",transcriptionStatus.id,`${index}`)
+  state transcriptionProvider = "openai"
+  action setTranscriptionProvider(v: string)
+    transcriptionProvider = v

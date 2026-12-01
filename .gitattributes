@@ -1,0 +1,22 @@
+# Line endings: keep scripts LF so they run from a Windows checkout too.
+* text=auto
+*.sh text eol=lf
+*.mjs text eol=lf
+studio/exact.mjs text eol=lf
+
+# Binary fixtures checked into the repo (small; required by tests and the native app).
+*.wav binary
+*.png binary
+*.jpg binary
+*.mp4 binary
+*.zip binary
+
+# Git LFS for docs media: NOT ENABLED. Decision pending with the owner
+# (docs/architecture-review/claude-2026-11-18/service-and-repo.md, H4).
+# docs/ui-audit holds ~17 MB of PNG/MP4 evidence that grows git history forever.
+# To adopt LFS: `git lfs install`, uncomment the lines below, then `git add --renormalize docs/`
+# before the first commit. Every clone and CI runner then needs git-lfs installed.
+# docs/**/*.png filter=lfs diff=lfs merge=lfs -text
+# docs/**/*.jpg filter=lfs diff=lfs merge=lfs -text
+# docs/**/*.mp4 filter=lfs diff=lfs merge=lfs -text
+# docs/**/*.mov filter=lfs diff=lfs merge=lfs -text

@@ -1,0 +1,103 @@
+// The open episode's data: document, production, review delivery, import, export, takes, audition and mix resources and mutations.
+use clipMatches from "./format.contract"
+use Project, Workspace, Arrangement, CastSync, ModelControls, Production, Time, Viewport, QualityProgress, TakePanel, Waveform, RetakeQuote, AuditionPlan, WaveBundle, Mix, CastSyncReply, Reply, RouteOpen, FishConnection, DirectionSave, Export, LiveState from "./shapes.contract"
+
+members Studio
+  resource project = project() as shape Project else empty()
+  resource workspace = workspace(top(nav).name == "history" or top(nav).name == "revision") as shape Workspace else empty()
+  resource arrangement = arrangement(project.src, project.revision, windowStart, windowSpan) when viewMode == "arrange" and documentReady and top(nav).params.source == project.src as shape Arrangement else empty()
+  resource castSync = castSyncStatus(production.showId, production.draftId) when top(nav).name == "production" and productionTab == "cast" as shape CastSync else empty()
+  mutation castSyncPicked as shape CastSyncReply queue refreshes castSync
+  mutation castSyncAdopted as shape CastSyncReply queue refreshes castSync, production, navigation
+  derive castSyncChoiceError = match castSyncPicked { case some(r) => r.show == production.showId and r.draft == production.draftId and r.fingerprint == castSync.fingerprint ? r.error : "", case none => "" }
+  derive castSyncError = match castSyncAdopted { case some(r) => r.show == production.showId and r.draft == production.draftId and r.fingerprint == castSync.fingerprint ? r.error : "", case none => "" }
+  action chooseCastField(id: string, choice: string)
+    send castSyncPicked = castSyncChoose(production.showId, production.draftId, castSync.fingerprint, id, choice)
+  action adoptResolvedCast
+    send castSyncAdopted = castSyncAdopt(production.showId, production.draftId, castSync.fingerprint)
+  resource modelControls = modelControls(production.showId, production.draftId) when top(nav).name == "production" and productionTab == "cast" as shape ModelControls else empty()
+  mutation modelControlsRefreshed as shape Reply queue refreshes modelControls
+  derive modelControlsError = match modelControlsRefreshed { case some(r) => r.error, case none => "" }
+  state advancedModelControls = false
+  action toggleModelControls
+    advancedModelControls = not advancedModelControls
+  action refreshModelControls
+    send modelControlsRefreshed = refreshModelControls(production.showId, production.draftId, endpoint, token)
+  action changeModelControl(speaker: string, key: string, value: string, reset: bool)
+    send productionSaved = castModelControl(production.showId, production.draftId, speaker, key, value, reset, clientStamp)
+  resource production = production() as shape Production else empty()
+  resource time = exactTime() as shape Time
+  mutation productionSaved as shape Reply queue refreshes castSync, production, navigation, modelControls
+  mutation draftChosen as shape Reply queue refreshes castSync, production, navigation then afterDraftSaved
+  mutation scriptLoaded as shape Reply refreshes production then afterScriptLoaded
+  mutation productionAction as shape Reply queue refreshes castSync, production, navigation then afterProductionAction
+  mutation serviceConnected as shape Reply queue refreshes castSync, production, navigation, pairing
+  mutation episodeOpened as shape RouteOpen refreshes project, workspace, production, navigation, openProgress then afterEpisodeOpen
+  mutation reviewSent as shape Reply queue refreshes workspace then afterReviewSent
+  mutation reviewPrepared as shape Reply queue refreshes workspace then afterReviewPrepared
+  mutation reviewDiscarded as shape Reply queue refreshes workspace then afterReviewDiscarded
+  state sendingId = ""
+  state sendingSource = ""
+  state preparingRoute = ""
+  state preparingSource = ""
+  state discardingRoute = ""
+  state discardingId = ""
+  state resolvingRoute = ""
+  state resolvingId = ""
+  state resolvingSource = ""
+  mutation reviewResolved as shape Reply queue refreshes workspace then afterReviewResolved
+  state importOwner = ""
+  state importSession = 0
+  state pickerSession = -1
+  state importingSession = -1
+  state importAcknowledged = false
+  state importingOwner = ""
+  mutation recordingImported as shape Reply queue refreshes project, workspace, navigation then afterRecordingImport
+  state importPath = ""
+  state importName = ""
+  state scoreQuery = ""
+  derive scoreRowsShown = scoreQuery.trim() == "" ? workspace.scoreRows : workspace.scoreRows.filter(r => r.kind != "passage" or workspace.clips.slice(r.clipIndex, r.clipIndex + 1).filter(c => clipMatches(c.speaker, c.text, scoreQuery)).length > 0)
+  derive scoreMatches = workspace.clips.filter(c => clipMatches(c.speaker, c.text, scoreQuery)).length
+  state findRequest = 0
+  state findFocusRequest = 0
+  state historyContext = true
+  mutation fishSignIn as shape FishConnection then afterFishSignIn
+  resource viewport = exactViewport() as shape Viewport
+  mutation saved as shape Reply queue refreshes project, workspace, takePanel, syncStatus, clipMix then afterSaved
+  mutation directionSaved as shape DirectionSave queue refreshes workspace, takePanel, syncStatus
+  derive directionError = pending(directionSaved) ? "" : match directionSaved { case some(r) => (r.source == project.src and r.id == focusedClip ? r.error : ""), case none => "" }
+  mutation downloaded as shape Reply refreshes project, workspace, navigation
+  resource exportProgress = qualityProgress(`${pending(exportedMix) ? "export" : "render"}|${project.src}|${project.revision}|${soloForProject}`) when top(nav).name == "export" as shape QualityProgress else empty()
+  task watchExportProgress when top(nav).name == "export" and (not current(mix) or pending(exportedMix))
+    every(1000, refreshExportProgress)
+  action refreshExportProgress
+    refresh exportProgress
+  mutation exportedMix as shape Export
+  mutation delivered as shape Reply
+  resource takePanel = takePanel(project.src, project.revision, focusedClip, takeLimit) as shape TakePanel else empty()
+  resource focusedWave = focusedWave(project.src, project.revision, focusedClip) when top(nav).name == "performance" or (top(nav).name == "home" and (wide or viewMode == "arrange")) as shape Waveform else empty()
+  derive focusedWavePath = current(focusedWave) and focusedWave.id == focusedClip and documentReady ? focusedWave.path : ""
+  derive focusedDirection = timingLoaded == timingIdentity ? retakeDirection : workspace.clips.filter(clip => clip.id == focusedClip).map(clip => clip.direction).join("")
+  resource retakeQuote = quoteRetake(retakeText, retakeDirection, takePanel.personality, takePanel.provider) as shape RetakeQuote else empty()
+  mutation takeAction as shape Reply queue refreshes takePanel
+  resource momentWave = momentWave(project.src, project.revision, top(nav).name == "note" ? "note" : "history", top(nav).name == "note" ? top(nav).params.note : top(nav).name == "revision" ? top(nav).params.revision : "", historyContext) when top(nav).name == "note" or top(nav).name == "revision" as shape AuditionPlan else empty()
+  resource activeWave = auditionWave(project.src, project.revision, auditionSpec, auditionKind, previewId, auditionSource, auditionFocusStart, auditionFocusEnd, auditionFocusIds) when auditionActive as shape WaveBundle else empty()
+  task syncAuditionWaves when auditionActive and current(activeWave) and activeWave.owner == auditionSource key=`${activeWave.owner}-${activeWave.ok}`
+    after(1, copyAuditionWaves)
+  action copyAuditionWaves
+    if auditionActive and current(activeWave) and activeWave.owner == auditionSource
+      auditionLanes = activeWave.lanes
+  derive waveformBusy = auditionActive and pending(activeWave)
+  derive waveformError = failed(activeWave) ? "Waveform unavailable on this device." : (current(activeWave) and not activeWave.ok ? activeWave.error : "")
+  mutation auditionPlanned as shape AuditionPlan queue refreshes takePanel then afterAuditionPlan
+  mutation previewParked as shape LiveState queue then afterPreviewParked
+  state previewOwner = ""
+  state previewPassageIdentity = ""
+  state previewIntent = ""
+  state previewKind = "candidate"
+  resource mix = renderMix(project.src, project.revision, soloForProject, top(nav).name == "export") as shape Mix else empty()
+  mutation audioPrepared as shape LiveState queue then afterAudioPrepared
+  mutation audioControl as shape LiveState queue then afterAudioControl
+  mutation audioPolled as shape LiveState then afterAudioPoll
+  mutation gainPreview as shape Reply queue
+  derive transportSpace = 0

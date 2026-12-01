@@ -1,0 +1,35 @@
+// Settings' provider work list, a receipt's billing settlement and task paging.
+use ProviderWork, Reply, RequestedAgain from "./shapes.contract"
+
+members Studio
+  resource providerWork = providerWork(endpoint) when top(nav).name == "providerWork" or top(nav).name == "providerReceipt" as shape ProviderWork else empty()
+  mutation providerWorkRefreshed as shape Reply queue refreshes providerWork
+  derive providerWorkError = match providerWorkRefreshed { case some(r) => r.error, case none => "" }
+  action openProviderWork
+    catalogWorkEpisode = ""
+    visit(path("providerWork"))
+    send providerWorkRefreshed = refreshProviderWork(endpoint, token, false)
+  action refreshProviderWork
+    send providerWorkRefreshed = refreshProviderWork(endpoint, token, false)
+  action refreshCatalogWork
+    send providerWorkRefreshed = refreshProviderWork(endpoint, token, false)
+    refreshCloud()
+  action olderProviderWork
+    send providerWorkRefreshed = refreshProviderWork(endpoint, token, true)
+  action openWorkReceipt(episode: string, id: string)
+    billingAmount = ""
+    billingReference = ""
+    taskPage = 0
+    nav = go(nav, path("providerReceipt", episode, id))
+    send providerTaskRefreshed = refreshProviderTask(`episode:${episode}`, id, endpoint, token, "refresh")
+  state billingAmount = ""
+  state billingReference = ""
+  action editBillingAmount(v: string)
+    billingAmount = v
+  action editBillingReference(v: string)
+    billingReference = v
+  mutation providerTaskSettled as shape RequestedAgain queue refreshes providerTask, providerSettings
+  derive billingError = match providerTaskSettled { case some(r) => r.source == taskSource and r.id == taskId ? r.error : "", case none => "" }
+  action settleProviderTask
+    send providerTaskSettled = settleProviderTask(taskSource, taskId, endpoint, token, billingAmount, billingReference)
+  state taskPage = 0

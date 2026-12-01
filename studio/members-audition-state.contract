@@ -1,0 +1,47 @@
+// Take settings and the audition (preview) player's state, with the active* facts that choose it or the episode.
+use WaveLane from "./shapes.contract"
+
+members Studio
+  state adoptingTake = false
+  state retentionKeep = 3 persist
+  state takeLimit = 3 persist
+  state rippleTake = false persist
+  state retakeText = ""
+  state retakeDirection = ""
+  state takeNotice = ""
+  state auditionActive = false
+  state playbackReset = 0
+  state lastPreparationTicket = -1
+  state auditionSource = ""
+  state auditionSpec = ""
+  state auditionLabel = ""
+  state auditionKind = ""
+  state auditionLanes: WaveLane[] = []
+  state auditionDuration = 0
+  state auditionAt = 0
+  state auditionWindowStart = 0
+  state auditionFocusStart = 0
+  state auditionFocusEnd = 0
+  state auditionFocusIds: string[] = []
+  state switchPosition = 0
+  state switchTail = false
+  state switchingTake = false
+  state switchingHistory = false
+  derive parkedReturnExact = not auditionActive and at == parkedAt
+  state auditionPaused = true
+  state auditionSeek = 0
+  state auditionSeekTarget = 0
+  state auditionRevision = -1
+  state auditionContext = true
+  state parkedSource = ""
+  state parkedAt = 0
+  derive activeSource = auditionActive ? auditionSource : project.src
+  derive activePaused = auditionActive ? auditionPaused : paused
+  derive activeAt = auditionActive ? auditionAt : at
+  derive activeDuration = auditionActive ? auditionDuration : project.duration
+  derive activeSeek = auditionActive ? auditionSeek : seekRequest
+  derive activeSeekTarget = auditionActive ? auditionSeekTarget : seekTarget
+  derive activeEnd = auditionActive ? auditionDuration : (selectionOnly and reviewRange ? rangeEnd : project.duration)
+  state previewId = ""
+  state previewPlaying = false
+  state previewError = ""

@@ -1,0 +1,35 @@
+// Agents: opening and deciding proposals, and hearing a proposal's before and after.
+
+members Studio
+  action openAgent
+    openSection(path("agent", owner, project.src))
+  action openProposal(id: string)
+    leavePreview()
+    if top(nav).name == "proposal"
+      nav = replace(nav, path("proposal", owner, project.src, id))
+    else
+      visit(path("proposal", owner, project.src, id))
+  action syncAgent
+    autoAttempt = ""
+    send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp)
+  action decideProposal(id: string, choice: string)
+    let ticket = transportTicket + 1
+    leavePreview()
+    paused = true
+    transportTicket = ticket
+    send agentDecided = decideAgentProposal(project.src, id, choice, endpoint, token)
+  state proposalFocus = ""
+  state auditionProposalFocus = ""
+  action hearProposalMoment(id: string, clip: string, before: bool)
+    beginPreviewAt(before ? "proposal-before" : "proposal", id, clip)
+  action hearProposal(id: string, before: bool)
+    beginPreviewAt(before ? "proposal-before" : "proposal", id, "")
+  // Proposal detail: one Before | After choice, played over the chosen stretch (around the
+  // change or the whole episode). Changing the stretch while one side plays replays that side.
+  action hearProposalSide(id: string, before: bool)
+    proposalBefore = before
+    beginPreviewAt(before ? (proposalWhole ? "proposal-before-whole" : "proposal-before") : (proposalWhole ? "proposal-whole" : "proposal"), id, "")
+  action setProposalScope(id: string, whole: bool)
+    proposalWhole = whole
+    if auditionActive and previewId == id and auditionKind.startsWith("proposal")
+      beginPreviewAt(auditionKind.startsWith("proposal-before") ? (whole ? "proposal-before-whole" : "proposal-before") : (whole ? "proposal-whole" : "proposal"), id, "")

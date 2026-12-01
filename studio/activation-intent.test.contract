@@ -1,0 +1,21 @@
+test "activation scope follows native Back and Library without opening another episode"
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  size 402x874
+  clock data
+  clock settle
+  expect state activationScope.url == "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  expect state activationScope.entry >= 1
+  expect state focusedClip == "3"
+  back
+  clock data
+  clock settle
+  expect state activationScope.url == "/shows/1/episodes/assets%2Ftrial.wav"
+  expect text "episode-heading" == "The first listen"
+  back
+  clock settle
+  back
+  clock data
+  clock settle
+  expect state activationScope.url == "/shows"
+  expect text "library-title" == "Library"
+  expect state project.src == "assets/trial.wav"

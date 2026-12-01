@@ -1,0 +1,36 @@
+// Shared looks (docs/ui-audit/claude-2026-11-18/impl-u5-visual-wide.md, impl-pb-polish.md).
+// One focal action per screen is PrimaryAction; a button that must read as a button beside
+// it is SecondaryAction; one that deletes adds `destructive=true`. A tinted action inside a
+// grouped list (Connect, Create credential) is a RowAction; a row that pushes is library-ui's
+// NavigationRow or review-ui's ReviewLink (the same look).
+//
+// A grouped list's section is `class=(hostCards ? HostCard : GroupedCard)`: on iOS the section
+// colour is its rows' card (ground.card); on the Mac the host draws each row's card itself, so
+// a section colour there would be a second surface (a band) behind it.
+style PrimaryAction
+  buttonStyle="filled"
+  min-height=44
+style SecondaryAction
+  buttonStyle="bordered"
+  min-height=44
+style RowAction
+  min-height=44
+  color="ink.accent"
+style GroupedCard
+  background-color="ground.card"
+style HostCard
+  background-color="transparent"
+// Grouped rows of your own parts (Agent connections: a credential and its Copy button, a label
+// and its value) line up with the cards' own rows, 16 points in. A `row` of label and value
+// writes the 16 on the Mac, where the host card adds none, and leaves it to UIKit's cell margin
+// on iPhone: `row class=(hostCards ? CardInset : CardFlush)`. A `row` wrapping one column (or
+// one text) keeps the host's row margin on both (16 on iPhone, 10 on the Mac), so on the Mac its
+// child adds the difference: `class=(hostCards ? CardMacInset : CardFlush)`.
+style CardInset
+  padding-left=16
+  padding-right=16
+style CardMacInset
+  padding-left=6
+  padding-right=6
+style CardFlush
+  min-width=0

@@ -1,0 +1,42 @@
+// The episode assistant: its inbox thread, the saved prompt draft and asking.
+use AssistantInbox, AssistantDraft, AgentReply from "./shapes.contract"
+
+members Studio
+  resource assistantInbox = assistantInbox(project.src) as shape AssistantInbox else empty()
+  // The assistant's replies that aren't already a proposal card: a proposal shows once, with its origin.
+  derive assistantThread = assistantInbox.items.filter(t => t.proposalId == "" or agentInbox.items.filter(p => p.id == t.proposalId).length == 0)
+  mutation assistantAsked as shape AgentReply queue refreshes assistantInbox, agentInbox then afterAssistantAsked
+  resource assistantDraft = assistantDraft(project.src) as shape AssistantDraft else empty()
+  mutation assistantDraftSaved as shape AgentReply queue refreshes assistantDraft
+  state assistantPrompt = ""
+  state proposalWhole = false
+  state proposalBefore = false
+  state assistantDraftSource = ""
+  state assistantDraftVersion = 0
+  derive assistantPromptValue = assistantDraftSource == project.src ? assistantPrompt : ""
+  derive assistantDraftError = match assistantDraftSaved { case some(r) => r.source == project.src ? r.error : "", case none => "" }
+  task loadAssistantDraft when current(assistantDraft) and assistantDraft.source == project.src and assistantDraftSource != project.src key=project.src
+    after(1, loadAssistantDraft)
+  action loadAssistantDraft
+    assistantPrompt = assistantDraft.text
+    assistantDraftSource = assistantDraft.source
+    assistantDraftVersion = assistantDraft.version
+  derive assistantError = match assistantAsked { case some(r) => (r.source == project.src ? r.error : ""), case none => "" }
+  action editAssistantPrompt(v: string)
+    if assistantDraftSource == project.src
+      let version = assistantDraftVersion + 1
+      assistantPrompt = v
+      assistantDraftVersion = version
+      send assistantDraftSaved = saveAssistantDraft(project.src, v, version)
+  action askAssistant
+    send assistantAsked = askAssistant(project.src, assistantPrompt, endpoint, token, clientStamp)
+  // A request that was taken clears the composer, as a sent message does; a refused one keeps it.
+  action afterAssistantAsked
+    if (match assistantAsked { case some(r) => r.ok and r.source == project.src, case none => false })
+      editAssistantPrompt("")
+      blur()
+  task checkAssistant when top(nav).name == "agent" and assistantInbox.source == project.src and assistantInbox.items.filter(t => t.status == "queued" or t.status == "submitting").length > 0
+    every(5000, checkAssistant)
+  action checkAssistant
+    if not pending(agentSynced) and not pending(assistantAsked)
+      send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp)

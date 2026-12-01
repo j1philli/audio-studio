@@ -1,0 +1,121 @@
+// System media integration: Now Playing, media commands, the episode's Live Activity and its links (docs/ui-audit/claude-2026-11-18/impl-now-playing.md).
+use MediaState, FixMoment, Reply, ActivityHandle, Activities from "./shapes.contract"
+use EpisodeActivityState from "./activities.contract"
+
+members Studio
+  // Now Playing follows the player's one owner, as the transport does: while an audition owns
+  // it, the audition is what is heard and what the system's play, pause and seek act on.
+  resource media = mediaState() as shape MediaState else empty()
+  mutation nowPlayingDescribed as shape Reply
+  state describedSource = ""
+  derive nowPlayingTitle = auditionActive ? `Preview · ${auditionLabel}` : project.episode
+  task describeNowPlaying when project.src != "" or describedSource != "" key=`${project.src}|${activeSource}|${nowPlayingTitle}|${project.title}`
+    after(1, describeNowPlaying)
+  action describeNowPlaying
+    let source = project.src == "" ? "" : activeSource
+    describedSource = source
+    send nowPlayingDescribed = describeNowPlaying(source, nowPlayingTitle, project.title, auditionActive ? "preview" : "episode", project.src)
+
+  // A media command is already applied to the player when the app hears of it (the app may have
+  // been suspended); this brings the app's own transport to the same place through the actions
+  // its buttons use, so the playhead, the paused state and the remembered place follow. The
+  // first answer of a native session, or one kept from an earlier launch, is a baseline only.
+  // A seek and a play or pause follow in two actions, each the transport's own.
+  state mediaSession = ""
+  state mediaSeen = 0
+  state mediaSeekSeen = 0
+  state mediaPlaySeen = 0
+  task followMedia when media.session != "" key=`${media.session}-${media.seq}`
+    after(1, followMedia)
+  action followMedia
+    if media.session != mediaSession
+      mediaSession = media.session
+      mediaSeen = media.seq
+      mediaSeekSeen = media.seekSeq
+      mediaPlaySeen = media.seq
+    else if media.seq > mediaSeen
+      let seeked = media.seekSeq > mediaSeekSeen
+      mediaSeen = media.seq
+      mediaSeekSeen = media.seekSeq
+      if seeked and media.source == activeSource and mixReady
+        seek(media.seekAt)
+  task followMediaPlay when media.session == mediaSession and media.seq > mediaPlaySeen key=`${media.session}-${media.seq}`
+    after(1, followMediaPlay)
+  action followMediaPlay
+    mediaPlaySeen = media.seq
+    if media.source == activeSource and mixReady and media.paused != activePaused
+      toggle()
+
+  // The episode's Live Activity (iOS) is shown while Now Playing is, and ended with it.
+  resource activities = exactActivities() as shape Activities
+  mutation activityStarted as shape ActivityHandle
+  mutation activitySent as shape ActivityHandle
+  state activityFollowing = false
+  // The episode a Live Activity start was last asked for. When the system refused it (Live Activities
+  // switched off, or no ActivityKit connection, as on a simulator), it isn't asked again for that episode.
+  state activityTried = ""
+  derive episodeActivity = first(activities.activities.filter(a => a.kind == "episode" and (a.activityState == "active" or a.activityState == "stale")))
+  derive activityId = match episodeActivity { case some(a) => a.id, case none => activityFollowing and not pending(activityStarted) ? match activityStarted { case some(a) => a.id, case none => "" } : "" }
+  derive activityWanted = media.published and project.src != "" and workspace.source == project.src
+  task syncActivity when activities.linked and not pending(activityStarted) key=`${activityWanted}|${activityId}|${project.src}|${project.episode}|${project.title}|${project.duration}|${paused}|${auditionActive}|${seekRequest}`
+    after(1, syncActivity)
+  action syncActivity
+    let state = EpisodeActivityState(episode=project.episode, show=project.title, showId=owner, source=project.src, playing=(not paused and not auditionActive), at=max(0, min(project.duration, auditionActive ? parkedAt : at)), duration=project.duration, anchor=(time.epochAtZero + performanceNow()))
+    if activityWanted and activityId == ""
+      if not (failed(activityStarted) and activityTried == project.src)
+        activityTried = project.src
+        send activityStarted = startActivity("episode", state)
+        activityFollowing = true
+    else if activityWanted
+      send activitySent = updateActivity(activityId, state, none, none)
+    else if activityId != ""
+      send activitySent = endActivity(activityId, state, "immediate")
+      activityFollowing = false
+
+  // `audiostudio://open?show=…&source=…` opens the episode; `audiostudio://fix?…&at=…` opens it at
+  // the Mark composer for the moment playback had reached when the app came forward (the native
+  // player's), else the link's own position carried forward to now while it was playing.
+  state fixRequest = 0
+  state fixSource = ""
+  state fixAt = 0
+  state fixPlaying = false
+  mutation fixMomentRead as shape FixMoment
+  task openLaunchLink when top(nav).name == "link" key=top(nav).url
+    after(1, openLaunchLink)
+  action openLaunchLink
+    follow(top(nav).url)
+  action receiveLink(link: string)
+    let fields = top(go(nav, path("link") + `?${link.split("?").slice(1).join("?")}`))
+    let target = link.split("?").slice(0, 1).join("")
+    let source = searchParam(fields, "source")
+    let show = searchParam(fields, "show")
+    if source == "" or show == ""
+      followLocation(path("shows"))
+    else
+      if target == "audiostudio://fix"
+        let linkAt = match parseNumber(searchParam(fields, "at")) { case some(n) => n, case none => 0 }
+        let linkAnchor = match parseNumber(searchParam(fields, "anchor")) { case some(n) => n, case none => 0 }
+        let linkPlaying = searchParam(fields, "playing") == "1"
+        fixRequest = fixRequest + 1
+        fixSource = source
+        fixAt = linkAt + (linkPlaying and linkAnchor > 0 ? max(0, (time.epochAtZero + performanceNow() - linkAnchor) / 1000) : 0)
+        fixPlaying = linkPlaying
+        send fixMomentRead = fixMoment(source)
+      followLocation(path("home", show, source))
+  task markFix when fixSource != "" and fixSource == project.src and top(nav).params.source == fixSource and documentReady and mixReady and not auditionActive and not pending(fixMomentRead) and not pending(saved) and not autoBusy key=fixRequest
+    after(1, markFix)
+  action markFix
+    let native = match fixMomentRead { case some(m) => m.ok and m.source == fixSource, case none => false }
+    let moment = native ? (match fixMomentRead { case some(m) => m.at, case none => 0 }) : fixAt
+    let wasPlaying = native ? (match fixMomentRead { case some(m) => m.playing, case none => false }) : fixPlaying
+    let t = max(0, min(project.duration, moment))
+    fixSource = ""
+    paused = true
+    seek(t)
+    markAt("fix", t, wasPlaying)
+  // A Fix link whose episode never became ready (a missing download, a refusal) is dropped,
+  // so a later visit to that episode does not open a composer nobody asked for.
+  task expireFix when fixSource != "" key=fixRequest
+    after(30000, expireFix)
+  action expireFix
+    fixSource = ""

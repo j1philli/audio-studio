@@ -1,0 +1,3 @@
+[test]
+# Fails a data-module gate wait that never ends (studio/gates.ts).
+preload = ["./service/testing/gate-watchdog.ts"]

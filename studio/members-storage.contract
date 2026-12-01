@@ -1,0 +1,44 @@
+// Device storage: the audio cache budget, export copies kept and unused take downloads.
+use AudioCacheStatus, ExportCache, RetentionStatus, PrunedDownloads from "./shapes.contract"
+
+members Studio
+  state cacheBudget = 512 persist
+  action setCacheBudget(v: string)
+    match parseNumber(v)
+      case some(n)
+        cacheBudget = max(64,min(4096,n))
+      case none
+  resource audioCacheStatus = audioCacheStatus(project.src,cacheBudget * 1048576,retentionStamp,auditionActive ? auditionSpec : "",mix.src,exportFile) when (top(nav).name == "storage" or top(nav).name == "deviceStorage") and documentReady as shape AudioCacheStatus else empty()
+  mutation audioCachePruned as shape AudioCacheStatus queue refreshes audioCacheStatus
+  derive audioCacheError = match audioCachePruned { case some(r) => r.error, case none => "" }
+  derive audioCacheResult = match audioCachePruned { case some(r) => r.ok ? `${(r.freed / 1048576).toFixed(1)} MB freed from the audio cache` : "", case none => "" }
+  action pruneAudioCache
+    send audioCachePruned = pruneAudioCache(project.src,cacheBudget * 1048576,auditionActive ? auditionSpec : "",mix.src,exportFile)
+  state retentionStamp = 0
+  state exportKeep = 3 persist
+  resource exportCache = exportCache(exportKeep,exportFile) when top(nav).name == "storage" or top(nav).name == "deviceStorage" as shape ExportCache else empty()
+  mutation exportCachePruned as shape ExportCache queue refreshes exportCache
+  action setExportKeep(v: string)
+    match parseNumber(v)
+      case some(n)
+        exportKeep = n
+      case none
+  action pruneExportCopies
+    send exportCachePruned = pruneExportCache(exportKeep,exportFile)
+  resource retentionStatus = retentionStatus(retentionKeep,retentionStamp,project.revision) when (top(nav).name == "storage" and documentReady) or top(nav).name == "deviceStorage" as shape RetentionStatus else empty()
+  mutation downloadsPruned as shape PrunedDownloads queue refreshes retentionStatus, takePanel
+  derive retentionError = match downloadsPruned { case some(r) => r.error, case none => "" }
+  derive retentionResult = match downloadsPruned { case some(r) => r.ok ? `${r.removed} unused ${r.removed == 1 ? "download" : "downloads"} removed · ${(r.bytes / 1048576).toFixed(1)} MB freed` : "", case none => "" }
+  action openStorage
+    leavePreview()
+    retentionStamp = time.epochAtZero + performanceNow()
+    visit(path("storage",owner,project.src))
+  action openDeviceStorage
+    retentionStamp = time.epochAtZero + performanceNow()
+    visit(path("deviceStorage"))
+  action rescanRetention
+    retentionStamp = time.epochAtZero + performanceNow()
+  action pruneDownloads
+    paused = true
+    auditionPaused = true
+    send downloadsPruned = pruneTakeDownloads(retentionKeep,time.epochAtZero + performanceNow(),auditionActive ? auditionSpec : "")

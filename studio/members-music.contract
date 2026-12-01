@@ -1,0 +1,63 @@
+// Music: library search, preparing a track and placing it in the episode.
+use MusicLibrary, Reply, MusicReady from "./shapes.contract"
+
+members Studio
+  state musicQuery = "ambient instrumental"
+  state musicSelected = ""
+  state musicLength = "30"
+  state musicDuck = true
+  state musicNotice = ""
+  resource musicLibrary = musicLibrary(project.src,endpoint) when top(nav).name == "music" and documentReady as shape MusicLibrary else empty()
+  mutation musicSearched as shape Reply queue refreshes musicLibrary
+  mutation musicPrepared as shape MusicReady queue refreshes musicLibrary then afterMusicPrepared
+  mutation musicNewPlacement as shape Reply queue then afterNewMusicPlacement
+  action newMusicPlacement
+    send musicNewPlacement = newMusicPlacement(project.src,musicSelected,endpoint)
+  action afterNewMusicPlacement
+    match musicNewPlacement
+      case some(r)
+        musicNotice = r.ok ? "Ready for another placement of this retained source." : r.error
+      case none
+  mutation musicPlaced as shape Reply queue refreshes project, workspace, musicLibrary then afterMusicPlaced
+  derive musicSearchError = match musicSearched { case some(r) => r.error, case none => "" }
+  derive musicPrepareError = match musicPrepared { case some(r) => r.source == project.src and r.catalog == musicSelected ? r.error : "", case none => "" }
+  derive musicPlaceError = match musicPlaced { case some(r) => r.error, case none => "" }
+  action openMusic
+    leavePreview()
+    musicNotice = ""
+    visit(path("music",owner,project.src))
+  action setMusicQuery(v: string)
+    musicQuery = v
+  action setMusicLength(v: string)
+    musicLength = v
+  action setMusicDuck(v: bool)
+    musicDuck = v
+  action searchMusicPage(page: number)
+    blur()
+    send musicSearched = searchMusic(project.src,musicQuery,page,endpoint,token)
+  action previewMusic(id: string)
+    leavePreview()
+    musicSelected = id
+    musicNotice = ""
+    send musicPrepared = prepareMusic(project.src,id,endpoint,token)
+  action afterMusicPrepared
+    match musicPrepared
+      case some(r)
+        if r.ok and r.source == project.src and r.catalog == musicSelected and top(nav).name == "music"
+          beginPreview("music",r.id)
+      case none
+  action placeSelectedMusic
+    match parseNumber(musicLength)
+      case some(length)
+        blur()
+        let position = auditionActive ? parkedAt : at
+        leavePreview()
+        send musicPlaced = placeMusic(project.src,musicSelected,endpoint,token,position,length,0.1,1,3,musicDuck)
+      case none
+  action afterMusicPlaced
+    match musicPlaced
+      case some(r)
+        if r.ok
+          musicNotice = "Music placed. Shape its level, fades and ducking from the passage. Undo returns to the previous mix."
+      case none
+  derive musicLengthValid = match parseNumber(musicLength) { case some(n) => n >= 0.05 and n <= 3600, case none => false }

@@ -1,0 +1,220 @@
+{
+  "status": "complete",
+  "manifest": "7737ef4831ac06cd8f630b972010bd2a39da822172140ee6c6d26470c0bed086",
+  "files": 121,
+  "recordedAt": "2026-11-18T01:26:51.139115+00:00",
+  "native": {
+    "macos": {
+      "passed": 55,
+      "failed": 0,
+      "platformSkip": 1
+    },
+    "ios": {
+      "passed": 55,
+      "failed": 0,
+      "platformSkip": 1
+    },
+    "strictIos": {
+      "passed": 55,
+      "failed": 0,
+      "findings": 0,
+      "largestTextScreens": 57,
+      "seconds": 993.4
+    }
+  },
+  "structural": {
+    "small-control-macos": {
+      "manifest": "b626923d96788f4b9624ccde087b638c60b859b8cbe962ecd0ac1e80ef76b2e7",
+      "seed": {
+        "clips": 100,
+        "states": 1,
+        "structuralSplits": 0
+      },
+      "actualRemoves": 20,
+      "clips": 80,
+      "states": 21,
+      "finalDepth": 3,
+      "medianSettledMs": 670.2142919999969,
+      "maxSettledMs": 768.3384579999984,
+      "errors": []
+    },
+    "structural-macos": {
+      "manifest": "b626923d96788f4b9624ccde087b638c60b859b8cbe962ecd0ac1e80ef76b2e7",
+      "seed": {
+        "clips": 1950,
+        "states": 451,
+        "structuralSplits": 450
+      },
+      "actualRemoves": 20,
+      "clips": 1930,
+      "states": 471,
+      "finalDepth": 3,
+      "medianSettledMs": 4467.773458000011,
+      "maxSettledMs": 5115.763084000006,
+      "errors": []
+    },
+    "structural-ios": {
+      "manifest": "7737ef4831ac06cd8f630b972010bd2a39da822172140ee6c6d26470c0bed086",
+      "seed": {
+        "clips": 1950,
+        "states": 451,
+        "structuralSplits": 450
+      },
+      "actualRemoves": 20,
+      "clips": 1930,
+      "states": 471,
+      "finalDepth": 3,
+      "medianSettledMs": 4278.585124999983,
+      "maxSettledMs": 4718.705791999993,
+      "errors": []
+    }
+  },
+  "deliveryFixtures": {
+    "macosSend": "pass",
+    "macosLostReply": "pass",
+    "iosSend": "pass",
+    "iosLostReply": "pass"
+  },
+  "typing": {
+    "actualEditsPerHost": 84,
+    "retainedStatesPerHost": 585,
+    "errors": []
+  },
+  "separateWorkspaceStudioFiles": 51,
+  "captureFiles": {
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-arrange-ios.png": {
+      "sha256": "f34447b33f8b02a203e462862e4d0054ef9f63f2881f0b888dae6374bb7096a9",
+      "bytes": 60851
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-export-sheet-macos.png": {
+      "sha256": "2e5e6372038915503c1ae82e3bc4b0265284f05f3ef7ee47cbb63b323907137e",
+      "bytes": 181479
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-arrange-macos.png": {
+      "sha256": "e4b9e6f765e766819d22cf2475289d2396b5e286dfbccef993dd074994032d89",
+      "bytes": 156676
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-note-macos.png": {
+      "sha256": "d05a108061a5af5c5939e9bc4b6377f87d9550cfd238414df634910b6119aa8d",
+      "bytes": 165781
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-outline-sheet-macos.png": {
+      "sha256": "19d48dfe8fdfd1fd5e7eac68d87540e27e263542c5ecaf5d7d2cbdb25c59bb10",
+      "bytes": 195989
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-history-ios.png": {
+      "sha256": "21523316d739068f363762e518979cb07b8848a5070fe9c77d42b29068c41b2f",
+      "bytes": 46683
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-export-sheet-settled-macos.png": {
+      "sha256": "17d7eff3e90f8701e3916392cbfc5c03cc230a78f394fa9f4ee1656d688aa15a",
+      "bytes": 191821
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-history-macos.png": {
+      "sha256": "c8121481a0421f4dce173f14fac317214c1284e51ac5716588191c605b6a4ac4",
+      "bytes": 159076
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-note-ios.png": {
+      "sha256": "039632aad65a79a43f3cf0509281b69c40d0c62611ab98ead795bca1e3fd136e",
+      "bytes": 54738
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-takes-ios.png": {
+      "sha256": "a1c38402e36f79ab792e2e7242de806354dbe8b8a7984cfd67c388695c611e0e",
+      "bytes": 54643
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-export-sheet-visible-macos.png": {
+      "sha256": "ec41babb24371d6c309ecb937b0097ce36e2df68baa4f3efd5841f46b0395cbd",
+      "bytes": 169691
+    },
+    "docs/ui-audit/evidence/navigation-n6-release-reviewed-takes-macos.png": {
+      "sha256": "62232b83b8a7a226249408b614f32cff0eec110ae2c0a8ee5efcf11a499735a8",
+      "bytes": 200430
+    }
+  },
+  "coordinatorSteps": [
+    {
+      "step": "n6-release-small-control",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-structural-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-structural-ios",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-all-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-typing-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-all-ios",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-typing-ios",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-verify-ios",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-send-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-recovery-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-send-ios",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-recovery-ios",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-capture-takes-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-capture-history-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-capture-note-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-capture-arrange-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-capture-outline-sheet-macos",
+      "exit": 0
+    },
+    {
+      "step": "n6-release-capture-export-sheet-macos",
+      "exit": 1
+    }
+  ],
+  "coordinatorCaveat": "Old in-memory capture script used export-panel rather than menu-export and exited 1 after all acceptance suites and delivery fixtures passed. Independent corrected capture drivers completed both platforms; export-sheet-visible-macos was inspected without the off-display black strip.",
+  "providerCalls": 0,
+  "fishCreditsSpent": 0,
+  "physicalDeviceVerified": false,
+  "acousticLatencyVerified": false,
+  "appdrop": {
+    "url": "https://appdrop.app/d/hc4mgcde3d",
+    "revision": 9,
+    "branch": "master",
+    "action": "updated"
+  },
+  "deployedRuntimeUnchanged": true
+}

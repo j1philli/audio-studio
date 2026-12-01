@@ -1,0 +1,16 @@
+test "the numeric keyboard offers a working native Done action" on ios
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "range-editor"
+  type "range-start" "1.25"
+  type "range-end" "2.5"
+  tap "dismiss-keyboard"
+  clock settle
+  tap "apply-range"
+  clock data
+  expect state rangeStart == 1.25
+  expect state rangeEnd == 2.5

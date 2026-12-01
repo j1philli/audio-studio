@@ -1,0 +1,273 @@
+test "review moments replace in place and cold reopen the addressed note"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  type "marker-comment" "Soften the opening."
+  type "marker-comment" key "Escape"
+  clock data
+  tap "section-edit"
+  clock settle
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock settle
+  type "marker-comment" "Keep this delivery."
+  type "marker-comment" key "Escape"
+  clock data
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  tap "section-review"
+  clock settle
+  tap "marker-1"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .params.note == "1"
+  tap "next-note"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .params.note == "2"
+  expect text "marker-comment" == "Keep this delivery."
+  clock +800
+  clock data
+  reload
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.3 .params.note == "2"
+  expect text "marker-comment" == "Keep this delivery."
+  tap "previous-note"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect text "marker-comment" == "Soften the opening."
+  expect no failures
+
+test "history exposes branches and auditions the changed moment before restoring"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-2"
+  tap "performance-panel"
+  clock settle
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "history-panel"
+  clock settle
+  expect tree has "edit-history"
+  tap "history-open-1"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 5
+  expect state nav.tabs.0 .stack.4 .params.revision == "1"
+  expect tree has "moment-waveform"
+  tap "hear-revision"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state auditionWindowStart >= 3
+  expect state auditionWindowStart <= 4
+  expect state project.revision == 1
+  expect state auditionDuration <= 20
+  tap "play"
+  clock data
+  clock settle
+  type "history-seek" "0.4"
+  clock data
+  clock settle
+  tap "hear-parent"
+  clock data
+  clock settle
+  expect state previewKind == "history-before"
+  expect state switchingHistory == true
+  expect state auditionSeekTarget >= 0.39
+  expect state auditionSeekTarget <= 0.41
+  tap "history-whole"
+  clock settle
+  tap "hear-revision"
+  clock data
+  clock settle
+  expect state auditionWindowStart == 0
+  expect state auditionDuration >= 22
+  tap "previous-revision"
+  clock settle
+  expect state auditionActive == false
+  expect state nav.tabs.0 .stack.length == 5
+  tap "restore-revision"
+  clock data
+  clock settle
+  expect state project.revision == 0
+  back
+  back
+  clock settle
+  expect state episodeSection == "review"
+  tap "section-edit"
+  clock settle
+  tap "clip-2"
+  tap "performance-panel"
+  clock settle
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock settle
+  expect state workspace.stateCount == 3
+  back
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "history-panel"
+  clock data
+  clock settle
+  expect state workspace.history.2 .parent == 0
+  expect state workspace.history.1 .parent == 0
+  expect no failures
+
+test "script search filters the score in place and precise range is a native sheet"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "workspace-menu"
+  clock settle
+  tap "open-outline"
+  clock settle
+  expect state findRequest == 1
+  type "score-query" "An agent"
+  clock data
+  clock settle
+  expect text "score-matches" == "1 of 4 clips"
+  expect tree missing "clip-1"
+  expect tree has "clip-2"
+  tap "clip-2"
+  clock settle
+  expect state focusedClip == "2"
+  expect state at >= 5.43
+  expect state at <= 5.44
+  expect state nav.tabs.0 .stack.length == 3
+  type "score-query" ""
+  clock data
+  clock settle
+  expect tree has "clip-1"
+  tap "arrange-view"
+  tap "range-editor"
+  clock settle
+  expect tree has "close-range"
+  type "range-start" "1.125"
+  type "range-end" "2.875"
+  type "range-end" key "Enter"
+  clock settle
+  tap "apply-range"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state rangeStart == 1.125
+  expect state rangeEnd == 2.875
+  expect state at >= 1.125
+  expect state at <= 1.12503
+  expect no failures
+
+test "recording import reviews the chosen file before adding a lane"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "workspace-menu"
+  clock settle
+  tap "menu-import-recording"
+  clock settle
+  expect tree has "close-import"
+  tap "choose-import-file"
+  pick "recording-picker" ".exact/picks/trial.wav"
+  clock data
+  expect state workspace.tracks.length == 2
+  expect text "import-file-name" == "trial.wav"
+  tap "confirm-import"
+  clock data
+  clock settle
+  expect state workspace.tracks.length == 3
+  expect state nav.tabs.0 .stack.length == 3
+  tap "undo"
+  clock data
+  clock settle
+  expect state workspace.tracks.length == 2
+  expect no failures
+
+test "outbox and detail share the latest comment through Back traversal and reopening"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  type "marker-comment" "A"
+  type "marker-comment" key "Escape"
+  clock data
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "marker-1"
+  clock settle
+  expect tree missing "previous-note"
+  type "marker-comment" "B"
+  type "marker-comment" key "Escape"
+  clock data
+  clock settle
+  back
+  clock settle
+  expect text "marker-comment" == "B"
+  type "marker-comment" "BC"
+  type "marker-comment" key "Escape"
+  clock data
+  clock settle
+  clock +800
+  clock data
+  reload
+  clock data
+  clock settle
+  expect tree missing "mark-composer"
+  tap "marker-1"
+  clock settle
+  expect text "marker-comment" == "BC"
+  expect tree missing "next-note"
+  expect no failures
+
+
+test "a timeline note returns directly to its audio window"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  expect tree has "mark-composer"
+  tap "mark-done"
+  clock settle
+  expect tree missing "mark-composer"
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  tap "timeline-note-1"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .name == "note"
+  expect tree has "moment-waveform"
+  tap "locate-note"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state viewMode == "arrange"
+  expect state at == 0
+  expect no failures

@@ -1,0 +1,53 @@
+# Response to Pod Bot's round-4 feedback (Jace 2 v7 + Jace 3, 2026-11-21)
+
+Everything below is live on **https://audio.j1philli.gg/mcp** since **02:55 MT (03:55 CST), Nov 21** (schema v10), and on Josh's phone. The deploy waited until nothing was generating; a backup was taken first.
+
+No Fish, OpenAI or xAI calls and no credits: every test uses fixtures or mocks. Write-ups per lane:
+`r4a-mix.md`, `r4b-levels-loops.md`, `r4c-credits.md`, `r4d-qa.md`.
+
+Tests on the merged tree: `tools/check.sh` **647 pass** (609 before; 38 new); native audio checks pass; full suites macOS **104/0** (6 skipped), iOS **105/0** (5 skipped). Also fixed on the way: with the App Group now registered, the app retried a refused Live Activity start in a loop (simulators, or Live Activities switched off); a refused start is no longer retried for that episode.
+
+## Round 3 items 7–9 in brief
+- **#7 Names:** a second speech-check pass biased toward the show's names (exactly-spelled names 10/38 → 31/38 on fixtures), word timing for every name, and `list_name_occurrences` returning short signed clips to listen to. Stress is still checked by ear.
+- **#8 Agent pronunciation picks:** generate-scope agents can choose a show pronunciation with `select_show_pronunciation`; each pick records who chose it, the owner's own choice can't be replaced, and the owner can switch agent picks off.
+- **#9 Extra exports:** `render_episode_mix` can also produce per-lane stems, Audacity labels, SRT/VTT captions, clips and an MP4 video, each listed with a signed link by `get_render`.
+
+## New from Jace 3
+
+| # | Item | Shipped | Deferred / limits |
+|---|---|---|---|
+| 1 | Moving a looped clip broke its automation (gap 7) | `{kind:"automation", clip, automation:[{at, gainDb, ramp}]}` now reads `at` as seconds from where the clip starts on the timeline, for split, loop and moved pieces; the clock offset is added for you. **Stop adding the offset by hand.** A timing op that trims a loop piece also moves its seam fade to the new edge. Regression test reproduces your clip-85 case. | The stored clock isn't reset (a piece starting inside a fade must keep its sound); `get_sync_version` explains stored values include the offset. |
+| 2 | Loops ran into silent tails (gap 8) | Each track gets a 0.1 s loudness/peak envelope at import (older tracks are backfilled). A bed with no `out` loops where its trailing near-silence starts (30 LU under the track, tail ≥ 1 s), and the seam snaps to the quietest point within 0.5 s, keeping the 0.25 s equal-power splice. Reported in `musicLevels[].loop {end, endSource, snapped, trailingQuiet}`. Opt out: `loop end file` / `loopEnd:"file"`. | Seams don't snap to zero crossings; in-points aren't snapped. |
+| 3 | Quiet openings 4–6 LU low in music-ups (gap 9) | **Music-up level:** `musicLevel {belowSpeechLU?, musicUpLU?}` per show/episode, `music up -2LU` / `music up off` per bed. In each un-ducked `[GAP]` the part of the track actually heard is measured and a volume move brings it to speech + `musicUpLU`. Level auto in general now matches the heard region (loop region or played span). Reported in `musicLevels[].musicUps[]`. | A gap already shaped by a swell/dip, or covered by the duck hold, is left alone. |
+| 4 | No master gain (gap 10) | Edit op `{kind:"master", gainDb}` (−24…+12; 0 removes it) and `render_episode_mix {masterGainDb}`. Applied to the summed mix before the soft-clip guard and loudness normalize; identical in app playback/export, native and service render; stems follow it. One op replaces the 88. | No master gain row in the app yet (MCP/branches only; the app plays it). |
+| 5 | Speech check slow, false repeats, wrong names (gap 12) | 2 lines in parallel × 2 threads (`ASR_PARALLEL`), glossary pass skipped when names are already exact: **11.3 → 24.3 lines/min** on arm64 with the server image (x86 not measured; ~18 → ~9 min expected for 74 lines). A repeat or skip only **fails** when a second pass confirms it, else it's a warn with `confirmed:false`. Names match by sound across merges/splits ("Jace and" → "Jason" now ok; "elishnorn" → listen, not mismatch); respelled scripts get name checks via the respelled alternatives. | Garruk → "garret" still reads `listen`. A larger model (`small.en`) is deferred: not benchmarked here, and it would undo the speed win. |
+| 6 | Status checks hung during generation (gap 11) | Cause: `get_episode` (MCP and owner) waited for every unmeasured line's ffmpeg loudness pass, one by one, while the worker started unbounded ffmpeg runs. Now at most 2 measurements run service-wide, reads wait ≤ 1.5 s and return `loudnessPending`, the rest finish in the background, and whisper runs at lower priority. Tested with a measurement that never finishes: answers in ~1.5 s. | Levels can show as unmeasured for one read. |
+| 7 | Free whole-episode quote (gap 1) | New `quote_episode {episodeId, lines?:{from,to}, reuseTakes?, refresh?}` (read scope): Fish's free dry-run quote for every line not generated yet, with exactly the arguments `generate_episode` will send; cached 24 h by those arguments. Returns `total`, `reserved`, per-line `credits` + `source` (`dry_run`/`cached`/`estimate`/`reused`/`not_fish`), `reuse {lines, savedCredits}`, `available`, `fits`, `shortBy`, `fitsThrough`. `prepare_episode`/`get_episode` now return `estimate` (expected charge, from recent settled charges per byte, else 1/byte; `estimateBasis`) separately from the cap-safe `reserved`. `generate_episode` reserves a cached quote instead of bytes + 16. | Read scope means read-only agents can trigger free dry runs (cached). |
+| 8 | Credit-capped generation, partial render, explicit holds (gap 2) | `generate_episode` refuses up front when the lines don't fit: 409 `insufficient_credits {needed, available, shortBy, creditLimit, showCreditLimit}`, nothing queued. Partial runs: `lines {from, to}` or `maxCredits`; the episode becomes `partial` with `ungenerated` listing the rest, and calling `generate_episode` again continues (no line is queued twice). A line held mid-run has `heldReason: "credits"`, the episode has `heldForCredits {lines, needed, available, message}`, and activity records `line_held_for_credits` (`generation_partial` for partial runs). | A partial episode is **not rendered**: 409 `episode_incomplete {missingLines, heldForCredits}` (chosen over silent gaps). |
+| 9 | Hold until next line/cue (gap 3) | `hold line` (until the next spoken line **ends**, so a swell spans the paragraph), `hold 2 lines`, `hold cue` (until the next cue after a spoken line); structured `hold:"line"|"cue"|seconds` + `holdLines`. Resolved at layout from the generated lines. | — |
+| 10 | Prepare updates an existing draft (gap 4) | `prepare_episode {episodeId, expectedRevision, …}` changes only the fields you send (`null` clears an optional one), re-snapshots cast/wrapper/pronunciations and bumps the revision. Repeating the same update returns the episode; replaying the original create returns `draft_updated` instead of a duplicate. Refused with `episode_not_draft` once generation has started. Owner HTTP: `POST /v1/episodes/{id}/draft`. | — |
+| 11 | Ad-break suggestions at natural seams (gap 5) | Suggestions prefer a nearby chapter, music change, `[GAP]` or long `[PAUSE]` within the ad policy and say why (`seam`, `seamLabel`; `seam:"none"` when falling back). On a Jace-3-shaped script the line-54 suggestion moves to the "Unafraid" chapter start. | — |
+| 12 | Credit readout: when/who changed the limit | `limitChangedAt` and `limitChangedBy` (the paired device's name, else "Owner") on `get_fish_credits` (and its show block), `/v1/providers` and the show Fish-limit route. Only real value changes are recorded. The app's Spending limit footer starts with "Changed … on <device>." | Changes made before this deploy show the settings log time with "Owner". |
+
+## Still open from Jace 2
+
+| Item | Status |
+|---|---|
+| Crossfade edit after generation | **Shipped:** `{kind:"crossfade", from, to, seconds}` (≤ 10 s), equal-power, the same layout as the script's `crossfade N`; works between loop pieces; refuses speech clips, wrong order, gaps, or a fade longer than the outgoing audio. |
+| Level-auto exclusions + peak check | **Shipped:** `level off` / `level:"off"` keeps a cue's fixed gain under a show default (an explicit `gain` already did). Peak check: each cue's loudest frame with its gain and moves vs the −1 dBFS ceiling, in `musicLevels[].peak` and `get_episode.musicWarnings[]` (`music_peak_over_ceiling`, cue, time). Not a blocking issue. |
+| Loop-point snapping | **Shipped** with item 2 (quiet-point snapping within 0.5 s). Zero-crossing snapping is not done. |
+| Weak name checking | **Improved** (item 5). Stress/phoneme checks are still by ear. |
+| Owner-only pronunciation picks | **No functional gap; wording fixed.** `select_show_pronunciation` works for your credential and picks are on by default; a new test shows a pick reaching the text Fish receives. The evidence tool's description and errors told agents they couldn't choose; they now point to `select_show_pronunciation`. Nothing applied in Jace 3 because the script had respellings baked in, which match no term. To use picks: write plain names in the script, pick with `select_show_pronunciation`, then prepare. |
+
+## Behaviour changes to know
+- Automation `at` is clip-relative everywhere (item 1). Pending proposals written with the offset added by hand would now double it.
+- Existing episodes laid out again may loop beds earlier (item 2) and level auto follows the heard region (item 3). Published versions and stored seeds don't change.
+- An unconfirmed repeat/skip is a warn now (item 5): a real stutter heard by one decoder needs a listen.
+- `generate_episode` now refuses when the episode doesn't fit the remaining credits (item 8); use `quote_episode` first, or `lines`/`maxCredits` for a deliberate partial run.
+- `prepare_episode`'s create fields are no longer marked required in the schema (an update needs only `episodeId` + `expectedRevision`); a create without them is still refused with a clear error.
+- Episode status can be `partial` (item 8).
+
+## Follow-up, Nov 21 (16:31 CST)
+- A level held at +12 dB (`clamped: true`) now reports a gain of at most 3.98107, the true +12 dB. It was rounded up to 3.9811, past the limit a saved edit accepts, and that stopped Jace 3 opening in the app. Gains are otherwise unchanged.
+- The app now opens Jace 2 and Jace 3 (both had failed on the phone). Its open no longer does a whole long episode's checking and layout in one step, which the app runtime cuts off past 100 ms.
+- Deleting a show in the app removes everything in it, including the bundled sample when that sits in the show.

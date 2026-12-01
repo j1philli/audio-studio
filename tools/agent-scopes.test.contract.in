@@ -1,0 +1,199 @@
+// Agent connection access (SEC-7) against tools/native_agent_scope_fixture.ts's local service.
+// EP_PILOT, EP_SECOND and EP_NIGHT are the fixture's episode ids.
+
+test "Create keeps the sheet open on Connection ready, copies with feedback, and Done leaves no credential"
+  size 402x874
+  at "/connection"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "agent-scope-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "agent-connections"
+  clock data
+  clock settle
+  expect tree has "mcp-address"
+  tap "new-agent-connection"
+  clock data
+  clock settle
+  expect tree has "cancel-new-connection"
+  expect state connectionAccess == "all"
+  expect disabled "issue-agent"
+  expect text "agent-hint" == "Name the connection to create it."
+  type "agent-label" "Everywhere"
+  expect enabled "issue-agent"
+  expect text "agent-hint" == ""
+  expect tree missing "agent-show-5a1e0000-0000-4000-8000-000000000001"
+  tap "issue-agent"
+  clock data
+  clock settle
+  expect tree missing "cancel-new-connection"
+  expect tree missing "issue-agent"
+  expect tree has "agent-ready-token"
+  expect text "agent-ready-name" == "Everywhere"
+  expect text "agent-ready-access" == "All shows"
+  expect text "agent-ready-abilities" == "Read and propose edits"
+  expect text "agent-setup-url" == "http://127.0.0.1:4318/mcp"
+  expect state agentConnections.items.0 .label == "Everywhere"
+  expect state agentConnections.items.0 .access == "All shows"
+  expect state agentConnections.items.0 .scopes.length == 2
+  tap "copy-agent-token"
+  clock settle
+  expect text "copy-agent-token" == "Copied"
+  expect text "copy-agent-command" == "Copy command"
+  clock +2000
+  clock settle
+  expect text "copy-agent-token" == "Copy credential"
+  tap "copy-agent-command"
+  clock settle
+  expect text "copy-agent-command" == "Copied"
+  expect text "copy-agent-token" == "Copy credential"
+  tap "clear-agent-token"
+  clock data
+  clock settle
+  expect tree missing "copy-agent-token"
+  expect tree missing "agent-ready-token"
+  expect state issuedToken == ""
+  expect tree has "new-agent-connection"
+
+test "a connection's page sets it up without the credential and revokes it after asking"
+  size 402x874
+  at "/connection"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "agent-scope-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "agent-connections"
+  clock data
+  clock settle
+  tap "new-agent-connection"
+  clock data
+  clock settle
+  type "agent-label" "Short lived"
+  tap "issue-agent"
+  clock data
+  clock settle
+  tap "clear-agent-token"
+  clock data
+  clock settle
+  tap "Short lived"
+  clock data
+  clock settle
+  expect tree has "connection-detail-access"
+  expect tree missing "new-agent-connection"
+  expect text "connection-detail-access" == "All shows"
+  expect text "connection-detail-abilities" == "Read and propose edits"
+  expect text "connection-detail-address" == "http://127.0.0.1:4318/mcp"
+  expect text "connection-detail-command" == "claude mcp add --transport http audio-studio http://127.0.0.1:4318/mcp --header \"Authorization: Bearer <credential>\""
+  expect tree missing "agent-ready-token"
+  tap "copy-connection-address"
+  clock settle
+  expect text "copy-connection-address" == "Copied"
+  tap "Revoke connection"
+  clock settle
+  tap "revoke-connection-cancel"
+  clock settle
+  expect tree has "connection-detail-access"
+  expect state agentConnections.items.0 .revoked == false
+  tap "Revoke connection"
+  clock settle
+  tap "revoke-connection-confirm"
+  clock data
+  clock settle
+  expect tree missing "connection-detail-access"
+  expect tree has "new-agent-connection"
+  expect state agentConnections.items.0 .label == "Short lived"
+  expect state agentConnections.items.0 .revoked == true
+
+test "selected shows narrow to chosen episodes and the row names them"
+  size 402x874
+  at "/connection"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "agent-scope-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "agent-connections"
+  clock data
+  clock settle
+  tap "new-agent-connection"
+  clock data
+  clock settle
+  type "agent-label" "Signal editor"
+  tap "agent-generation"
+  tap "agent-access-selected"
+  clock settle
+  expect text "agent-hint" == "Choose at least one show."
+  expect disabled "issue-agent"
+  tap "agent-show-5a1e0000-0000-4000-8000-000000000001"
+  tap "agent-show-5a1e0000-0000-4000-8000-000000000002"
+  clock settle
+  expect text "agent-hint" == ""
+  expect state connectionSentShows.length == 2
+  expect state connectionSentShows.0 == "5a1e0000-0000-4000-8000-000000000002"
+  tap "agent-episodes-some-5a1e0000-0000-4000-8000-000000000001"
+  clock settle
+  expect text "agent-hint" == "Choose an episode in Signal & Sound, or allow all its episodes."
+  expect disabled "issue-agent"
+  tap "agent-episode-EP_PILOT"
+  clock settle
+  expect text "agent-hint" == ""
+  expect state connectionSentEpisodes.length == 1
+  expect state connectionSentEpisodes.0 == "EP_PILOT"
+  tap "issue-agent"
+  clock data
+  clock settle
+  expect tree missing "cancel-new-connection"
+  expect tree has "copy-agent-token"
+  expect text "agent-ready-name" == "Signal editor"
+  expect text "agent-ready-access" == "Night Shift · Signal & Sound: Pilot"
+  expect text "agent-ready-abilities" == "Read, propose edits and generate audio"
+  expect state agentConnections.items.0 .label == "Signal editor"
+  expect state agentConnections.items.0 .access == "Night Shift · Signal & Sound: Pilot"
+  expect state agentConnections.items.0 .scopes.length == 3
+  tap "clear-agent-token"
+  clock data
+  clock settle
+  expect tree missing "copy-agent-token"
+
+test "a show removed before Create is refused in plain words and the sheet stays open"
+  size 402x874
+  at "/connection"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "agent-scope-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "agent-connections"
+  clock data
+  clock settle
+  tap "new-agent-connection"
+  clock data
+  clock settle
+  tap "agent-access-selected"
+  clock settle
+  tap "agent-show-5a1e0000-0000-4000-8000-000000000003"
+  clock settle
+  type "agent-label" "Retired only"
+  tap "issue-agent"
+  clock data
+  clock settle
+  expect tree has "cancel-new-connection"
+  expect text "agent-issue-error" == "A show or episode you chose is no longer on the service. Review the list and choose again."
+  tap "cancel-new-connection"
+  clock settle
+  expect tree has "new-agent-connection"
+  expect tree missing "copy-agent-token"

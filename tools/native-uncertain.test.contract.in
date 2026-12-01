@@ -1,0 +1,50 @@
+test "uncertain candidate work needs a fresh owner authorization before another paid retake"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "fixture-test-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:SHOWID"
+  clock settle
+  tap "catalog-episode:EPISODE"
+  clock data
+  clock settle
+  tap "clip-1"
+  clock data
+  clock settle
+  tap "passage-compare"
+  clock data
+  clock settle
+  tap "refresh-takes"
+  clock data
+  clock settle
+  expect state takePanel.uncertain == true
+  expect state takePanel.total == 2
+  expect disabled "request-retake"
+  expect disabled "request-uncertain-retake"
+  tap "retake-authorize-separate"
+  expect enabled "request-uncertain-retake"
+  tap "request-uncertain-retake"
+  clock data
+  clock settle
+  expect state takePanel.total == 3
+  expect state project.revision == 0
+  expect disabled "request-uncertain-retake"
+  expect disabled "request-retake"
+  expect no failures

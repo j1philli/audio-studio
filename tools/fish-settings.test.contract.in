@@ -1,0 +1,102 @@
+// Settings › Providers & limits for Fish Audio against tools/native_fish_settings_fixture.ts's
+// stand-in service on 127.0.0.1:4318, on macOS and iOS. Nothing here taps Connect or Reconnect
+// (openURL opens the real browser on the Mac): the stand-in starts these tests already connected.
+// They share its Fish state and run in order.
+
+test "Refresh rereads the balance, the credit limit saves, and OpenAI keeps its own page"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  clock settle
+  type "token" "fish-settings-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "provider-settings"
+  clock data
+  clock settle
+  expect state providerName == "fish"
+  expect text "provider-fish-status" == "Connected"
+  expect text "provider-fish-plan" == "Plus"
+  expect text "provider-fish-remaining" == "182,345"
+  expect text "provider-fish-used" == "1,200 credits"
+  tap "provider-fish-refresh"
+  clock data
+  clock settle
+  expect text "provider-fish-remaining" == "181,900"
+  expect text "provider-fish-updated" == "Updated just now. Your balance on fish.audio."
+  expect text "provider-fish-limit-note" == "The most this service may spend on Fish Audio, separate from your Fish balance. Generation stops when it’s reached. A limit of 0 keeps Fish off."
+  expect disabled "save-provider"
+  type "provider-cap" "12.5"
+  expect enabled "save-provider"
+  tap "save-provider"
+  clock data
+  clock settle
+  expect text "provider-error" == "Enter the limit as a whole number of credits."
+  type "provider-cap" "25,000"
+  tap "save-provider"
+  clock data
+  clock settle
+  expect tree missing "provider-error"
+  expect text "provider-cap" == "25,000"
+  expect disabled "save-provider"
+  expect text "provider-fish-available" == "23,500 credits"
+  expect text "provider-fish-limit-note" == "Changed just now on Josh’s Mac. The most this service may spend on Fish Audio, separate from your Fish balance. Generation stops when it’s reached. A limit of 0 keeps Fish off."
+  tap "provider-fish-refresh"
+  clock data
+  clock settle
+  expect text "provider-fish-account-error" == "Fish Audio didn’t answer, so this is the last balance it gave."
+  expect text "provider-fish-remaining" == "181,900"
+  type "provider-cap" "12.5"
+  tap "save-provider"
+  clock data
+  clock settle
+  expect tree has "provider-error"
+  type "provider-choice" "openai"
+  clock data
+  clock settle
+  expect state providerName == "openai"
+  expect tree missing "provider-error"
+  expect tree has "provider-key"
+  expect text "provider-cap" == "0"
+  expect tree missing "provider-fish-status"
+  type "provider-choice" "fish"
+  clock data
+  clock settle
+  expect text "provider-cap" == "25,000"
+
+test "Disconnect asks first, then signs the service out of Fish Audio"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  clock settle
+  type "token" "fish-settings-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "provider-settings"
+  clock data
+  clock settle
+  tap "provider-disconnect-fish"
+  clock settle
+  tap "provider-disconnect-fish-cancel"
+  clock data
+  clock settle
+  expect text "provider-fish-status" == "Connected"
+  tap "provider-disconnect-fish"
+  clock settle
+  tap "provider-disconnect-fish-confirm"
+  clock data
+  clock settle
+  expect text "provider-fish-status" == "Not connected"
+  expect tree has "provider-connect-fish"
+  expect tree missing "provider-fish-plan"
+  expect state production.connected == false

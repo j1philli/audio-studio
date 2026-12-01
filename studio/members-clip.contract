@@ -1,0 +1,112 @@
+// The clip screen: previous/next, its tabs, take visibility and the detail pane's window, zoom and drags.
+use Arrangement from "./shapes.contract"
+use clipPaneRoute from "./policy.contract"
+
+members Studio
+  // Direction of the last previous/next trip (-1, 0, 1): the clip content enters from it.
+  state clipStep = 0
+  state retakeOwner = ""
+  derive passageIdentity = `${project.src}|${focusedClip}`
+  task resetComparison when clipPaneRoute(top(nav).name, wide) and retakeOwner != passageIdentity key=passageIdentity
+    after(1, resetComparison)
+  action resetComparison
+    leavePreview()
+    retakeOwner = passageIdentity
+    retakeText = workspace.clips.filter(c => c.id == focusedClip).map(c => c.text).join("")
+    takeNotice = ""
+  state takesRevealRequest = 0
+  state takesVisible = false
+  state takesCheckRequest = 0
+  task checkTakesVisibility when takesCheckRequest > 0 and clipPaneRoute(top(nav).name, wide) and takesExpanded key=takesCheckRequest
+    after(1, checkTakesVisibility)
+  task revealPassageTakes when clipPaneRoute(top(nav).name, wide) and takesExpanded and takesRevealRequest > 0 and current(takePanel) key=`${top(nav).url}-${takesRevealRequest}`
+    after(1, revealTakes)
+  state detailStart = 0
+  state detailLoaded = ""
+  state detailZoom = 1
+  state detailBaseSpan = 8
+  state dragScale = 1
+  state dragSource = ""
+  state dragRevision = -1
+  resource detailArrangement = arrangement(project.src, project.revision, detailStart, detailSpan) when clipPaneRoute(top(nav).name, wide) as shape Arrangement else empty()
+  derive focusedStart = sum(workspace.clips.filter(c => c.id == focusedClip).map(c => c.start))
+  derive focusedEnd = sum(workspace.clips.filter(c => c.id == focusedClip).map(c => c.end))
+  derive orderedClips = sortBy(workspace.clips, c => c.start)
+  derive focusedIndex = orderedClips.map(c => c.id).indexOf(focusedClip)
+  derive beforeClips = focusedIndex > 0 ? orderedClips.slice(focusedIndex - 1, focusedIndex) : []
+  derive afterClips = focusedIndex >= 0 ? orderedClips.slice(focusedIndex + 1, focusedIndex + 2) : []
+  state detailWidth = 440
+  action fitDetail(width: number, height: number)
+    detailWidth = max(80, width)
+  derive detailSpan = max(0.25, detailBaseSpan / detailZoom)
+  task resetDetail when clipPaneRoute(top(nav).name, wide) and detailLoaded != `${project.src}-${focusedClip}` key=`${project.src}-${focusedClip}`
+    after(1, resetDetail)
+  action resetDetail
+    detailLoaded = `${project.src}-${focusedClip}`
+    let span = min(30, max(0.25, (focusedEnd - focusedStart) * 1.35))
+    detailBaseSpan = span
+    detailStart = max(0, focusedStart - (span - (focusedEnd - focusedStart)) / 2)
+    detailZoom = 1
+  action setPassageView(value: string)
+    let position = auditionActive ? parkedAt : at
+    if previewPlaying or pending(previewParked) or passageView == "takes"
+      leavePreview()
+    if value == "mix"
+      mixEnvelopeAt = position >= focusedStart and position <= focusedEnd ? position : focusedStart
+    if value == "arrange" and detailLoaded != `${project.src}-${focusedClip}`
+      resetDetail()
+    if value == "takes"
+      takesRevealRequest = takesRevealRequest + 1
+      retakeOwner = passageIdentity
+      retakeText = workspace.clips.filter(c => c.id == focusedClip).map(c => c.text).join("")
+    clipStep = 0
+    passageView = value
+  // Previous/next clip (the clip header's chevrons, ⌘↑/⌘↓): a peer of the clip on
+  // screen, so it replaces the entry in place and keeps the chosen tab.
+  action stepPassage(step: number)
+    let target = focusedIndex + step >= 0 ? orderedClips.slice(focusedIndex + step, focusedIndex + step + 1).map(c => c.id).join("") : ""
+    let targetStart = max(0, min(project.duration, sum(orderedClips.slice(focusedIndex + step, focusedIndex + step + 1).map(c => c.start))))
+    let nextSeek = seekRequest + 1
+    let nextTicket = transportTicket + 1
+    if focusedIndex >= 0 and target != ""
+      leavePreview()
+      if top(nav).name == "performance"
+        nav = replace(nav, path("performance", owner, project.src, target))
+      selected = target
+      clipStep = step
+      previewPlaying = false
+      selectionOnly = false
+      seekTarget = targetStart
+      seekRequest = nextSeek
+      at = targetStart
+      transportTicket = nextTicket
+  action chooseLocalClip(id: string, start: number, end: number)
+    if id != focusedClip
+      leavePreview()
+      detailLoaded = `${project.src}-${id}`
+      if top(nav).name == "performance"
+        nav = replace(nav, path("performance", owner, project.src, id))
+      selected = id
+      clipStep = 0
+  action detailPan(sign: number)
+    detailStart = max(0, min(project.duration - detailArrangement.span, detailStart + sign * detailSpan * 0.8))
+  action detailAtPlayhead
+    detailStart = max(0, min(project.duration - detailSpan, at - detailSpan / 2))
+  action detailZoomBy(factor: number)
+    let next = max(1, min(64, detailZoom * factor))
+    let span = max(0.25, detailBaseSpan / next)
+    let center = at >= focusedStart and at <= focusedEnd ? at : (focusedStart + focusedEnd) / 2
+    detailStart = max(0, min(max(0,project.duration - span),center - span / 2))
+    detailZoom = next
+  action beginLocalDrag(id: string, kind: string, x: number)
+    beginClipDrag(id, kind, x)
+    dragScale = detailArrangement.span / detailWidth
+  action revealTakes
+    if clipPaneRoute(top(nav).name, wide) and takesExpanded
+      takesRevealRequest = 0
+      scrollIntoView("passage-takes", block="start", behavior="instant")
+      takesCheckRequest = takesCheckRequest + 1
+  action checkTakesVisibility
+    if clipPaneRoute(top(nav).name, wide) and takesExpanded
+      let heading = frame("take-heading")
+      takesVisible = heading.height > 0 and heading.y >= 0 and heading.y + heading.height <= viewport.height - transportSpace

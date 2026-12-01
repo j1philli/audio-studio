@@ -1,0 +1,40 @@
+// Review: showing and locating marks, removing and restoring notes, delivered packages and references.
+
+members Studio
+  action showReviewMarker(id: string)
+    leavePreview()
+    markerSelected = id
+    if top(nav).name == "note"
+      nav = replace(nav, path("note", owner, project.src, id))
+    else
+      visit(path("note", owner, project.src, id))
+  action locateReviewMarker(id: string, start: number, end: number)
+    pickMarker(id, start, end)
+    openSection(episodeURL)
+  action openReview
+    leavePreview()
+    previewPlaying = false
+    previewId = ""
+    openSection(path("review", owner, project.src))
+  action removeNote(id: string)
+    leavePreview()
+    if top(nav).name == "note"
+      nav = back(nav)
+    send saved = deleteNote(project.src, id)
+    markerSelected = ""
+  // A note row's long press (right click) notes which note its menu is for.
+  state noteMenuAim = ""
+  state noteMenuTitle = ""
+  action aimNote(id: string, title: string)
+    noteMenuAim = id
+    noteMenuTitle = title
+  action restoreNote
+    send saved = undoNoteDelete(project.src)
+  action togglePendingPackage
+    visit(path("send", owner, project.src))
+  action showDelivery(id: string)
+    visit(path("receipt", owner, project.src, id))
+  action hearDelivered(receipt: string, note: string)
+    beginPreview("receipt", `${receipt}/${note}`)
+  action hearReference(id: string)
+    beginPreview("note", id)

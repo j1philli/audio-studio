@@ -1,0 +1,56 @@
+test "healthy current audio can repair a removed passage's heard reference and history"
+  size 402x874
+  at "/shows/1/episodes/episode%3A11111111-1111-4111-8111-111111111111"
+  clock data
+  clock settle
+  expect state episodeStatus.ok == true
+  expect state workspace.stateCount == 2
+  expect state workspace.clips.length == 1
+  expect state workspace.clips.0 .id == "2"
+  tap "section-review"
+  clock data
+  clock settle
+  tap "marker-1"
+  clock data
+  clock settle
+  tap "note-hear-1"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect tree has "repair-listening-audio"
+  tap "repair-listening-audio"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.4 .params.note == "1"
+  expect state previewError == ""
+  expect state episodeStatus.ok == true
+  expect state workspace.stateCount == 2
+  tap "note-hear-1"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state paused == true
+  back
+  back
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "history-panel"
+  clock data
+  clock settle
+  tap "history-open-0"
+  clock data
+  clock settle
+  tap "hear-revision"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state paused == true
+  expect state workspace.stateCount == 2
+  expect no failures

@@ -1,0 +1,72 @@
+// Device pairing (docs/pairing/API.md): Settings' pairing form and token fallback, Pair another device's code, Paired devices.
+use Reply, Pairing, PairingCode, PairedDevices, DeviceRevoked from "./shapes.contract"
+use pairingRoute from "./policy.contract"
+
+members Studio
+  resource pairing = pairingState(endpoint) when pairingRoute(top(nav).name) as shape Pairing else empty()
+  resource pairedDevices = pairedDevices(endpoint) when top(nav).name == "pairedDevices" as shape PairedDevices else empty()
+  mutation pairingRedeemed as shape Reply queue refreshes pairing, agentConnections then afterPairingRedeemed
+  mutation pairingCodeCreated as shape PairingCode
+  mutation deviceRevoked as shape DeviceRevoked queue refreshes pairedDevices, pairing, agentConnections then afterDeviceRevoked
+  state pairingCode = ""
+  state deviceName = ""
+  state tokenOpen = false
+  state revokeAim = ""
+  state revokeAimName = ""
+  state revokeAimCurrent = false
+  // Before the first answer the screen reads neither paired nor not paired.
+  derive devicePaired = pairing.checked and pairing.paired
+  derive deviceUnpaired = pairing.checked and not pairing.paired
+  derive deviceDefaultName = viewport.hover == "hover" ? "Mac" : viewport.width >= 700 ? "iPad" : "iPhone"
+  // Only the sentence that applies: a setup code exists only while no device is paired.
+  derive pairingHelp = pairing.setupKnown ? (pairing.setupAvailable ? "Setting up for the first time? Your service prints a setup code in its log." : "Pairing a new device? On a device that’s already paired, open Settings › Pair another device.") : "Pairing a new device? On a device that’s already paired, open Settings › Pair another device. Setting up for the first time? Your service prints a setup code in its log."
+  derive pairingCodeReady = pairingCode.split("-").join("").length == 8
+  derive pairingError = pending(pairingRedeemed) ? "" : match pairingRedeemed { case some(r) => r.error, case none => "" }
+  derive revokeError = pending(deviceRevoked) ? "" : match deviceRevoked { case some(r) => r.error, case none => "" }
+  derive newPairingCode = match pairingCodeCreated { case some(r) => r.code, case none => "" }
+  derive newPairingMinutes = match pairingCodeCreated { case some(r) => r.minutes, case none => 0 }
+  derive newPairingError = pending(pairingCodeCreated) ? "" : match pairingCodeCreated { case some(r) => r.error, case none => "" }
+  // XXXX-XXXX as it is typed: upper case, letters and digits only, a hyphen after the fourth.
+  action setPairingCode(v: string)
+    let plain = v.toUpperCase().split("-").join("").split(" ").join("").slice(0, 8)
+    pairingCode = plain.length > 4 ? `${plain.slice(0, 4)}-${plain.slice(4)}` : plain
+  action setDeviceName(v: string)
+    deviceName = v
+  action pairThisDevice
+    if pairingCodeReady and not pending(pairingRedeemed)
+      blur()
+      send pairingRedeemed = redeemPairing(endpoint, pairingCode, deviceName.trim() == "" ? deviceDefaultName : deviceName)
+  action afterPairingRedeemed
+    match pairingRedeemed
+      case some(r)
+        if r.ok
+          pairingCode = ""
+          token = ""
+          tokenOpen = false
+          serviceCheckAddress = endpoint
+          send serviceConnected = refreshProduction(endpoint, "", clientStamp)
+      case none
+  action toggleTokenEntry
+    tokenOpen = not tokenOpen
+  action pairAnother
+    send pairingCodeCreated = createPairingCode(endpoint, time.epochAtZero + performanceNow())
+    visit(path("newDeviceCode"))
+  action newPairingCodeAgain
+    send pairingCodeCreated = createPairingCode(endpoint, time.epochAtZero + performanceNow())
+  action openPairedDevices
+    visit(path("pairedDevices"))
+  action askRevokeDevice(id: string, name: string, current: bool)
+    revokeAim = id
+    revokeAimName = name
+    revokeAimCurrent = current
+    showModal("revoke-device")
+  action revokeDevice
+    send deviceRevoked = revokePairedDevice(endpoint, revokeAim, revokeAimCurrent)
+  action afterDeviceRevoked
+    match deviceRevoked
+      case some(r)
+        if r.ok and r.current
+          token = ""
+          serviceCheckAddress = ""
+          openPairing()
+      case none

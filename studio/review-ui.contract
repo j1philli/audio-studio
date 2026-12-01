@@ -1,0 +1,252 @@
+// Review, Mark and Agents content (U4, layout.md WP-C). The root keeps the data and the actions;
+// these draw one note row, the Mark composer, a proposal card and an assistant reply.
+use EmptyState, Badge from "exact:content"
+use PrimaryAction, SecondaryAction from "./roles.contract"
+use componentControl, stamp from "./format.contract"
+
+// A proposal's state in editor language.
+fn proposalState(status: string): string = status == "pending" ? "Waiting for you" : status == "authorized" ? "Approved by your rules" : status == "accepted" ? "Accepted" : status == "rejected" ? "Declined" : status == "expired" ? "Expired" : status
+
+fn changeCount(n: number): string = `${n} ${n == 1 ? "change" : "changes"}`
+
+
+style ReviewRow
+  appearance="none"
+  display="flex"
+  flex-direction="row"
+  align-items="center"
+  flex=1
+  min-width=0
+  min-height=44
+  padding="10px 0"
+  gap=12
+  color="-exact-label"
+  text-align="start"
+
+// One note in Review's list: a tap opens its detail, the trailing button plays what was heard,
+// and a swipe deletes it (Undo stays in the list's footer).
+component ReviewNoteRow
+  props
+    controlsActive: bool
+    id: string
+    kind: string
+    title: string
+    detail: string
+    earlier: bool
+    canHear: bool
+    open: action
+    hear: action
+    remove: action
+    aim: action
+    menu: string
+    showDelete: bool
+  view
+    row delete=remove(id) contextmenu=aim(id, title) contextPopover=menu align-items="center" gap=8 padding="0 4px 0 16px" testId=componentControl(controlsActive, `note-row-${id}`)
+      button class=ReviewRow press=open(id) aria-label=`${kind == "keep" ? "Praise" : "Fix"}: ${title}, ${detail}` testId=componentControl(controlsActive, `marker-${id}`)
+        image (kind == "keep" ? "symbol:sf/hand.thumbsup.fill" : "symbol:sf/flag.fill") aria-hidden=true color=(kind == "keep" ? "-exact-system-green" : "-exact-system-orange")
+        column flex=1 min-width=0 gap=3
+          text title font="-exact-body"
+          text detail font="-exact-subheadline" color=(earlier ? "ink.warning" : "-exact-secondary-label") testId=componentControl(controlsActive, `note-context-${id}`)
+      if canHear
+        button press=hear(id) aria-label="Play what I heard" min-width=44 min-height=44 testId=componentControl(controlsActive, `reference-${id}`)
+          image "symbol:play-fill"
+      if showDelete
+        button press=remove(id) aria-label=`Delete ${kind == "keep" ? "praise" : "fix"}: ${title}` min-width=44 min-height=44 testId=componentControl(controlsActive, `note-delete-${id}`)
+          image "symbol:delete" color="-exact-secondary-label"
+
+// A note an agent connection added (add_review_note): its comment, then who wrote it, its kind and
+// where it is. A tap plays from there; a swipe dismisses it (the service keeps it).
+component AgentNoteRow
+  props
+    controlsActive: bool
+    id: string
+    kind: string
+    comment: string
+    label: string
+    at: number
+    end: number
+    play: action
+    dismiss: action
+  derive kindName = kind == "keep" ? "Praise" : kind == "fix" ? "Fix" : "Note"
+  derive detail = `${label} · ${kindName} · ${stamp(at)}${end > at ? `–${stamp(end)}` : ""}`
+  view
+    row delete=dismiss(id) align-items="center" gap=8 padding="0 16px" testId=componentControl(controlsActive, `agent-note-row-${id}`)
+      button class=ReviewRow press=play(at) aria-label=`${kindName} from ${label}: ${comment}, ${stamp(at)}` testId=componentControl(controlsActive, `agent-note-${id}`)
+        image (kind == "keep" ? "symbol:sf/hand.thumbsup.fill" : kind == "fix" ? "symbol:sf/flag.fill" : "symbol:sf/text.bubble") aria-hidden=true color=(kind == "keep" ? "-exact-system-green" : kind == "fix" ? "-exact-system-orange" : "-exact-secondary-label")
+        column flex=1 min-width=0 gap=3
+          text comment font="-exact-body"
+          text detail font="-exact-subheadline" color="-exact-secondary-label" testId=componentControl(controlsActive, `agent-note-detail-${id}`)
+
+// After Mark: the note is already saved; this asks what should change, without leaving the
+// screen or stopping playback. Typing saves as you go; Done puts it away; Cancel takes the mark back. On a phone it is a
+// card above the transport (its Done gives way to the keyboard bar's while typing). In a wide
+// window it is `docked`: a flat full-width band at the foot of the pane it belongs to (the
+// score beside the inspector), never a card floating across the split.
+shape ComposerViewport
+  keyboardHeight: number
+  accessibilityTextSize: bool
+
+component MarkComposer
+  props
+    controlsActive: bool
+    source: string
+    id: string
+    kind: string
+    place: string
+    value: string
+    error: string
+    busy: bool
+    docked: bool
+    edit: action
+    choose: action
+    reloadSaved: action
+    done: action
+    commit: action
+    cancel: action
+  resource viewport = exactViewport() as shape ComposerViewport
+  action change(v: string)
+    edit(source, id, v)
+  action key(k: string)
+    if k == "Escape"
+      blur()
+      commit()
+  view
+    column gap=8 padding=(docked ? "10px 16px 12px" : "10px 12px 12px") margin=(docked ? "0" : "0 12px 8px") border-radius=(docked ? 0 : 18) background-color=(docked ? "studio.panel" : "studio.raised") border-width=(docked ? 0 : 1) border-top-width=1 border-style="solid" border-color="studio.line" max-width=(docked ? "none" : "40rem") align-self=(docked ? "stretch" : "center") width="100%" box-sizing="border-box" testId=componentControl(controlsActive, "mark-composer")
+      row gap=10 align-items="center"
+        row role="radiogroup" aria-label="Kind of note"
+          button role="radio" aria-checked=(kind != "keep") press=choose(id, "fix") testId=componentControl(controlsActive, "mark-kind-fix")
+            text "Fix"
+          button role="radio" aria-checked=(kind == "keep") press=choose(id, "keep") testId=componentControl(controlsActive, "mark-kind-praise")
+            text "Praise"
+        if not viewport.accessibilityTextSize
+          text place font="-exact-footnote" color="-exact-secondary-label" flex=1 min-width=0 testId=componentControl(controlsActive, "mark-place")
+        else
+          view flex=1
+        button press=cancel(id) aria-label=(kind == "keep" ? "Cancel this praise" : "Cancel this fix") testId=componentControl(controlsActive, "mark-cancel")
+          text "Cancel" font-size="min(-exact-body, 28px)"
+        if docked or viewport.keyboardHeight == 0
+          button press=done aria-keyshortcuts=(controlsActive ? "Meta+Enter" : "") testId=componentControl(controlsActive, "mark-done")
+            text "Done" font-size="min(-exact-body, 28px)"
+      if viewport.accessibilityTextSize
+        text place font-size="min(-exact-footnote, 24px)" color="-exact-secondary-label" testId=componentControl(controlsActive, "mark-place")
+      textarea value=value font-size="min(-exact-body, 28px)" input=change key=key rows=2 field-sizing="content" max-height=132 maxlength=4000 placeholder=(kind == "keep" ? "What works here?" : "What should change?") aria-label=(kind == "keep" ? "What works here" : "What should change") id=componentControl(controlsActive, "edit-marker-comment") testId=componentControl(controlsActive, "marker-comment")
+      if error != ""
+        row gap=8 align-items="center"
+          text error role="alert" font="-exact-footnote" color="studio.warning" flex=1 min-width=0 testId=componentControl(controlsActive, "comment-error")
+          button press=reloadSaved(id) disabled=busy testId=componentControl(controlsActive, "reload-saved-comment")
+            text "Reload"
+
+// A proposal in the Agents thread: what it is, its state, and Accept · Listen · Decline.
+component ProposalCard
+  props
+    controlsActive: bool
+    id: string
+    label: string
+    explanation: string
+    origin: string
+    status: string
+    operations: number
+    stale: bool
+    ackPending: bool
+    playing: bool
+    deciding: bool
+    hearing: bool
+    open: action
+    decide: action
+    hear: action
+  view
+    column gap=10 padding=14 border-radius=12 background-color="ground.card" testId=componentControl(controlsActive, `proposal-card-${id}`)
+      if origin != ""
+        text origin font="-exact-footnote" color="-exact-secondary-label" testId=componentControl(controlsActive, `proposal-origin-${id}`)
+      button appearance="none" press=open(id) display="flex" flex-direction="row" align-items="center" gap=10 min-height=44 color="-exact-label" text-align="start" aria-label=`${label}, ${proposalState(status)}` testId=componentControl(controlsActive, `proposal-${id}`)
+        image "symbol:sparkles" aria-hidden=true color="ink.accent"
+        column flex=1 min-width=0 gap=3
+          text label font="-exact-headline"
+          if explanation != ""
+            text explanation font="-exact-subheadline" color="-exact-secondary-label"
+        image "symbol:forward-chevron" aria-hidden=true color="-exact-tertiary-label"
+      row gap=8 align-items="center" flex-wrap="wrap"
+        Badge(label=proposalState(status), tint=(status == "accepted" ? some("-exact-system-green") : status == "pending" or status == "authorized" ? some("AccentColor") : none))
+        text changeCount(operations) font="-exact-footnote" color="-exact-secondary-label"
+      if stale and (status == "pending" or status == "authorized")
+        text "The episode changed after this was proposed. Listen, then ask for a fresh version." font="-exact-footnote" color="ink.warning"
+      if ackPending
+        text "Your decision is saved here and will reach the agent when it’s back online." font="-exact-footnote" color="-exact-secondary-label"
+      if status == "pending" or status == "authorized"
+        row gap=8 align-items="center" flex-wrap="wrap"
+          button press=decide(id, "accepted") disabled=(stale or deciding) class=PrimaryAction testId=componentControl(controlsActive, `card-accept-${id}`)
+            text (status == "authorized" ? "Apply" : "Accept")
+          button press=hear(id, false) aria-pressed=playing disabled=hearing class=SecondaryAction testId=componentControl(controlsActive, `card-listen-${id}`)
+            image (playing ? "symbol:waveform" : "symbol:play-fill")
+            text "Listen"
+          button press=decide(id, "rejected") disabled=deciding min-height=44 testId=componentControl(controlsActive, `card-decline-${id}`)
+            text "Decline"
+
+// The assistant's answer to a request, as a reply in the thread.
+component AssistantReply
+  props
+    controlsActive: bool
+    id: string
+    title: string
+    message: string
+    request: string
+    uncertain: bool
+    proposalId: string
+    details: action
+    openProposal: action
+  view
+    column gap=8 padding=14 border-radius=12 background-color="ground.card" testId=componentControl(controlsActive, `assistant-task-${id}`)
+      if request != ""
+        text `You asked: “${request.length > 120 ? `${request.slice(0,120)}…` : request}”` font="-exact-footnote" color="-exact-secondary-label"
+      row gap=8 align-items="center"
+        image "symbol:sparkles" aria-hidden=true color="ink.accent"
+        text title font="-exact-subheadline" color="-exact-secondary-label" flex=1 min-width=0
+      if message != ""
+        text message
+      if uncertain
+        text "This request may not have finished. It won’t be sent again on its own; open Details to check it." font="-exact-footnote" color="ink.warning"
+      row gap=8 flex-wrap="wrap"
+        if proposalId != ""
+          button press=openProposal(proposalId) class=SecondaryAction testId=componentControl(controlsActive, `assistant-proposal-${id}`)
+            text "Open proposal"
+        button press=details(id) min-height=44 testId=componentControl(controlsActive, `provider-receipt-${id}`)
+          text "Details"
+
+// A grouped-list row that opens a tool: symbol, title, optional subtitle, chevron.
+component ReviewLink
+  props
+    controlsActive: bool
+    ident: string
+    icon: string
+    title: string
+    subtitle: string
+    disabled: bool
+    perform: action
+  view
+    button class=ReviewRow press=perform disabled=disabled padding="10px 16px" aria-label=(subtitle == "" ? title : `${title}, ${subtitle}`) testId=componentControl(controlsActive, ident)
+      image icon aria-hidden=true color="ink.accent" width=24
+      column flex=1 min-width=0 gap=2
+        text title font="-exact-body"
+        if subtitle != ""
+          text subtitle font="-exact-subheadline" color="-exact-secondary-label"
+      image "symbol:forward-chevron" aria-hidden=true color="-exact-tertiary-label"
+
+// One step of the Generate checklist: done (a check) or waiting (a dot), what it is, and a
+// tap that goes where it can be finished.
+component ChecklistRow
+  props
+    controlsActive: bool
+    ident: string
+    done: bool
+    title: string
+    detail: string
+    detailId: string
+    disabled: bool
+    perform: action
+  view
+    button class=ReviewRow press=perform disabled=disabled padding="10px 16px" aria-label=`${title}, ${done ? "done" : "to do"}, ${detail}` testId=componentControl(controlsActive, ident)
+      image (done ? "symbol:select-fill" : "symbol:sf/circle.dashed") aria-hidden=true color=(done ? "-exact-system-green" : "-exact-system-orange") width=24
+      column flex=1 min-width=0 gap=2
+        text title font="-exact-body"
+        text detail font="-exact-subheadline" color="-exact-secondary-label" testId=componentControl(controlsActive, detailId)
+      image "symbol:forward-chevron" aria-hidden=true color="-exact-tertiary-label"

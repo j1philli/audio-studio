@@ -1,0 +1,203 @@
+test "one audio owner advances across editor review export takes and the Library mini player"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "play"
+  clock +500 real
+  clock data
+  expect state paused == false
+  expect state at >= 0.2
+  tap "performance-panel"
+  clock data
+  expect state paused == false
+  expect tree has "episode-player"
+  back
+  tap "section-review"
+  clock data
+  expect state paused == false
+  tap "section-edit"
+  clock settle
+  tap "header-export"
+  clock data
+  expect state paused == false
+  tap "close-export"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock data
+  expect state paused == false
+  tap "preview-demo-alternate"
+  clock data
+  expect state paused == true
+  expect state previewPlaying == true
+  clock settle
+  expect enabled "play"
+  tap "return-episode"
+  clock data
+  expect state previewPlaying == false
+  back
+  tap "play"
+  clock +500 real
+  clock data
+  back
+  clock settle
+  back
+  clock settle
+  clock data
+  expect state paused == false
+  expect tree has "mini-player"
+  expect tree missing "episode-player"
+  expect tree missing "undo"
+  expect state transportMode == "mini"
+  clock +500 real
+  clock data
+  expect state at >= 0.8
+  tap "catalog-audio:assets/trial.wav"
+  clock data
+  expect state paused == false
+  expect state project.src == "assets/trial.wav"
+  tap "section-edit"
+  clock settle
+  tap "play"
+
+test "a bad import leaves the episode intact and Library does not expose episode feedback controls"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "workspace-menu"
+  clock settle
+  tap "menu-import-recording"
+  tap "choose-import-file"
+  pick "recording-picker" ".exact/picks/corrupt.wav"
+  clock data
+  tap "confirm-import"
+  clock data
+  expect tree has "import-error"
+  tap "close-import"
+  clock settle
+  expect tree has "transport-error"
+  tap "workspace-menu"
+  clock settle
+  tap "menu-import-recording"
+  clock settle
+  expect text "import-error" == ""
+  tap "close-import"
+  clock settle
+  expect tree has "transport-error"
+  back
+  clock settle
+  back
+  clock settle
+  clock data
+  expect tree missing "transport-error"
+  expect tree missing "episode-player"
+  expect tree missing "undo"
+  expect state project.revision == 0
+  tap "catalog-audio:assets/trial.wav"
+  tap "play"
+  clock +500 real
+  clock data
+  back
+  clock settle
+  back
+  clock settle
+  expect tree missing "praise-marker"
+  tap "mini-open"
+  clock settle
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  expect tree has "transport-notice"
+  expect state workspace.markers.length == 1
+  expect state paused == false
+  tap "section-edit"
+  clock settle
+  tap "play"
+
+test "review range survives transport browsing Locate and reopening"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "range-editor"
+  type "range-start" "1.125"
+  type "range-end" "2.875"
+  type "range-end" key "Enter"
+  clock settle
+  tap "apply-range"
+  tap "forward"
+  tap "play"
+  clock +300 real
+  clock data
+  tap "play"
+  expect state rangeStart == 1.125
+  expect state rangeEnd == 2.875
+  back
+  clock settle
+  back
+  clock settle
+  tap "catalog-audio:assets/trial.wav"
+  clock settle
+  tap "locate"
+  clock +1
+  clock data
+  expect state viewMode == "arrange"
+  expect state rangeStart == 1.125
+  expect state rangeEnd == 2.875
+  clock +800
+  clock data
+  reload
+  clock data
+  clock +1
+  clock data
+  expect state rangeStart == 1.125
+  expect state rangeEnd == 2.875
+
+test "a muted moment is labeled and marked as silence while listening"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "mute-Maya"
+  clock data
+  expect state listeningSpeaker == ""
+  tap "play"
+  clock +300 real
+  clock data
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  expect state workspace.markers.0 .context == "Silence"
+  expect state workspace.markers.0 .referenceAvailable == true
+  expect tree has "transport-notice"
+  tap "section-edit"
+  clock settle
+  tap "play"
+
+test "the numeric keyboard offers a working native Done action" on ios
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "range-editor"
+  type "range-start" "1.25"
+  type "range-end" "2.5"
+  tap "dismiss-keyboard"
+  clock settle
+  tap "apply-range"
+  clock data
+  expect state rangeStart == 1.25
+  expect state rangeEnd == 2.5

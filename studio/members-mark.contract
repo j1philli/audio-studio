@@ -1,0 +1,71 @@
+// The Mark composer: comment drafts, the note being written, its kind, saving and pruning.
+use CommentDraft, CommentSave from "./shapes.contract"
+use markerNumber, commentValue, savedVersion from "./format.contract"
+
+members Studio
+  state commentDrafts: CommentDraft[] = []
+  mutation commentSaved as shape CommentSave queue refreshes workspace, syncStatus then afterCommentSaved
+  state markComposerSource = ""
+  state markComposerFloor = 0
+  derive composerNote = sortBy(workspace.markers.filter(m => markComposerSource != "" and markComposerSource == project.src and markerNumber(m.id) > markComposerFloor), m => markerNumber(m.id)).slice(-1)
+  derive composerId = composerNote.map(m => m.id).join("")
+  derive composerValue = commentValue(commentDrafts, project.src, composerId, composerNote.map(m => m.comment).join(""))
+  derive composerError = commentDrafts.filter(d => d.source == project.src and d.id == composerId).map(d => d.error).join("")
+  derive composerDrafting = commentDrafts.filter(d => d.source == project.src and d.id == composerId).length > 0
+  // Cancel: the mark goes as if never made (its unsaved words too); Undo delete in Review brings it back.
+  action cancelMark(id: string)
+    commentDrafts = commentDrafts.filter(d => d.source != project.src or d.id != id)
+    markComposerSource = ""
+    noteNotice = ""
+    blur()
+    send saved = deleteNote(project.src, id)
+  action closeMarkComposer
+    markComposerSource = ""
+    blur()
+    saveComment()
+  // The versions this app's own saves produced, so a workspace read that started before a save landed
+  // (and arrives after it) cannot make the next save look like a change from elsewhere.
+  state commentVersions: CommentDraft[] = []
+  // Typing saves on a pause, not on every key: each save reloads the workspace, which on a long episode
+  // costs more than a keystroke's time, and saves sent faster than that pile up behind one another.
+  derive unsavedComments = commentDrafts.filter(d => d.source == project.src and d.text != d.sent)
+  derive unsavedKey = unsavedComments.map(d => `${d.id}|${d.text}`).join(",")
+  task saveCommentOnPause when unsavedKey != "" key=unsavedKey
+    after(500, saveComment)
+  task saveCommentWhileTyping when unsavedKey != ""
+    every(2000, saveComment)
+  action saveComment
+    if not pending(commentSaved)
+      match first(unsavedComments)
+        case some(d)
+          commentDrafts = commentDrafts.map(x => (x.source == d.source and x.id == d.id ? CommentDraft(x,error="",version=x.version + 1,sent=d.text) : x))
+          send commentSaved = setMarkerComment(d.source, d.id, d.text, d.version)
+        case none
+  action markKind(id: string, kind: string)
+    let drafts = commentDrafts.filter(d => d.source == project.src and d.id == id)
+    let savedText = workspace.markers.filter(m => m.id == id).map(m => m.comment).join("")
+    let version = drafts.length > 0 ? sum(drafts.map(d => d.version)) : savedVersion(workspace.markers, commentVersions, project.src, id)
+    let sent = drafts.length > 0 ? drafts.map(d => d.sent).join("") : savedText
+    let text = commentValue(commentDrafts, project.src, id, savedText)
+    if workspace.markers.filter(m => m.id == id and m.kind != kind).length > 0
+      commentDrafts = commentDrafts.filter(d => d.source != project.src or d.id != id).concat([CommentDraft(error="",source=project.src,id=id,text=text,version=version + 1,sent=sent)])
+      send commentSaved = setMarkerKind(project.src, id, kind, version)
+  task pruneCommentDrafts key=workspace.markers.map(m => `${m.id}-${m.version}`).join(",")
+    after(1, pruneCommentDrafts)
+  action pruneCommentDrafts
+    commentDrafts = commentDrafts.filter(d => d.source != project.src or workspace.markers.filter(m => m.id == d.id and m.version == d.version and m.comment == d.text).length == 0)
+  action afterCommentSaved
+    match commentSaved
+      case some(r)
+        // A save that failed before the note was read changed nothing: its draft goes back to the version it
+        // had and waits to go again (the next pause or the 2 s tick), so the following save does not claim a
+        // version this device never stored ("This comment changed elsewhere").
+        commentDrafts = commentDrafts.map(d => (d.source == r.source and d.id == r.id ? (r.retry ? CommentDraft(d,error=r.error,version=d.version - 1,sent="") : CommentDraft(d,error=r.error)) : d))
+        if r.ok
+          commentVersions = commentVersions.filter(v => v.source != r.source or v.id != r.id).concat([CommentDraft(error="",source=r.source,id=r.id,text="",version=r.version,sent="")])
+      case none
+  action reloadSavedComment(id: string)
+    if not pending(commentSaved)
+      commentDrafts = commentDrafts.filter(d => d.source != project.src or d.id != id)
+      commentVersions = commentVersions.filter(v => v.source != project.src or v.id != id)
+      commentSaved = none

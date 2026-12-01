@@ -1,0 +1,1229 @@
+// Every record shape the Studio root and its members files read: resource and mutation
+// replies, view records and drafts. Leaf file: it uses nothing, so any file may `use` from it.
+
+shape PassageControls
+  provider: string
+  available: bool
+  message: string
+  fields: ModelField[]
+
+shape VoiceChoice
+  id: string
+  label: string
+
+shape VoiceAsset
+  id: string
+  name: string
+  duration: number
+  selected: bool
+
+shape VoiceReferenceProof
+  id: string
+  hash: string
+  duration: number
+  label: string
+
+shape VoiceOperation
+  references: VoiceReferenceProof[]
+  id: string
+  tool: string
+  status: string
+  error: string
+  voiceId: string
+  verificationRequired: bool
+  verified: bool
+  prompt: string
+  reference: string
+  receipt: string
+  settings: string
+  result: string
+  consented: bool
+
+shape VoiceWorkshop
+  tool: string
+  tools: VoiceChoice[]
+  fields: ModelField[]
+  uploadFields: ModelField[]
+  bindings: VoiceChoice[]
+  binding: string
+  reference: string
+  parent: string
+  prompt: string
+  voiceId: string
+  assets: VoiceAsset[]
+  selected: string
+  items: VoiceOperation[]
+  pending: bool
+  available: bool
+
+shape MixEnvelope
+  ok: bool
+  error: string
+  config: string
+  path: string
+  start: number
+  end: number
+  duration: number
+  level: number
+
+shape AudioCacheStatus
+  ok: bool
+  error: string
+  bytes: number
+  protectedBytes: number
+  canFree: number
+  removed: number
+  freed: number
+  remaining: number
+  limit: number
+
+shape RetentionFile
+  id: string
+  label: string
+  bytes: number
+
+shape RetentionStatus
+  ok: bool
+  error: string
+  count: number
+  bytes: number
+  protected: number
+  files: RetentionFile[]
+
+shape PrunedDownloads
+  ok: bool
+  error: string
+  removed: number
+  bytes: number
+
+shape TranscriptChunk
+  id: string
+  index: number
+  status: string
+  offset: number
+  seconds: number
+
+shape TranscriptDifference
+  id: string
+  label: string
+  timed: bool
+  start: number
+  end: number
+
+shape TranscriptStatus
+  current: bool
+  stale: bool
+  source: string
+  provider: string
+  reference: string
+  available: bool
+  id: string
+  hash: string
+  src: string
+  complete: bool
+  completed: number
+  chunks: TranscriptChunk[]
+  page: number
+  pages: number
+  text: string
+  alignment: string
+  boundaryNote: string
+  compared: bool
+  aligned: bool
+  agreement: number
+  errors: number
+  unit: string
+  comparisonError: string
+  differences: TranscriptDifference[]
+
+shape SourceReply
+  ok: bool
+  error: string
+  source: string
+
+// A cloud episode opening, or one that stopped opening, as its row says it (open-progress.ts).
+shape OpenProgressItem
+  id: string
+  phase: string
+  label: string
+  busy: bool
+  fraction: number
+  error: string
+
+shape OpenProgress
+  items: OpenProgressItem[]
+
+shape QualityProgress
+  active: bool
+  fraction: number
+
+shape ExportCache
+  ok: bool
+  error: string
+  bytes: number
+  count: number
+  canFree: number
+  removed: number
+  freed: number
+  kept: number
+
+shape PreparedReference
+  ok: bool
+  error: string
+  source: string
+  id: string
+
+shape PronunciationSource
+  audio: string
+  id: string
+  title: string
+  url: string
+  excerpt: string
+  kind: string
+  kindLabel: string
+  reference: string
+
+shape PronunciationAlternative
+  id: string
+  rendering: string
+  notation: string
+  note: string
+  chosen: bool
+  sources: PronunciationSource[]
+
+shape PronunciationEntry
+  id: string
+  term: string
+  locale: string
+  meaning: string
+  status: string
+  statusLabel: string
+  chosenBy: string
+  pending: bool
+  conflict: bool
+  cloudChoice: string
+  alternatives: PronunciationAlternative[]
+
+shape Pronunciations
+  available: bool
+  revision: number
+  agentsMaySelect: bool
+  pending: number
+  needsResearch: number
+  researched: number
+  chosen: number
+  entries: PronunciationEntry[]
+
+shape MusicItem
+  origin: string
+  licensor: string
+  licenseType: string
+  licenseExcerpt: string
+  territory: string
+  expires: string
+  licenseDocument: string
+  licenseURL: string
+  retrieved: string
+  id: string
+  title: string
+  creator: string
+  license: string
+  source: string
+  attribution: string
+  duration: number
+  retained: bool
+
+shape MusicLibrary
+  query: string
+  page: number
+  hasMore: bool
+  items: MusicItem[]
+  owned: MusicItem[]
+
+shape MusicReady
+  ok: bool
+  error: string
+  source: string
+  catalog: string
+  id: string
+
+shape ClipMix
+  source: string
+  id: string
+  revision: number
+  speaker: string
+  role: string
+  fadeIn: number
+  fadeOut: number
+  duck: bool
+  floor: number
+  attack: number
+  release: number
+  hold: number
+  moves: number
+  laneDucked: number
+
+shape QualityFinding
+  clipId: string
+  id: string
+  kind: string
+  start: number
+  end: number
+  label: string
+
+shape ServiceCheckRow
+  id: string
+  title: string
+  detail: string
+  severity: string
+  clipId: string
+  start: number
+  end: number
+
+shape ServiceChecks
+  available: bool
+  error: string
+  lineSummary: string
+  auditSummary: string
+  rows: ServiceCheckRow[]
+  nameSummary: string
+  nameRows: ServiceCheckRow[]
+
+shape QualityView
+  source: string
+  checked: bool
+  current: bool
+  revision: number
+  created: number
+  peak: number
+  clipped: number
+  rmsDBFS: number
+  truncated: bool
+  silenceDBFS: number
+  minimumSilence: number
+  findings: QualityFinding[]
+
+shape CastSyncReply
+  ok: bool
+  error: string
+  show: string
+  draft: string
+  fingerprint: string
+
+shape CastDifference
+  id: string
+  label: string
+  local: string
+  cloud: string
+  choice: string
+
+shape CastSync
+  show: string
+  draft: string
+  cloudId: string
+  revision: number
+  fingerprint: string
+  ready: bool
+  changed: bool
+  changes: CastDifference[]
+
+shape SyncBackup
+  id: string
+  label: string
+  revision: number
+
+shape SyncItem
+  id: string
+  label: string
+  device: string
+  published: bool
+  created: number
+
+shape SyncConflict
+  id: string
+  label: string
+  clip: string
+  local: string
+  remote: string
+  allowBoth: bool
+  choice: string
+
+shape SyncChange
+  id: string
+  label: string
+  origin: string
+  destination: string
+  moved: bool
+
+shape SyncStatus
+  backups: SyncBackup[]
+  source: string
+  enabled: bool
+  head: string
+  base: string
+  progress: string
+  error: string
+  pending: bool
+  attempted: bool
+  completed: number
+  total: number
+  hasMore: bool
+  items: SyncItem[]
+  version: string
+  label: string
+  fingerprint: string
+  ready: bool
+  hasBase: bool
+  conflicts: SyncConflict[]
+  changes: SyncChange[]
+  // The compared version's agent ("" for a device's or the service's): Compare reads "Keep yours / Keep Grokbot's".
+  otherName: string
+
+shape SyncReply
+  source: string
+  ok: bool
+  error: string
+
+shape RouteOpen
+  ok: bool
+  error: string
+  location: string
+  requested: string
+  entry: number
+  intent: number
+  source: string
+  beforeSource: string
+  // Navigation moved on while it opened: not an error to show (the row says what stayed cached).
+  superseded: bool
+
+shape ActivationScope
+  entry: number
+  url: string
+  intent: number
+
+shape CatalogEpisode
+  source: string
+  title: string
+  showId: string
+  showName: string
+  cached: bool
+  status: string
+
+shape Navigation
+  activeShow: string
+  shows: NavigationShow[]
+  episodes: CatalogEpisode[]
+  items: CatalogItem[]
+
+shape NavigationShow
+  id: string
+  name: string
+  episodeCount: number
+  draftCount: number
+
+shape CatalogItem
+  id: string
+  kind: string
+  source: string
+  title: string
+  showId: string
+  showName: string
+  cached: bool
+  status: string
+  draftId: string
+  episodeId: string
+  progress: number
+  duration: number
+  current: bool
+
+shape ShowSearch
+  show: string
+  query: string
+
+shape ListeningState
+  source: string
+  at: number
+  selected: string
+  mode: string
+  rangeStart: number
+  rangeEnd: number
+  reviewRange: bool
+  windowStart: number
+  zoom: number
+  follow: bool
+  scoreKey: string
+  scoreOffset: number
+  arrangeScroll: number
+  location: string
+
+shape Viewport
+  width: number
+  height: number
+  keyboardHeight: number
+  accessibilityTextSize: bool
+  prefersReducedMotion: bool
+  hover: string
+
+shape Project
+  showId: string
+  title: string
+  episode: string
+  provenance: string
+  duration: number
+  src: string
+  revision: number
+  muted: string[]
+
+shape Clip
+  waveIndex: number
+  id: string
+  speaker: string
+  text: string
+  start: number
+  end: number
+  gain: number
+  sourceStart: number
+  sourceEnd: number
+  sourceDuration: number
+  assetId: string
+  path: string
+  tint: string
+  direction: string
+  peak: number
+  peakLabel: string
+  noteCount: number
+  takeAvailable: bool
+  takeLabel: string
+
+shape ScoreRow
+  id: string
+  kind: string
+  clipIndex: number
+  markerIndex: number
+
+shape EpisodeMarker
+  id: string
+  kind: string
+  label: string
+  at: number
+  gap: number
+  title: string
+
+shape Waveform
+  id: string
+  path: string
+
+shape Track
+  id: string
+  speaker: string
+  count: number
+  tint: string
+
+shape TimelineClip
+  id: string
+  clip: Clip
+  left: number
+  width: number
+  path: string
+
+shape TimelineLane
+  id: string
+  speaker: string
+  count: number
+  tint: string
+  clipIndices: number[]
+
+shape Arrangement
+  start: number
+  end: number
+  span: number
+  total: number
+  clips: TimelineClip[]
+  lanes: TimelineLane[]
+  ticks: number[]
+  largeTicks: number[]
+
+shape SentNote
+  id: string
+  kind: string
+  comment: string
+  quote: string
+  reference: string
+  deleted: bool
+  change: string
+
+shape Receipt
+  id: string
+  revision: number
+  label: string
+  sent: string
+  notes: SentNote[]
+
+shape Marker
+  id: string
+  at: number
+  end: number
+  kind: string
+  comment: string
+  clipId: string
+  context: string
+  anchorLabel: string
+  quote: string
+  previous: bool
+  delivery: string
+  version: number
+  referenceAvailable: bool
+  previousId: string
+  nextId: string
+  last: bool
+
+shape HistoryChild
+  id: number
+  label: string
+
+shape HistoryEntry
+  id: number
+  label: string
+  active: bool
+  parent: number
+  previousId: number
+  children: HistoryChild[]
+  branch: bool
+  start: number
+  end: number
+  duration: number
+
+// A note's comment as typed. `sent` is the text last sent to be saved (or the saved text when the draft
+// began): the draft is unsaved while `text` differs. `version` is the note's version once every save
+// sent for it lands.
+shape CommentDraft
+  error: string
+  source: string
+  id: string
+  text: string
+  version: number
+  sent: string
+
+shape CommentSave
+  ok: bool
+  error: string
+  source: string
+  id: string
+  version: number
+  retry: bool
+
+shape Mix
+  ok: bool
+  error: string
+  src: string
+  duration: number
+  frames: number
+  peak: number
+  clipped: number
+  limited: number
+
+shape Export
+  creditSrc: string
+  creditCount: number
+  ok: bool
+  error: string
+  src: string
+  name: string
+  bytes: number
+
+shape PlaybackPoint
+  at: number
+  id: string
+
+shape PlaybackBucket
+  points: PlaybackPoint[]
+
+shape Workspace
+  playback: PlaybackBucket[]
+  waves: string[]
+  stateCount: number
+  source: string
+  revision: number
+  scoreRows: ScoreRow[]
+  tracks: Track[]
+  clips: Clip[]
+  ticks: number[]
+  episodeMarkers: EpisodeMarker[]
+  markers: Marker[]
+  muted: string[]
+  canUndo: bool
+  canRedo: bool
+  history: HistoryEntry[]
+  unsent: number
+  deletedCount: number
+  lastReceipt: number
+  deliveryCount: number
+  pendingDelivery: bool
+  pendingAttempted: bool
+  pendingId: string
+  receipts: Receipt[]
+  pendingNotes: SentNote[]
+  pendingRevision: number
+
+shape CastMember
+  name: string
+  voiceId: string
+  personality: string
+  provider: string
+  language: string
+  speed: number
+  model: string
+  optionsText: string
+
+shape ShowOption
+  id: string
+  name: string
+
+shape ScriptLine
+  id: string
+  speaker: string
+  text: string
+
+shape EpisodeSummary
+  id: string
+  title: string
+  showName: string
+  status: string
+  lineCount: number
+  completed: number
+  reserved: number
+  created: number
+
+shape SavedSession
+  src: string
+  title: string
+  path: string
+
+shape Production
+  generationReady: bool
+  draftId: string
+  drafts: ShowOption[]
+  showId: string
+  showName: string
+  cast: CastMember[]
+  shows: ShowOption[]
+  title: string
+  script: string
+  pause: number
+  lines: ScriptLine[]
+  issues: string[]
+  reserved: number
+  episodeId: string
+  episodes: EpisodeSummary[]
+  cloudShows: ShowOption[]
+  connected: bool
+  remaining: number
+  sessions: SavedSession[]
+
+shape Time
+  epochAtZero: number
+  seed: number
+  utcOffset: number
+
+shape FishConnection
+  ok: bool
+  error: string
+  url: string
+
+shape PerformanceTake
+  path: string
+  id: string
+  text: string
+  direction: string
+  status: string
+  error: string
+  duration: number
+  reserved: number
+  cloudChoice: bool
+  current: bool
+  cached: bool
+
+shape TakePanel
+  uncertain: bool
+  provider: string
+  waveSpan: number
+  ok: bool
+  error: string
+  episodeId: string
+  lineId: string
+  demo: bool
+  currentId: string
+  audioRevision: number
+  total: number
+  remaining: number
+  text: string
+  direction: string
+  directionReference: string
+  personality: string
+  takes: PerformanceTake[]
+
+shape RetakeQuote
+  dollars: string
+  available: string
+  error: string
+  credits: number
+  valid: bool
+
+shape DirectionSave
+  ok: bool
+  error: string
+  source: string
+  id: string
+
+shape WaveBundle
+  ok: bool
+  error: string
+  owner: string
+  lanes: WaveLane[]
+
+shape WaveLane
+  missing: bool
+  id: string
+  label: string
+  path: string
+
+shape AuditionPlan
+  focusIds: string[]
+  lanes: WaveLane[]
+  ok: bool
+  error: string
+  source: string
+  revision: number
+  ticket: number
+  id: string
+  label: string
+  duration: number
+  spec: string
+  windowStart: number
+  focusStart: number
+  focusEnd: number
+
+shape LiveState
+  ok: bool
+  error: string
+  source: string
+  ready: bool
+  playing: bool
+  at: number
+  duration: number
+  underruns: number
+  buffered: number
+  peak: number
+  clipped: number
+  generation: number
+  ticket: number
+
+shape ModelChoice
+  id: string
+  label: string
+
+shape ModelField
+  key: string
+  label: string
+  description: string
+  kind: string
+  value: string
+  configured: bool
+  fallback: string
+  choices: ModelChoice[]
+  minimum: number
+  maximum: number
+
+shape ModelGroup
+  speaker: string
+  fields: ModelField[]
+
+shape ModelControls
+  showId: string
+  draftId: string
+  schemaId: string
+  message: string
+  groups: ModelGroup[]
+
+shape RequestedAgain
+  source: string
+  id: string
+  next: string
+  ok: bool
+  error: string
+
+shape ProviderWorkItem
+  id: string
+  episode: string
+  title: string
+  show: string
+  provider: string
+  operation: string
+  status: string
+
+shape ProviderWork
+  items: ProviderWorkItem[]
+  hasMore: bool
+  next: number
+  error: string
+
+shape TaskDetail
+  source: string
+  id: string
+  available: bool
+  error: string
+  provider: string
+  operation: string
+  status: string
+  revision: number
+  reserved: number
+  held: number
+  charged: string
+  receipt: string
+  reason: string
+  canRecover: bool
+  canRequestAgain: bool
+  canSettle: bool
+  billingReference: string
+  message: string
+  text: string
+  page: number
+  pages: number
+  alignment: string
+  proposalId: string
+
+shape TranscriptionRecording
+  id: string
+  label: string
+  duration: number
+
+shape TranscriptionRecordings
+  source: string
+  items: TranscriptionRecording[]
+
+shape AssistantDraft
+  source: string
+  text: string
+  version: number
+
+shape AssistantTask
+  id: string
+  provider: string
+  operation: string
+  status: string
+  reserved: number
+  revision: number
+  message: string
+  proposalId: string
+  request: string
+
+shape AssistantInbox
+  source: string
+  service: string
+  items: AssistantTask[]
+
+// A provider on Settings › Providers & limits. OpenAI and xAI count micro-dollars, Fish credits
+// (`unit`). Fish only: the account Fish reports (get_credit_balance), flattened: `hasAccount` is
+// false until the service has read it once, and `updated` reads "Updated 2 minutes ago".
+// `limitChanged` reads "Changed 5 minutes ago on Josh’s Mac" (when the credit limit last changed), else "".
+shape ProviderStatus
+  charged: number
+  reserved: number
+  provider: string
+  configured: bool
+  error: string
+  managedKey: bool
+  cap: number
+  used: number
+  available: number
+  unit: string
+  hasAccount: bool
+  plan: string
+  remaining: number
+  updated: string
+  accountError: string
+  limitChanged: string
+
+shape ProviderSettings
+  ok: bool
+  error: string
+  revision: number
+  providers: ProviderStatus[]
+
+shape AgentConnection
+  id: string
+  label: string
+  scopes: string[]
+  created: number
+  expires: number
+  revoked: bool
+  access: string
+  // "Apply its edits automatically"; autoApplyKnown is false on a service that predates the switch.
+  autoApply: bool
+  autoApplyKnown: bool
+
+shape AgentEpisodeChoice
+  id: string
+  title: string
+
+shape AgentShowChoice
+  id: string
+  name: string
+  episodes: AgentEpisodeChoice[]
+
+shape AgentEpisodePick
+  show: string
+  episode: string
+
+shape AgentConnections
+  ok: bool
+  error: string
+  items: AgentConnection[]
+  shows: AgentShowChoice[]
+
+shape IssuedConnection
+  ok: bool
+  error: string
+  token: string
+  id: string
+  expires: number
+
+shape AgentChange
+  id: string
+  clip: string
+  label: string
+  text: string
+
+shape AgentProposal
+  origin: string
+  eligible: bool
+  eligibilityReason: string
+  automatic: bool
+  acceptedRevision: number
+  id: string
+  label: string
+  explanation: string
+  revision: number
+  operations: number
+  status: string
+  ackPending: bool
+  stale: bool
+  changes: AgentChange[]
+
+shape AgentInbox
+  source: string
+  items: AgentProposal[]
+
+shape ApprovalPolicy
+  source: string
+  ok: bool
+  error: string
+  revision: number
+  enabled: bool
+  minimumConfidence: number
+  maxChangedClips: number
+  maxAffectedSeconds: number
+  allowRemoval: bool
+
+shape AutomaticReply
+  id: string
+  source: string
+  ok: bool
+  error: string
+  at: number
+  ticket: number
+  parked: bool
+
+shape AgentReply
+  source: string
+  ok: bool
+  error: string
+
+shape Reply
+  ok: bool
+  error: string
+
+// A review note an agent connection added (add_review_note); `label` names the connection.
+shape AgentNote
+  id: string
+  kind: string
+  comment: string
+  label: string
+  at: number
+  end: number
+  lineId: string
+
+shape AgentNotes
+  ok: bool
+  error: string
+  source: string
+  items: AgentNote[]
+
+// Device pairing (docs/pairing/API.md). `checked` is false only before the first answer.
+shape Pairing
+  checked: bool
+  paired: bool
+  deviceId: string
+  deviceName: string
+  viaToken: bool
+  setupKnown: bool
+  setupAvailable: bool
+  notice: string
+  error: string
+
+shape PairingCode
+  ok: bool
+  error: string
+  code: string
+  minutes: number
+
+shape PairedDevice
+  id: string
+  name: string
+  lastSeen: string
+  current: bool
+
+shape PairedDevices
+  ok: bool
+  error: string
+  devices: PairedDevice[]
+
+shape DeviceRevoked
+  ok: bool
+  error: string
+  current: bool
+
+// The system's Now Playing and the media commands it delivered (sources-media.ts). `seq` counts
+// commands within one native `session`; `seekSeq` is the `seq` of the last one that moved the
+// playhead, to `seekAt`. The rest is what Now Playing shows.
+shape MediaState
+  session: string
+  seq: number
+  source: string
+  paused: bool
+  seekSeq: number
+  seekAt: number
+  published: bool
+  title: string
+  artist: string
+  album: string
+  duration: number
+  elapsed: number
+  rate: number
+
+// Where the native player was as the app came forward from a Live Activity's Fix link.
+shape FixMoment
+  ok: bool
+  error: string
+  source: string
+  at: number
+  playing: bool
+
+// ActivityKit's reserved sources (contract-grammar "Live Activities").
+shape ActivityHandle
+  id: string
+shape ActivityFact
+  id: string
+  kind: string
+  activityState: string
+shape Activities
+  linked: bool
+  activities: ActivityFact[]
+
+// Notes brought in from the cloud (made or changed on another device): how many changed here.
+shape NotesPull
+  ok: bool
+  error: string
+  changed: number
+
+// A place in an episode another device reported (members-handoff.contract); `found` false when none is new.
+shape ListeningTake
+  ok: bool
+  error: string
+  source: string
+  found: bool
+  at: number
+  selected: string
+  mode: string
+  rangeStart: number
+  rangeEnd: number
+  reviewRange: bool
+
+// One automatic sync cycle (sync-auto.ts): action is none, shared, updated, conflict or waiting.
+shape AutoSyncReply
+  source: string
+  ok: bool
+  error: string
+  action: string
+  incoming: string
+
+// Agent edits on this episode (sync-edits.ts): the "Needs you" banner, the arrival notice and Versions.
+shape SyncEditItem
+  id: string
+  label: string
+  summary: string
+  when: string
+  overlaps: bool
+  conflicts: string
+
+shape SyncEditGroup
+  id: string
+  name: string
+  versions: string[]
+  earlier: number
+  items: SyncEditItem[]
+
+shape SyncHistoryRow
+  id: string
+  who: string
+  title: string
+  when: string
+  current: bool
+  reverted: bool
+  canRevert: bool
+  before: string
+  agent: bool
+
+shape SyncOtherRow
+  id: string
+  who: string
+  title: string
+  when: string
+  status: string
+
+shape SyncEdits
+  source: string
+  supported: bool
+  count: number
+  overlaps: number
+  title: string
+  detail: string
+  first: string
+  latest: string
+  groups: SyncEditGroup[]
+  stoppedVersion: string
+  stoppedMessage: string
+  stoppedName: string
+  arrivalName: string
+  arrivalLabel: string
+  arrivalSummary: string
+  arrivalVersion: string
+  // The timeline's revision the arrival left: the notice shows while project.revision is still this.
+  arrivalRevision: number
+  currentWho: string
+  currentTitle: string
+  currentWhen: string
+  // "up-to-date", "sharing", "downloading", "review" or "not-shared".
+  deviceState: string
+  history: SyncHistoryRow[]
+  others: SyncOtherRow[]
+
+shape SyncEditReply
+  source: string
+  ok: bool
+  error: string
+  kind: string
+  applied: number
+  reverted: bool
+  message: string
+  review: string

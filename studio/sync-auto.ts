@@ -1,0 +1,289 @@
+/**
+ * Automatic episode sync: one cycle per call (members-autosync.contract schedules it). A device with
+ * unshared edits on top of the cloud head publishes them; a device with none takes the newer cloud edit
+ * (fast-forward); when both changed nothing is automatic and the Sync screen compares as before.
+ *
+ * Decisions use `documentPrint` (the timeline alone). Notes are never part of them and a fast-forward keeps
+ * this device's notes exactly as they are: they sync on their own channel (members-delivery.contract).
+ * After a fast-forward `sharedDocument` is the new local print and `base` the head, so the next cycle on
+ * either device sees nothing to do: an update never publishes again.
+ */
+import type {NativeModule, Storage, Store as SecretStore} from './app.contract.d.ts';
+import {commit, currentProject} from './model';
+import {
+  decodeCloudBranch,
+  amendSync,
+  documentPrint,
+  downloadBranchAudio,
+  fetchSyncBranch,
+  prepareSync,
+  publishSync,
+  readCloudBranch,
+  readSync,
+  refreshSync,
+  resolveSync,
+  syncFingerprintAsync,
+  syncStatePath,
+  writeSync,
+  type SyncHttp,
+  type SyncState,
+} from './sync-client';
+import {canonicalReview} from './sync-review';
+import {canonicalHistoryAsync} from './sync-origins';
+import {importBranchHistoryAsync} from './sync-history';
+import {removeSyncBackup, writeSyncBackup} from './sync-backup';
+import {applySync} from './sync-apply';
+import {syncPair} from './app-sync';
+import {syncHttp} from './app-service';
+import {readDocument, withSyncProject, installDocument, documentChanged} from './app-document';
+import {readReview, reviewDocument} from './app-review';
+import {prepareDocumentSave} from './document-save';
+import {assertSource} from './navigation';
+import {serviceBase} from './service-url';
+import {errorMessage} from './reply';
+import {nextTurn} from './turns';
+import {arrivalStep, arrivalsSince, refreshPendingEdits, whatChanged} from './sync-edits';
+import {changeSummary} from './sync-summary';
+import {gate} from './gates';
+
+export type AutoSyncAction = 'none' | 'shared' | 'updated' | 'conflict' | 'waiting';
+/** `incoming`: the agent whose newer edit waits for playback to pause ("" when none, or not an agent's). */
+export type AutoSyncReply = {source: string; ok: boolean; error: string; action: AutoSyncAction; incoming: string};
+
+/** Restore points kept when automatic updates add one each. */
+const KEPT_BACKUPS = 10;
+
+export async function autoSync(
+  storage: Storage,
+  store: SecretStore,
+  native: NativeModule | null | undefined,
+  source: string,
+  endpoint: string,
+  token: string,
+  playing: boolean,
+): Promise<AutoSyncReply> {
+  if (!/^episode:[a-f0-9-]{36}$/i.test(source)) return {source, ok: true, error: '', action: 'none', incoming: ''};
+  let connection: Awaited<ReturnType<typeof syncHttp>>;
+  try {
+    connection = await syncHttp(endpoint, token, store);
+  } catch (error) {
+    return {source, ok: false, error: errorMessage(error), action: 'waiting', incoming: ''};
+  }
+  // The sync state is kept under the endpoint as the person typed it (serviceBase), as every sync source does.
+  const service = serviceBase(endpoint),
+    reply = await syncOnce(storage, native, source, service, connection.http, playing);
+  // What waits for the owner ("Needs you") rides on the same cycle; a service without it changes nothing.
+  if (reply.action !== 'waiting' || reply.ok)
+    try {
+      const {device} = await readSync(storage, service, source);
+      await refreshPendingEdits(storage, service, source, connection.http, device);
+    } catch {}
+  return reply;
+}
+
+async function syncOnce(
+  storage: Storage,
+  native: NativeModule | null | undefined,
+  source: string,
+  service: string,
+  http: SyncHttp,
+  playing: boolean,
+): Promise<AutoSyncReply> {
+  const done = (action: AutoSyncAction, error = '', incoming = ''): AutoSyncReply => ({
+    source,
+    ok: error === '',
+    error,
+    action,
+    incoming,
+  });
+  try {
+    const waiting = await readSync(storage, service, source);
+    // An earlier publication is settled first (the same request key, so a lost reply never duplicates it).
+    if (waiting.pending) return done(await settlePending(storage, service, source, http, native, waiting));
+
+    const pair = await syncPair(storage, source);
+    let state = await refreshSync(storage, service, source, http, false, pair.document, pair.review);
+    await nextTurn();
+    const local = documentPrint(pair.document);
+    let shared = state.sharedDocument;
+    // A state from before automatic sync: the base branch says what was last shared.
+    if (shared === undefined && state.base) {
+      shared = documentPrint((await branch(storage, source, state.base, http)).document);
+      state = await amendSync(storage, service, source, s =>
+        s.base === state.base ? {...s, sharedDocument: shared} : s,
+      );
+    }
+    if (local !== shared) {
+      if (state.head) {
+        // Already the cloud's edit (both made it, or a comparison adopted it): nothing to publish.
+        const head = await branch(storage, source, state.head, http);
+        await nextTurn();
+        if (documentPrint(head.document) === local) {
+          await amendSync(storage, service, source, s =>
+            s.head === state.head && !s.pending ? {...s, base: s.head, sharedDocument: local} : s,
+          );
+          return done('none');
+        }
+        if (state.head !== state.base) return done('conflict');
+      }
+      await prepareSync(
+        storage,
+        service,
+        source,
+        pair.document,
+        pair.review,
+        currentProject(pair.document).episode,
+        http,
+        native,
+      );
+      const prepared = await readSync(storage, service, source);
+      if (!prepared.pending) return done('none');
+      return done(await settlePending(storage, service, source, http, native, prepared));
+    }
+    if (!state.head || state.head === state.base) return done('none');
+    const author = state.items.find(i => i.version === state.head)?.author,
+      incoming = author?.kind === 'agent' ? author.name || 'The agent' : '';
+    if (playing) return done('waiting', '', incoming);
+    return done(
+      (await fastForward(storage, service, source, state.head, http, native)) ? 'updated' : 'waiting',
+      '',
+      incoming,
+    );
+  } catch (error) {
+    return done('waiting', errorMessage(error));
+  }
+}
+
+/** Sends (or re-sends) the saved publication; one that may have arrived but now fails is looked up. */
+async function settlePending(
+  storage: Storage,
+  service: string,
+  source: string,
+  http: SyncHttp,
+  native: NativeModule | null | undefined,
+  state: SyncState,
+): Promise<AutoSyncAction> {
+  try {
+    const result = await publishSync(storage, service, source, http, native);
+    return result.published ? 'shared' : 'conflict';
+  } catch (error) {
+    if (!state.pending?.attempted) throw error;
+    // The service may have kept it under a reply that was lost, or refuse it now: ask, then go on.
+    const resolved = await resolveSync(storage, service, source, http).catch(() => null);
+    if (!resolved) throw error;
+    return resolved.base && resolved.base === resolved.head ? 'shared' : 'waiting';
+  }
+}
+
+/** A cloud branch, from this device's cache when it has it. */
+async function cachedBranch(storage: Storage, source: string, version: string, http: SyncHttp) {
+  try {
+    return await readCloudBranch(storage, version, source);
+  } catch {
+    return fetchSyncBranch(storage, source, version, http);
+  }
+}
+const branch = async (storage: Storage, source: string, version: string, http: SyncHttp) =>
+  decodeCloudBranch(await cachedBranch(storage, source, version, http));
+
+/**
+ * Takes the cloud head's timeline into this device's document, which has no unshared edit. Its audio is
+ * downloaded before any lock is taken; the document is replaced only if it is still unedited and the head
+ * unchanged. The review (notes, receipts, a pending package) stays as it is; only its history origins grow.
+ */
+async function fastForward(
+  storage: Storage,
+  service: string,
+  source: string,
+  version: string,
+  http: SyncHttp,
+  native: NativeModule | null | undefined,
+) {
+  const cached = await cachedBranch(storage, source, version, http),
+    remote = await decodeCloudBranch(cached);
+  await nextTurn();
+  await downloadBranchAudio(storage, cached, http, native);
+  await nextTurn();
+  // Playback may have started while the audio downloaded: never change the episode under it.
+  if (native?.available) {
+    const live = (await native
+      .later({op: 'live', command: 'status', source, ticket: 0})
+      .catch(() => ({playing: false}))) as {playing?: boolean};
+    if (live.playing) return false;
+  }
+  const syncLock = await gate(storage, syncStatePath(service, source) + '.lock');
+  try {
+    await withSyncProject(storage, async () => {
+      const document = await readDocument(storage);
+      assertSource(currentProject(document), source);
+      const review = await readReview(storage, source),
+        state = await readSync(storage, service, source);
+      if (state.pending || state.head !== version || documentPrint(document) !== state.sharedDocument)
+        throw new Error('This episode changed while the newer edit downloaded. The next sync tries again.');
+      // The undo step names who made the change: "Grokbot · Name retakes and master −6 dB".
+      const head = state.items.find(i => i.version === version),
+        step = arrivalStep(head, head?.author?.kind === 'agent' ? arrivalsSince(state.items, version, state.base) : 0),
+        summary = changeSummary(currentProject(document), remote.project);
+      await nextTurn();
+      const imported = await importBranchHistoryAsync(
+        document,
+        remote.document,
+        review,
+        review,
+        remote.snapshot.review,
+        state.device,
+      );
+      await nextTurn();
+      const next = commit(imported.document, {...remote.project, showId: currentProject(document).showId}, step, true);
+      const saved = await prepareDocumentSave(next);
+      await nextTurn();
+      const before = await writeSyncBackup(storage, document, review, state.device);
+      await nextTurn();
+      const shared = await syncFingerprintAsync(
+        next,
+        await canonicalHistoryAsync(next, canonicalReview(imported.review, state.device), state.device),
+      );
+      const backups = [
+          {...before, label: `Before ${step} · ${currentProject(document).episode}`.slice(0, 300)},
+          ...(state.backups ?? []).filter(b => b.id !== before.id),
+        ],
+        all = await reviewDocument(storage);
+      all.projects[source] = imported.review;
+      await applySync(
+        storage,
+        {
+          source,
+          saved,
+          review: all.projects[source],
+          sync: {
+            ...state,
+            base: version,
+            shared,
+            sharedDocument: documentPrint(next),
+            mergeParents: [],
+            backups: backups.slice(0, KEPT_BACKUPS),
+            progress: step.startsWith('Update from') ? 'Updated' + step.slice(6) : 'Updated · ' + step,
+            arrival: head?.author
+              ? {
+                  version,
+                  kind: head.author.kind,
+                  name: head.author.name || (head.author.kind === 'agent' ? 'An agent' : 'Another device'),
+                  label: step.includes(' · ') ? step.slice(step.indexOf(' · ') + 3) : whatChanged(head),
+                  summary,
+                  revision: currentProject(next).revision,
+                  at: head.created,
+                }
+              : null,
+            error: '',
+          } satisfies SyncState,
+        },
+        () => documentChanged(storage),
+      );
+      installDocument(storage, saved.document);
+      for (const dropped of backups.slice(KEPT_BACKUPS)) await removeSyncBackup(storage, dropped.id);
+    });
+  } finally {
+    await syncLock.unlock();
+  }
+  return true;
+}

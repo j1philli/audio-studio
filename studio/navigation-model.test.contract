@@ -1,0 +1,228 @@
+// The navigation model (docs/ui-audit/claude-2026-11-18/impl-u1-navigation.md).
+// Episode sections are one route element switched in place: the entry keeps
+// its id and the stack keeps its depth, so the host has nothing to animate.
+// In-app forward moves push over the screen that invoked them, and Back
+// returns there. Stack assertions cannot see motion; the recorded drives in
+// .tools/claude-pass/u1/ are the visual check.
+
+test "episode sections switch in place on one stack entry"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  expect state nav.tabs.0 .stack.2 .id == 2
+  tap "section-produce"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "produce"
+  expect state nav.tabs.0 .stack.2 .id == 2
+  expect tree has "open-generation-controls"
+  tap "section-review"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "review"
+  expect state nav.tabs.0 .stack.2 .id == 2
+  tap "section-agents"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "agent"
+  expect state nav.tabs.0 .stack.2 .id == 2
+  tap "section-produce"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .id == 2
+  tap "section-edit"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  expect state nav.tabs.0 .stack.2 .id == 2
+  expect text "episode-heading" == "The first listen"
+  tap "section-agents"
+  clock data
+  clock settle
+  tap "section-review"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .id == 2
+  back
+  clock settle
+  expect text "show-title" == "Signal & Sound"
+  expect state nav.tabs.0 .stack.length == 2
+
+test "Produce tools return to Produce"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "section-produce"
+  clock data
+  clock settle
+  tap "open-generation-controls"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.2 .name == "produce"
+  expect state nav.tabs.0 .stack.3 .name == "generation"
+  back
+  clock settle
+  expect state episodeSection == "produce"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .id == 2
+  expect tree has "open-generation-controls"
+  tap "episode-script-cast"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.2 .name == "produce"
+  expect state nav.tabs.0 .stack.3 .name == "production"
+  back
+  clock settle
+  expect state episodeSection == "produce"
+  expect state nav.tabs.0 .stack.length == 3
+
+test "Settings opened in an episode is a sheet above it, with its pages inside"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  tap "section-agents"
+  clock data
+  clock settle
+  tap "workspace-menu"
+  clock settle
+  tap "menu-settings"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.2 .name == "agent"
+  expect state nav.tabs.0 .stack.3 .name == "settings"
+  expect state episodeSection == "agents"
+  expect tree has "close-settings"
+  tap "settings-storage"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 5
+  expect state nav.tabs.0 .stack.4 .name == "deviceStorage"
+  expect tree has "cache-budget"
+  back
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .name == "settings"
+  tap "close-settings"
+  clock settle
+  expect state episodeSection == "agents"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .id == 2
+
+test "Settings from Library is a push, and Storage is the device's"
+  size 402x874
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 2
+  expect state nav.tabs.0 .stack.1 .name == "connection"
+  expect tree missing "close-settings"
+  tap "settings-storage"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "deviceStorage"
+  expect tree has "export-copy-retention"
+  back
+  clock settle
+  back
+  clock settle
+  expect text "library-title" == "Library"
+
+test "a cold launch opens Library with no placeholder entry"
+  size 402x874
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 1
+  expect state nav.tabs.0 .stack.0 .name == "shows"
+  expect text "library-title" == "Library"
+
+test "a relaunch restores the saved place directly above Library"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  clock data
+  clock settle
+  clock +800
+  clock data
+  reload
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.0 .name == "shows"
+  expect state nav.tabs.0 .stack.1 .name == "show"
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  expect state nav.tabs.0 .stack.3 .name == "performance"
+  expect state focusedClip == "3"
+
+test "Agents' Agent connections opens that page inside the Settings sheet"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  tap "section-agents"
+  clock data
+  clock settle
+  tap "agent-menu"
+  clock settle
+  tap "agent-connections"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 5
+  expect state nav.tabs.0 .stack.3 .name == "settings"
+  expect state nav.tabs.0 .stack.4 .name == "connections"
+  expect state episodeSection == "agents"
+  back
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect tree has "close-settings"
+  tap "close-settings"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "agent"
+
+test "a connection's address opens its page above Agent connections"
+  size 402x874
+  at "/connection/agents/5a1e0000-0000-4000-8000-0000000000aa"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.2 .name == "connections"
+  expect state nav.tabs.0 .stack.3 .name == "connectionDetail"
+  expect state nav.tabs.0 .stack.3 .params.connection == "5a1e0000-0000-4000-8000-0000000000aa"
+  expect tree has "connection-missing"
+  back
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect tree has "agent-connections-pair"
+
+test "the New connection address is still the create sheet, not a connection's page"
+  size 402x874
+  at "/connection/agents/new"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .name == "newConnection"
+  expect tree has "cancel-new-connection"
+  expect tree missing "connection-missing"

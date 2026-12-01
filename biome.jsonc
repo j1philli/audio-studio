@@ -1,0 +1,56 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "root": true,
+  "vcs": { "enabled": false },
+  "files": {
+    "ignoreUnknown": true,
+    // studio/*.contract is formatted by `bun exact.mjs contract fmt`, not Biome. The generated
+    // app.contract.d.ts is excluded.
+    "includes": [
+      "service/**/*.ts",
+      "studio/*.ts",
+      "studio/tests/**/*.ts",
+      "tools/**/*.ts",
+      "!**/__snapshots__",
+      "!studio/app.contract.d.ts",
+      "!studio/exact.mjs"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120,
+    "lineEnding": "lf"
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "semicolons": "always",
+      "trailingCommas": "all",
+      "bracketSpacing": false,
+      "arrowParentheses": "asNeeded"
+    }
+  },
+  "assist": { "enabled": false },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        // Purely stylistic and very frequent (string concatenation in SQL/messages); not worth churn.
+        "useTemplate": "off",
+        // Non-null assertions are a deliberate, pervasive pattern after lookups validated elsewhere.
+        "noNonNullAssertion": "off"
+      },
+      "suspicious": {
+        // The key validators intentionally reject control characters with /[\u0000- \u007f]/.
+        "noControlCharactersInRegex": "off",
+        // `return this.x ??= f()` memoisation idioms; kept visible as warnings, not errors.
+        "noAssignInExpressions": "warn",
+        // `let x; try { x = ... }` relies on TS control-flow typing; tsc --strict already checks it.
+        "noImplicitAnyLet": "warn"
+      }
+    }
+  }
+}

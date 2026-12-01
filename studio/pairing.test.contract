@@ -1,0 +1,61 @@
+// Device pairing without a service: the Not paired form, its token fallback, and Agent connections'
+// empty state. Every request to the default service fails as a refused connection, so nothing goes
+// out; the stand-in service's paths are tools/native_pairing_fixture.ts's.
+
+test "Not paired Settings asks for a pairing code and keeps the token behind a disclosure"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  expect state pairing.paired == false
+  expect tree has "pairing-code"
+  expect tree has "device-name"
+  expect disabled "pair-device"
+  expect tree missing "pair-another"
+  expect tree missing "token"
+  expect text "pairing-help" == "Pairing a new device? On a device that’s already paired, open Settings › Pair another device. Setting up for the first time? Your service prints a setup code in its log."
+  type "pairing-code" "abcd 2345"
+  expect state pairingCode == "ABCD-2345"
+  expect enabled "pair-device"
+  type "pairing-code" "abc"
+  expect state pairingCode == "ABC"
+  expect disabled "pair-device"
+  tap "use-token"
+  clock settle
+  expect tree has "token"
+  expect tree has "connect-service"
+  tap "use-token"
+  clock settle
+  expect tree missing "token"
+
+test "pairing with an unreachable service says so in plain words"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "pairing-code" "ABCD-2345"
+  tap "pair-device"
+  clock data
+  clock settle
+  expect text "pairing-error" == "Couldn’t reach audio.j1philli.gg. Check the address and your connection, then try again. (Details: Network: fetch failed (driver fault): https://audio.j1philli.gg/v1/pairing/redeem)"
+  expect text "pairing-code" == "ABCD-2345"
+
+test "Agent connections asks to pair this device first and opens the pairing form"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  tap "agent-connections"
+  clock data
+  clock settle
+  expect tree has "agent-connections-pair"
+  expect tree missing "new-agent-connection"
+  expect tree missing "connections-open-pairing"
+  tap "agent-connections-pair"
+  clock settle
+  expect tree missing "agent-connections-pair"
+  expect tree has "pairing-code"
+  expect tree has "pair-device"

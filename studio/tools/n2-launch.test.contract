@@ -1,0 +1,34 @@
+test "an explicit cold passage link wins over a different saved bookmark"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  expect state focusedClip == "4"
+  type "root" "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  clock +1
+  clock data
+  clock +800
+  clock data
+  expect state listeningState.selected == "3"
+  reload
+  clock data
+  clock +1
+  clock data
+  expect state focusedClip == "4"
+  expect state nav.tabs.0 .stack.3 .params.clip == "4"
+
+test "the numeric keyboard offers a working native Done action" on ios
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "range-editor"
+  type "range-start" "1.25"
+  type "range-end" "2.5"
+  tap "dismiss-keyboard"
+  tap "apply-range"
+  clock data
+  expect state rangeStart == 1.25
+  expect state rangeEnd == 2.5

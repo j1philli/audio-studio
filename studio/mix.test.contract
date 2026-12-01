@@ -1,0 +1,134 @@
+test "the clip Mix tab boosts a clip up to +12 dB as one reversible edit"
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/2/mix"
+  size 402x874
+  clock data
+  clock settle
+  clock data
+  clock settle
+  expect state passageView == "mix"
+  expect state focusedClip == "2"
+  expect text "volume" == "Volume 100%"
+  expect tree missing "volume-boost"
+  tap "boost-6db"
+  clock data
+  clock +1
+  clock data
+  expect text "volume" == "Volume 200%"
+  expect tree has "volume-boost"
+  expect state project.revision == 1
+  expect state inspectorGain >= 1.99
+  type "gain-slider" "3.98"
+  clock data
+  clock +1
+  clock data
+  expect text "volume" == "Volume 398%"
+  expect state inspectorGain >= 3.97
+  expect state project.revision == 2
+  tap "undo"
+  clock data
+  clock settle
+  expect state inspectorGain <= 2
+  expect no failures
+
+test "a ducked music clip holds through short pauses from its Mix tab"
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/2/mix"
+  size 402x874
+  clock data
+  clock settle
+  clock data
+  clock settle
+  tap "mix-role-music"
+  clock settle
+  type "mix-duck" "true"
+  clock data
+  clock settle
+  expect tree has "mix-hold"
+  type "mix-hold" "2"
+  clock data
+  clock settle
+  expect state mixDirty == true
+  tap "mix-save"
+  clock data
+  clock settle
+  expect state mixDirty == false
+  expect state clipMix.hold == 2
+  expect state clipMix.duck == true
+  expect tree has "mix-envelope"
+  expect no failures
+
+test "one clip's ducking applies to every ducked music clip on its lane as one reversible edit"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "passage-mix"
+  clock settle
+  clock data
+  clock settle
+  tap "mix-role-music"
+  clock settle
+  type "mix-duck" "true"
+  clock data
+  clock settle
+  tap "mix-save"
+  clock data
+  clock settle
+  expect state clipMix.duck == true
+  expect state clipMix.laneDucked == 0
+  expect tree missing "mix-duck-lane"
+  back
+  clock settle
+  tap "clip-3"
+  tap "performance-panel"
+  clock settle
+  tap "passage-mix"
+  clock settle
+  clock data
+  clock settle
+  tap "mix-role-music"
+  clock settle
+  type "mix-duck" "true"
+  clock data
+  clock settle
+  tap "mix-save"
+  clock data
+  clock settle
+  expect state clipMix.id == "3"
+  expect state clipMix.laneDucked == 1
+  expect tree has "mix-duck-lane"
+  type "mix-hold" "2"
+  type "mix-attack" "0.3"
+  type "mix-release" "1"
+  clock data
+  clock settle
+  tap "mix-duck-lane"
+  clock data
+  clock settle
+  expect state clipMix.hold == 2
+  expect state clipMix.attack == 0.3
+  expect state clipMix.release == 1
+  back
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "passage-mix"
+  clock settle
+  clock data
+  clock settle
+  expect state clipMix.id == "1"
+  expect state clipMix.hold == 2
+  expect state clipMix.attack == 0.3
+  expect state clipMix.release == 1
+  tap "undo"
+  clock data
+  clock settle
+  clock data
+  clock settle
+  expect state clipMix.hold == 0
+  expect state clipMix.release == 0.6
+  expect no failures

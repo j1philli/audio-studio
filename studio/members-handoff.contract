@@ -1,0 +1,44 @@
+// The hand-off of the person's place in a cloud episode between their devices.
+use Reply, ListeningTake from "./shapes.contract"
+
+members Studio
+  // Where they are goes to the service as they move; a paused device takes up a place another device
+  // reported later (when the episode opens, and every 10 s while it stays open and paused). So a review
+  // started on the phone carries on at the Mac.
+  mutation listeningShared as shape Reply
+  mutation listeningTaken as shape ListeningTake then afterListeningTaken
+  state spotSentKey = ""
+  derive canHandOff = project.src.startsWith("episode:") and listeningLoadedSource == project.src
+  derive spotKey = `${project.src}-${floor(at / 5)}-${paused}-${selected}-${viewMode}-${rangeStart}-${rangeEnd}-${reviewRange}`
+  task shareSpotSoon when canHandOff key=spotKey
+    after(1500, shareSpot)
+  task followSpot when canHandOff and spotKey != spotSentKey
+    every(5000, shareSpot)
+  action shareSpot
+    if canHandOff and not pending(listeningShared) and not pending(listeningTaken)
+      spotSentKey = spotKey
+      send listeningShared = shareListening(project.src, endpoint, token, clientStamp, at, not paused, selected, viewMode, rangeStart, rangeEnd, reviewRange)
+  task takeSpotOnOpen when canHandOff key=project.src
+    after(300, takeSpot)
+  task pollSpot when canHandOff and paused
+    every(10000, takeSpot)
+  action takeSpot
+    if canHandOff and paused and not pending(listeningTaken)
+      send listeningTaken = takeListening(project.src, endpoint, token, clientStamp)
+  action afterListeningTaken
+    match listeningTaken
+      case some(r)
+        if r.ok and r.found and r.source == project.src and paused
+          let position = max(0, min(project.duration, r.at))
+          at = position
+          if workspace.clips.filter(c => c.id == r.selected).length > 0
+            selected = r.selected
+          viewMode = r.mode == "arrange" ? "arrange" : "listen"
+          rangeStart = min(project.duration, r.rangeStart)
+          rangeEnd = min(project.duration, r.rangeEnd)
+          reviewRange = r.reviewRange and r.rangeStart < r.rangeEnd
+          revealRequest = revealRequest + 1
+          seekTarget = position
+          seekRequest = seekRequest + 1
+          transportTicket = transportTicket + 1
+      case none

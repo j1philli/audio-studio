@@ -1,0 +1,18 @@
+test "an explicit cold passage link wins over a different saved bookmark"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  expect state focusedClip == "4"
+  type "root" "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  clock +1
+  clock data
+  clock +800
+  clock data
+  expect state listeningState.selected == "3"
+  reload
+  clock data
+  clock +1
+  clock data
+  expect state focusedClip == "4"
+  expect state nav.tabs.0 .stack.3 .params.clip == "4"

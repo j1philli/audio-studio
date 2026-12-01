@@ -1,0 +1,40 @@
+// A review carries on from the person's other device (the stand-in service plays it: one note it made and
+// the place it was listening, 600 s in). Needs the stand-in service like long-open.repro.contract:
+//   sh tools/long-open-repro.sh .tools/long-open/jace2.json macos handoff
+
+test "opening a long cloud episode takes up the other device's notes and place"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "long-open-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "catalog-episode:40000000-0000-4000-8000-000000000001"
+  clock data
+  clock +170000
+  clock data
+  clock settle
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"
+  clock +6000
+  clock data
+  clock settle
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .comment == "Made on the phone"
+  expect state workspace.unsent == 0
+  expect state at == 600
+  expect state paused == true
+  expect no failures

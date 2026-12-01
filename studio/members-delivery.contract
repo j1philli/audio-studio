@@ -1,0 +1,82 @@
+// Sending a review package: prepare, confirm, cancel, discard and resolve its delivery.
+use Reply, NotesPull from "./shapes.contract"
+
+members Studio
+  // Notes sync to the cloud on their own: as soon as one is made, edited or deleted, and again every 15 s
+  // while any wait (offline, or the service unreachable). It runs beside everything else; nothing waits on it.
+  mutation notesSynced as shape Reply queue refreshes workspace
+  state notesSyncKey = ""
+  derive noteChangesKey = `${project.src}|${workspace.pendingId}|${workspace.markers.map(m => `${m.id}-${m.version}`).join(",")}`
+  derive canSyncNotes = project.src.startsWith("episode:") and current(workspace) and workspace.source == project.src and (workspace.unsent > 0 or workspace.pendingDelivery)
+  derive notesSyncError = pending(notesSynced) ? "" : match notesSynced { case some(r) => r.error, case none => "" }
+  // A change goes once the notes have been still for 3 s and no comment is mid-save; one made while a sync
+  // was in flight goes when that sync ends (checked every 3 s until it has been tried); anything still
+  // waiting is retried every 15 s. Each sync reads the whole episode and its notes and keeps a receipt, so
+  // syncing every typing pause piled that work up on a long episode (the 64 MiB data heap ran out).
+  task syncNotesSoon when canSyncNotes key=noteChangesKey
+    after(3000, syncNotes)
+  task followNoteSync when canSyncNotes and noteChangesKey != notesSyncKey
+    every(3000, syncNotes)
+  task retryNoteSync when canSyncNotes
+    every(15000, syncNotes)
+  action syncNotes
+    if canSyncNotes and unsavedKey == "" and not pending(commentSaved) and not pending(notesSynced) and not pending(reviewPrepared) and not pending(reviewSent) and not pending(reviewResolved)
+      notesSyncKey = noteChangesKey
+      send notesSynced = deliverNotes(project.src, endpoint, token, clientStamp)
+  // Notes made or changed on the person's other devices come in when a cloud episode opens and every 5 s
+  // while it is open. Most checks find nothing new and change nothing here.
+  mutation notesPulled as shape NotesPull then afterNotesPulled
+  derive canPullNotes = project.src.startsWith("episode:") and current(workspace) and workspace.source == project.src
+  task pullNotesOnOpen when canPullNotes key=project.src
+    after(300, pullCloudNotes)
+  task pollCloudNotes when canPullNotes
+    every(5000, pullCloudNotes)
+  action pullCloudNotes
+    if canPullNotes and not pending(notesPulled) and not pending(notesSynced)
+      send notesPulled = pullNotes(project.src, endpoint, token, time.epochAtZero + performanceNow())
+  action afterNotesPulled
+    match notesPulled
+      case some(r)
+        if r.changed > 0
+          refresh workspace
+      case none
+  action sendNotes
+    sendingId = ""
+    discardingId = ""
+    resolvingId = ""
+    preparingRoute = top(nav).url
+    preparingSource = project.src
+    send reviewPrepared = prepareReview(project.src, clientStamp)
+  action afterReviewPrepared
+    if (match reviewPrepared { case some(r) => r.ok, case none => false }) and preparingSource == project.src and preparingRoute == top(nav).url
+      visit(path("send", owner, project.src))
+  action confirmSend
+    sendingSource = project.src
+    sendingId = workspace.pendingId
+    send reviewSent = sendPreparedReview(project.src, workspace.pendingId, endpoint, token)
+  // Cancel puts a package that never left the device back into Review; one that may have
+  // been sent stays, so Send again or Check whether it arrived can settle it.
+  action cancelSend
+    if workspace.pendingDelivery and not workspace.pendingAttempted
+      discardPackage()
+    else
+      nav = back(nav)
+  action discardPackage
+    discardingRoute = top(nav).url
+    discardingId = workspace.pendingId
+    send reviewDiscarded = discardReview(project.src, workspace.pendingId)
+  action afterReviewDiscarded
+    if (match reviewDiscarded { case some(r) => r.ok, case none => false }) and discardingRoute == top(nav).url and workspace.pendingId == ""
+      nav = back(nav)
+  action resolveDelivery
+    resolvingRoute = top(nav).url
+    resolvingId = workspace.pendingId
+    resolvingSource = project.src
+    send reviewResolved = resolveReview(project.src, workspace.pendingId, endpoint, token)
+  action afterReviewResolved
+    if (match reviewResolved { case some(r) => r.ok, case none => false }) and resolvingSource == project.src and resolvingRoute == top(nav).url
+      nav = back(nav)
+  // A send that landed returns to Review, whose footer says so; Sent lists the notes as delivered.
+  action afterReviewSent
+    if (match reviewSent { case some(r) => r.ok, case none => false }) and top(nav).name == "send" and top(nav).params.source == sendingSource
+      nav = back(nav)

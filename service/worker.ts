@@ -1,0 +1,338 @@
+import {rm, writeFile} from 'node:fs/promises';
+import {existsSync, renameSync} from 'node:fs';
+import {downloadMedia, processMedia} from './media';
+import {resolve} from 'node:path';
+import type {Store, Job} from './store';
+import {type Fish, unpack} from './fish';
+import {
+  fishBilledBytes,
+  fishBilledFields,
+  fishVoiceOf,
+  parseFishQuote,
+  quoteShowsPvc,
+  reportedFishCharge,
+  supportsDryRun,
+} from './fish-credits';
+import {assets} from './env';
+import {log, logFailure} from './log';
+export class Worker {
+  busy = false;
+  /** Called after a Fish job's audio is retained and settled (W12 line checks). Must not throw. */
+  onSucceeded: ((id: string) => void) | null = null;
+  processAudio = (raw: string, wav: string) => processMedia(raw, wav, assets.audioMetadata);
+  /**
+   * Runs on a job's processed audio before it is published (W11: span retakes splice their span into
+   * the take they patch). May rewrite `wav` and return new metadata and segment text.
+   */
+  finishAudio: (
+    job: Job,
+    wav: string,
+    metadata: {duration: number; peaks: number[]},
+  ) => Promise<{metadata: {duration: number; peaks: number[]}; text?: string}> = async (_job, _wav, metadata) => ({
+    metadata,
+  });
+  constructor(
+    public store: Store,
+    public fish: Fish,
+    public download: (input: URL, init?: RequestInit) => Promise<Response> = fetch,
+    public now: () => number = Date.now,
+    recover = true,
+  ) {
+    if (recover) this.recoverInFlight();
+  }
+  private ownership: <T>(action: () => T) => T = action => action();
+  private captureOwnership = () => this.ownership;
+  private runOwnership: typeof this.ownership | null = null;
+  useOwnership(guard: <T>(action: () => T) => T, capture?: () => typeof guard) {
+    if (this.busy) throw new Error('Wait for the current worker before changing ownership.');
+    this.ownership = guard;
+    this.captureOwnership = capture ?? (() => guard);
+  }
+  /** Lane recovery (run by `BackgroundEngine` inside the adopting lease). Bridged provider lines are recovered by the journal. */
+  recoverInFlight() {
+    return this.ownership(
+      () =>
+        this.store.db
+          .query(
+            "UPDATE jobs SET status='needs_review',error='Service restarted during submission. Inspect Fish history before retrying.' WHERE status='submitting' AND NOT EXISTS (SELECT 1 FROM provider_jobs p WHERE p.job=jobs.id)",
+          )
+          .run().changes,
+    );
+  }
+  private update(...args: Parameters<Store['update']>) {
+    return (this.runOwnership ?? this.ownership)(() => this.store.update(...args));
+  }
+  private record(...args: Parameters<Store['set']>) {
+    return (this.runOwnership ?? this.ownership)(() => this.store.set(...args));
+  }
+  private async retainReceipt(id: string, value: unknown) {
+    const body = JSON.stringify(value);
+    if (Buffer.byteLength(body) > 1024 * 1024)
+      throw new Error(
+        'The provider receipt exceeds its retention bound. Inspect the provider history before retrying.',
+      );
+    await writeFile(resolve(this.store.dir, `${id}.receipt-${crypto.randomUUID()}.json`), body, {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    this.record('job.provider-receipt:' + id, value);
+  }
+  /**
+   * Asks Fish for a free `dry_run` quote of exactly the arguments about to be submitted and reserves
+   * exactly that quote. When the live schema has no `dry_run`, or the quote fails or is unrecognized,
+   * the job keeps its offline estimate. Returns false when the quote no longer fits a limit (held).
+   */
+  private quote(job: Job): true | Promise<boolean> {
+    // A Fish client without live tool discovery cannot offer dry runs; submit without an extra await.
+    if (typeof this.fish.tools !== 'function') return true;
+    return this.dryRun(job);
+  }
+  private async dryRun(job: Job): Promise<boolean> {
+    let schema: unknown;
+    try {
+      schema = (await this.fish.tools()).find(t => t.name === 'text_to_speech')?.inputSchema;
+    } catch {
+      return true;
+    }
+    if (!supportsDryRun(schema)) return true;
+    const args = JSON.parse(job.args) as Record<string, unknown>;
+    let quote: number | undefined;
+    try {
+      quote = parseFishQuote(await this.fish.call('text_to_speech', {...args, dry_run: true}, {timeoutMs: 30000}));
+    } catch (error) {
+      log.warn('Fish dry-run quote failed; the offline estimate stays reserved.', {task: job.id, err: error});
+    }
+    if (quote === undefined) return true;
+    const billed = fishBilledBytes(args, fishBilledFields(schema)),
+      amount = quote;
+    return (this.runOwnership ?? this.ownership)(() => {
+      this.store.rememberFishVoice(fishVoiceOf(args), quoteShowsPvc(amount, billed));
+      return this.store.applyFishQuote(job.id, amount);
+    });
+  }
+  /** Records the actual charge: Fish's reported charge, else the dry-run quote, else the reservation. */
+  private settle(id: string, ...responses: unknown[]) {
+    const job = this.store.job(id);
+    let charged: number | undefined;
+    for (const response of responses) charged ??= reportedFishCharge(response);
+    charged ??= this.store.get<number>('job.fish-charge:' + id);
+    (this.runOwnership ?? this.ownership)(() =>
+      this.store.settleFish(id, charged ?? job.quoted ?? job.charged ?? job.reserved),
+    );
+  }
+  /** Keeps a charge Fish reported mid-task (e.g. on submission) until the task settles. */
+  private noteCharge(id: string, response: unknown) {
+    const charged = reportedFishCharge(response);
+    if (charged !== undefined) this.record('job.fish-charge:' + id, charged);
+  }
+  inflight: Promise<void> | null = null;
+  /** Re-fetch retained provider work; this never calls text_to_speech. */
+  repairDownload(id: string) {
+    return this.ownership(() => this.repairRetainedDownload(id));
+  }
+  private repairRetainedDownload(id: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid recording identity.');
+    const job = this.store.job(id);
+    if (!job) throw new Error('Recording was not found.');
+    const wav = resolve(this.store.dir, `${id}.wav`);
+    if (job.status === 'succeeded' && existsSync(wav)) return job;
+    if (this.busy || this.inflight)
+      throw new Error('A background audio task is active. Try the download repair again shortly.');
+    if (!['failed', 'needs_review', 'succeeded', 'downloading'].includes(job.status))
+      throw new Error('This task is not ready for download repair.');
+    const receipt =
+      this.store.get<unknown>('job.provider-receipt:' + id) ?? (job.result ? JSON.parse(job.result) : undefined);
+    if (!receipt)
+      throw new Error('There is no retained provider response. Inspect its history before authorizing a new take.');
+    const result = unpack(receipt),
+      payload = result.data || result,
+      url = payload.audio_url || payload.audio?.audio_url;
+    if (!job.task_id && (!url || new URL(url).protocol !== 'https:'))
+      throw new Error('Restore this recording from its server backup; no recoverable provider address is retained.');
+    const raw = resolve(this.store.dir, `${id}.download`);
+    if (existsSync(raw)) renameSync(raw, raw + '.rejected-' + crypto.randomUUID());
+    this.update(id, job.task_id ? 'waiting' : 'downloading', {
+      result: receipt,
+      error: '',
+      retry_count: 0,
+      next_attempt: 0,
+      poll_started: this.now(),
+    });
+    return this.store.job(id);
+  }
+  tick(): Promise<void> {
+    if (!this.inflight) {
+      let guard: typeof this.ownership;
+      try {
+        guard = this.captureOwnership();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      this.inflight = this.run(guard).finally(() => {
+        this.inflight = null;
+      });
+    }
+    return this.inflight;
+  }
+  private async run(guard: typeof this.ownership) {
+    if (this.busy) return;
+    this.busy = true;
+    this.runOwnership = guard;
+    try {
+      const job = this.store.db
+        .query(
+          "SELECT * FROM jobs WHERE status IN ('queued','waiting','downloading') AND NOT EXISTS (SELECT 1 FROM provider_jobs p WHERE p.job=jobs.id) AND next_attempt<=? ORDER BY next_attempt,created LIMIT 1",
+        )
+        .get(this.now()) as Job | null;
+      if (!job) return;
+      if (job.status === 'queued' && job.request_key.startsWith('episode:')) {
+        const blocked = this.store.db
+          .query(
+            `SELECT 1 FROM episode_lines own JOIN episode_lines sibling ON sibling.episode=own.episode JOIN jobs j ON j.id=sibling.job WHERE own.job=? AND j.status IN ('failed','needs_review') LIMIT 1`,
+          )
+          .get(job.id);
+        if (blocked) {
+          this.update(job.id, 'held', {error: 'Another line requires review. This line was not submitted to Fish.'});
+          return;
+        }
+      }
+      if (job.status === 'waiting' && job.poll_started && this.now() - job.poll_started >= 30 * 60 * 1000) {
+        this.update(job.id, 'failed', {
+          error:
+            'Fish task exceeded the 30-minute polling window. The task ID is retained; resume to poll it again without another submission.',
+        });
+        return;
+      }
+      let result: any;
+      try {
+        if (job.status === 'queued') {
+          const quoted = this.quote(job);
+          if (quoted !== true && !(await quoted)) return;
+          // A job cancelled while it was being quoted (its episode was deleted) is never submitted.
+          if (this.store.job(job.id)?.status !== 'queued') return;
+          this.update(job.id, 'submitting');
+          const raw = await this.fish.call('text_to_speech', JSON.parse(job.args));
+          await this.retainReceipt(job.id, raw);
+          this.update(job.id, 'submitting', {result: raw});
+          if ((raw as {isError?: boolean})?.isError) {
+            // Fish answered with a failure, which it refunds; nothing is left to recover.
+            this.update(job.id, 'failed', {
+              error:
+                'Fish refused this request, and refunds failed calls. Read the reason with get_take_response (or providerError in list_line_takes) before a new take.',
+            });
+            (this.runOwnership ?? this.ownership)(() => this.store.settleFish(job.id, 0));
+            return;
+          }
+          this.noteCharge(job.id, raw);
+          result = unpack(raw);
+        } else if (job.status === 'waiting') {
+          const raw = await this.fish.call('get_speech', {
+            task_id: job.task_id,
+          });
+          await this.retainReceipt(job.id, raw);
+          this.update(job.id, 'waiting', {result: raw});
+          this.noteCharge(job.id, raw);
+          result = unpack(raw);
+        } else {
+          const retained = JSON.parse(job.result!);
+          this.record('job.provider-receipt:' + job.id, retained);
+          result = unpack(retained);
+        }
+        const payload = result.data || result;
+        if (['failed', 'error', 'cancelled', 'canceled'].includes(String(payload.status).toLowerCase())) {
+          this.update(job.id, 'failed', {
+            error:
+              typeof payload.error === 'string'
+                ? payload.error.slice(0, 1000)
+                : 'The provider reported that this audio task did not complete.',
+          });
+          // Fish refunds failed calls.
+          (this.runOwnership ?? this.ownership)(() => this.store.settleFish(job.id, 0));
+          return;
+        }
+        const url = payload.audio_url || payload.audio?.audio_url;
+        if (url) {
+          const u = new URL(url);
+          if (u.protocol !== 'https:') throw new Error('Audio must use HTTPS.');
+          this.update(job.id, 'downloading', job.status === 'waiting' ? {retry_count: 0} : {});
+          const raw = resolve(this.store.dir, `${job.id}.download`);
+          if (!(await Bun.file(raw).exists())) {
+            const response = await this.download(u, {signal: AbortSignal.timeout(120000)});
+            if (!response.ok) throw new Error('Fish audio download failed.');
+            const staged = raw + '.worker-' + crypto.randomUUID();
+            await downloadMedia(response, staged);
+            guard(() => renameSync(staged, raw));
+          }
+          const wav = resolve(this.store.dir, `${job.id}.wav`);
+          const staged = wav + '.worker-' + crypto.randomUUID() + '.wav';
+          const finished = await this.finishAudio(job, staged, await this.processAudio(raw, staged)),
+            metadata = finished.metadata;
+          guard(() => renameSync(staged, wav));
+          const args = JSON.parse(job.args);
+          const project = {
+            ...metadata,
+            title: 'Signal & Sound',
+            episode: 'Fish generation trial',
+            provenance: 'Generated through Fish Audio MCP',
+            segments: [
+              {
+                id: '1',
+                speaker: 'Fish cast',
+                text: finished.text ?? args.text,
+                start: 0,
+                end: metadata.duration,
+                gain: 1,
+              },
+            ],
+          };
+          this.update(job.id, 'succeeded', {result: {project}, retry_count: 0, next_attempt: 0});
+          this.settle(job.id, result);
+          this.onSucceeded?.(job.id);
+          await rm(raw, {force: true}).catch(logFailure('Could not remove a processed download.', {task: job.id}));
+        } else if (payload.task_id)
+          this.update(job.id, 'waiting', {
+            task_id: String(payload.task_id),
+            poll_started: job.poll_started || this.now(),
+            next_attempt: job.status === 'queued' ? 0 : this.now() + 5000,
+            retry_count: 0,
+          });
+        else if (job.task_id && ['pending', 'processing', 'queued', 'running'].includes(payload.status))
+          this.update(job.id, 'waiting', {
+            poll_started: job.poll_started || this.now(),
+            next_attempt: this.now() + 5000,
+            retry_count: 0,
+          });
+        else
+          throw new Error(
+            'Unexpected Fish result; read the retained response with get_take_response before continuing.',
+          );
+      } catch (error) {
+        try {
+          guard(() => {});
+        } catch (lost) {
+          log.warn('Worker ownership was lost mid-job; the job is left for the current owner.', {
+            task: job.id,
+            err: error,
+            ownership: lost,
+          });
+          return;
+        }
+        const current = this.store.job(job.id);
+        const recoverable = ['waiting', 'downloading'].includes(current.status);
+        const retries = current.retry_count + 1;
+        this.update(
+          job.id,
+          current.status === 'submitting' ? 'needs_review' : recoverable && retries <= 5 ? current.status : 'failed',
+          {
+            error: String(error),
+            retry_count: retries,
+            next_attempt: recoverable ? this.now() + Math.min(60000, 1000 * 2 ** (retries - 1)) : 0,
+          },
+        );
+      }
+    } finally {
+      this.busy = false;
+      this.runOwnership = null;
+    }
+  }
+}

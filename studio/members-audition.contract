@@ -1,0 +1,73 @@
+// Starting an audition (a take, proposal, history or reference preview) and planning its audio.
+
+members Studio
+  action beginPreview(kind: string, id: string)
+    beginPreviewAt(kind,id,"")
+  action beginPreviewAt(kind: string, id: string, focus: string)
+    proposalFocus = focus
+    previewPassageIdentity = passageIdentity
+    switchingHistory = auditionActive and ((previewKind.startsWith("sync-") and kind.startsWith("sync-") and focus == auditionProposalFocus) or (previewKind.startsWith("history") and kind.startsWith("history")) or (previewKind.startsWith("proposal") and kind.startsWith("proposal") and focus == auditionProposalFocus and previewKind.endsWith("-whole") == kind.endsWith("-whole"))) and previewId == id and previewOwner == top(nav).url
+    switchingTake = auditionActive and previewKind != "quality" and kind != "quality" and not previewKind.startsWith("pronunciation-") and not kind.startsWith("pronunciation-") and previewKind != "voice-reference" and kind != "voice-reference" and previewKind != "music" and kind != "music" and previewKind != "transcription" and kind != "transcription" and not previewKind.startsWith("sync-") and not kind.startsWith("sync-") and previewKind != "note" and not previewKind.startsWith("history") and not previewKind.startsWith("proposal") and previewKind != "receipt" and kind != "note" and not kind.startsWith("history") and not kind.startsWith("proposal") and kind != "receipt"
+    switchPosition = auditionAt - auditionFocusStart
+    previewOwner = top(nav).url
+    paused = true
+    auditionPaused = true
+    previewPlaying = false
+    previewIntent = id
+    previewKind = kind
+    previewError = ""
+    let ticket = transportTicket + 1
+    transportTicket = ticket
+    send previewParked = parkPlayback(activeSource, ticket)
+  action afterPreviewParked
+    match previewParked
+      case some(r)
+        if r.ticket == transportTicket and previewOwner == top(nav).url and previewIntent != "" and (previewKind == "quality" or previewKind.startsWith("pronunciation-") or previewKind == "voice-reference" or previewKind.startsWith("mix-") or previewKind == "transcription" or previewKind == "music" or previewKind == "note" or previewKind == "receipt" or previewKind.startsWith("history") or previewKind.startsWith("proposal") or previewKind.startsWith("sync-") or (takesExpanded and retakeOwner == passageIdentity))
+          if r.ok
+            if not auditionActive
+              let position = r.source == project.src ? r.at : at
+              at = position
+              parkedAt = position
+              parkedSource = project.src
+            if auditionActive
+              switchTail = r.at > auditionFocusEnd
+              switchPosition = switchingHistory ? r.at : (r.at > auditionFocusEnd ? r.at - auditionFocusEnd : r.at - auditionFocusStart)
+            send auditionPlanned = buildAudition(project.src, project.revision, (previewKind == "quality" or previewKind.startsWith("pronunciation-") or previewKind == "voice-reference" or previewKind.startsWith("mix-") or previewKind == "transcription" or previewKind.startsWith("proposal") or previewKind.startsWith("sync-")) ? proposalFocus : focusedClip, previewIntent, previewKind, previewKind.startsWith("history") ? historyContext : auditionContext, rippleTake, soloForProject, endpoint, token, transportTicket)
+          else
+            previewError = r.error
+      case none
+  action afterAuditionPlan
+    match auditionPlanned
+      case some(r)
+        if r.source == project.src and r.revision == project.revision and r.ticket == transportTicket and r.id == previewIntent and previewOwner == top(nav).url and (not ["current","original","candidate","pronunciation-current","mix-current","mix-preview"].includes(previewKind) or previewPassageIdentity == passageIdentity)
+          if r.ok
+            auditionActive = true
+            auditionSource = `audition:${project.src}:${r.ticket}`
+            auditionSpec = r.spec
+            auditionLabel = r.label
+            auditionKind = previewKind
+            auditionProposalFocus = proposalFocus
+            auditionLanes = r.lanes
+            auditionDuration = r.duration
+            auditionRevision = r.revision
+            let position = switchingHistory ? min(r.duration,switchPosition) : switchingTake ? max(0,min(r.duration,(switchTail ? r.focusEnd : r.focusStart) + switchPosition)) : 0
+            auditionWindowStart = r.windowStart
+            auditionFocusStart = r.focusStart
+            auditionFocusEnd = r.focusEnd
+            auditionFocusIds = r.focusIds
+            auditionAt = position
+            auditionSeekTarget = position
+            auditionSeek = auditionSeek + 1
+            auditionPaused = false
+            previewPlaying = true
+            previewId = r.id
+          else
+            previewError = r.error
+      case none
+  action audition
+    seekTarget = rangeStart
+    seekRequest = seekRequest + 1
+    transportTicket = transportTicket + 1
+    at = rangeStart
+    selectionOnly = true
+    paused = false

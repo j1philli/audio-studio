@@ -1,0 +1,44 @@
+// Editing state: script editor drafts, export bookkeeping, playhead, selection, service address, timeline mode, zoom and drag.
+
+members Studio
+  state scriptEditorKey = 0
+  state editorOwner = ""
+  state editorTitle = ""
+  state editorScript = ""
+  state editorPause = "0.35"
+  state newShowName = ""
+  state productionTab = "script"
+  state productionNotice = ""
+  state exportRevision = -1
+  state exportSource = ""
+  state exportSolo = ""
+  state deliveredFile = ""
+  state paused = true
+  state at = 0
+  state selected = "1"
+  state rangeStart = 0
+  state rangeEnd = 0
+  state selectionOnly = false
+  state reviewRange = false
+  state endpoint = "https://audio.j1philli.gg" persist
+  state token = ""
+  state serviceCheckAddress = ""
+  state mediaError = ""
+  state mode = "multitrack" persist
+  state panel = "script"
+  state zoom = 1
+  state windowStart = 0
+  state dragId = ""
+  state dragKind = ""
+  state dragX = 0
+  state dragStart = 0
+  state dragIn = 0
+  state dragOut = 0
+  state dragDuration = 0
+  state dragPosition = 0
+  state dragSourceIn = 0
+  state dragSourceOut = 0
+  state dragActive = false
+  state solo = "" persist
+  state soloSource = "" persist
+  state markerSelected = ""

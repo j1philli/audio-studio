@@ -1,0 +1,24 @@
+{
+  "appdrop": {
+    "url": "https://appdrop.app/d/hc4mgcde3d",
+    "revision": 12,
+    "branch": "master",
+    "action": "updated"
+  },
+  "mac": {
+    "path": ".tools/releases/Audio-Studio-N9-macOS.zip",
+    "bytes": 19820330,
+    "sha256": "9bddf5c2a65c7c77c32d1df488a513ef02fd13dd7094adec6d685b260fdbfccf",
+    "codesign": "verified development signature",
+    "notarized": false,
+    "sourceBaseline": "f469743f207c3cef22e99954c1774a61dcdf3b31ccd315338aa7ac97837e9774",
+    "runningOwnerProcessPreserved": 11595
+  },
+  "source": {
+    "path": ".tools/releases/n9-build12-source.tar.xz",
+    "sha256": "22bb3b21c4bb4c2dff88b718333470d732a3d73149ae30ac2d3cb60420c43a27",
+    "bytes": 2114100,
+    "firstPartyFiles": 293,
+    "manifest": "f469743f207c3cef22e99954c1774a61dcdf3b31ccd315338aa7ac97837e9774"
+  }
+}

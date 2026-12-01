@@ -1,0 +1,108 @@
+test "Now Playing shows the episode once it plays and keeps it while paused"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  expect state media.published == false
+  tap "play"
+  clock +250 real
+  clock data
+  clock settle
+  expect state media.published == true
+  expect state media.title == "The first listen"
+  expect state media.artist == "Signal & Sound"
+  expect state media.album == "Audio Studio"
+  expect state media.rate == 1
+  expect state media.duration >= 22
+  tap "play"
+  clock +100 real
+  clock data
+  clock settle
+  expect state paused == true
+  expect state media.published == true
+  expect state media.rate == 0
+  expect state media.elapsed >= 0.2
+  expect no failures
+
+test "an audition retitles Now Playing and the episode returns to it"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "play"
+  clock +300 real
+  clock data
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock settle
+  tap "hear-current"
+  clock data
+  clock settle
+  clock +250 real
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state media.title == "Preview · Maya · current edit · in episode"
+  expect state media.rate == 1
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect state media.title == "The first listen"
+  expect state media.rate == 0
+  expect no failures
+
+test "a Fix link at launch opens the episode at the Mark composer for its moment" on ios
+  at "/link?u=audiostudio%3A%2F%2Ffix%3Fshow%3D1%26source%3Dassets%252Ftrial.wav%26at%3D7.5%26anchor%3D0%26playing%3D0"
+  size 402x874
+  clock data
+  clock settle
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .kind == "fix"
+  expect state workspace.markers.0 .at == 7.5
+  expect state paused == true
+  expect state at == 7.5
+  expect state markComposerSource == "assets/trial.wav"
+  expect tree has "marker-comment"
+  expect no failures
+
+test "a Fix link while the episode plays marks where the player is and pauses there" on ios
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "play"
+  clock +400 real
+  clock data
+  type "root" "audiostudio://fix?show=1&source=assets%2Ftrial.wav&at=20&anchor=0&playing=0"
+  clock data
+  clock settle
+  clock data
+  clock settle
+  expect state paused == true
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .at >= 0.3
+  expect state workspace.markers.0 .at <= 2
+  expect state markComposerSource == "assets/trial.wav"
+  expect tree has "marker-comment"
+  expect no failures
+
+test "an open link from the Live Activity returns to its episode" on ios
+  at "/shows"
+  size 402x874
+  clock data
+  clock settle
+  type "root" "audiostudio://open?show=1&source=assets%2Ftrial.wav"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  expect state nav.tabs.0 .stack.2 .params.source == "assets/trial.wav"
+  expect state workspace.markers.length == 0
+  expect no failures

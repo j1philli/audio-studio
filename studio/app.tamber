@@ -1,0 +1,56 @@
+tamber studio
+
+// One ground (docs/ui-audit/claude-2026-11-18/impl-u5-visual-wide.md).
+// Every route, sheet and pane stands on ground.page. A grouped list's cards,
+// the editor's panels and the inspector are ground.card (write it on each
+// `section`, or `class=GroupedCard`). A chip, a control well or a take on a
+// card is ground.raised; a hairline is ground.line; a chosen row or the
+// playing clip is ground.selected. Text is ink.primary, ink.secondary under
+// it, ink.accent for a tinted action row or a live value, ink.warning for a
+// refusal. Buttons take their role from a style in app.contract
+// (PrimaryAction, SecondaryAction, plus `destructive=true`), never a colour.
+theme
+  AccentColor = #287561 scheme=fixed
+
+  ground.page = #14191b scheme=fixed
+  ground.card = #1d2427 scheme=fixed
+  ground.raised = #293236 scheme=fixed
+  ground.line = #39464b scheme=fixed
+  ground.selected = #304a46 scheme=fixed
+  // The platform's grouped-row card is the app's card: UIKit draws each inset-grouped cell
+  // (and AppKit each grouped row) in this role, so every list's cards are ground.card without
+  // painting a section (impl-pb-polish.md, P1-3/P1-8).
+  secondary-grouped-background = ground.card
+
+  ink.primary = #ecf2f1 scheme=fixed pair=ground.card
+  ink.secondary = #adb9bc scheme=fixed pair=ground.card
+  ink.accent = #82dfc4 scheme=fixed pair=ground.card
+  ink.warning = #f6cd87 scheme=fixed pair=ground.card
+
+  // The editor's spellings of the same values; new code names the roles above.
+  studio.canvas = ground.page
+  studio.panel = ground.card
+  studio.raised = ground.raised
+  studio.line = ground.line
+  studio.selection = ground.selected
+  studio.ink = ink.primary
+  studio.muted = ink.secondary
+  studio.accent = ink.accent
+  studio.warning = ink.warning
+
+  track.mint = #8ae6c9 scheme=fixed
+  track.blue = #adcaff scheme=fixed
+  clip.mint = #214d43 scheme=fixed
+  clip.blue = #293f60 scheme=fixed
+  track.coral = #f7ad95 scheme=fixed
+  track.lilac = #cbb2ff scheme=fixed
+  track.gold = #f1d17d scheme=fixed
+  track.teal = #80d9e3 scheme=fixed
+  track.rose = #efb2d6 scheme=fixed
+  track.lime = #c7de92 scheme=fixed
+  clip.coral = #593c32 scheme=fixed
+  clip.lilac = #453858 scheme=fixed
+  clip.gold = #514627 scheme=fixed
+  clip.teal = #244950 scheme=fixed
+  clip.rose = #523748 scheme=fixed
+  clip.lime = #3f492c scheme=fixed

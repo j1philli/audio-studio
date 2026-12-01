@@ -1,0 +1,38 @@
+// Transport state: native playback readiness, live meters, gain, view mode, follow, Mark intent, timing fields, the clip tab.
+
+members Studio
+  state playbackReady = false
+  state playbackSource = ""
+  state playbackGeneration = 0
+  state transportTicket = 0
+  state seekRequest = 0
+  state seekTarget = 0
+  // Where the person is dragging the scrubber's knob (-1: not dragging). The knob and the times show it
+  // until the drag lets go, so the playhead's own updates don't pull the knob back mid-drag.
+  state scrubAt = -1
+  state liveUnderruns = 0
+  state liveBuffered = 0
+  state livePeak = 0
+  state liveClipped = 0
+  state gainClip = ""
+  state gainValue = 1
+  state committingGain = false
+  state viewMode = "listen"
+  state followPlayback = true
+  state transportExpanded = false
+  state revealRequest = 0
+  state noteNotice = ""
+  // The score foot says where the audio came from only when asked ("About this audio").
+  state provenanceShown = false
+  state markNoticeKey = 0
+  state markingNote = false
+  state noteIntent = "fix"
+  state noteWasPlaying = false
+  state noteWasRange = false
+  state timingPosition = ""
+  state timingSourceIn = ""
+  state timingSourceOut = ""
+  // The clip screen's tabs: "listen" (Performance), "arrange" (Timing), "mix" and "takes".
+  // Takes is a peer tab, so the take workbench is open exactly while it is chosen.
+  state passageView = "listen"
+  derive takesExpanded = passageView == "takes"

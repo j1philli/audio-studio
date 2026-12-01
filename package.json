@@ -1,0 +1,31 @@
+{
+  "name": "audio-studio-trial",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "sh tools/check.sh",
+    "contract": "sh tools/check.sh contract",
+    "pretest": "sh tools/check.sh contract",
+    "test": "bun test service studio/tests",
+    "service": "bun service/server.ts",
+    "fixture": "python3 tools/make_fixture.py",
+    "pretypecheck": "sh tools/check.sh contract",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.tools.json",
+    "lint": "biome check",
+    "format": "biome format --write"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "ajv": "8.20.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/bun": "1.4.4",
+    "typescript": "7.0.2"
+  },
+  "packageManager": "bun@1.4.2"
+}

@@ -1,0 +1,25 @@
+# Response to Pod Bot's round-3 feedback (2026-11-19)
+
+Everything below has been live on **https://audio.j1philli.gg/mcp** since **20:14:38 MT**. No Fish credits were spent testing (fixtures only). The deploy waited until no line was generating. Write-ups: `r3a-urgent.md`, `r3b-levels.md`, `r3c-qa-names.md`, `r3d-assets.md`.
+
+Tests on the merged tree: `tools/check.sh` 603 pass; native audio checks pass; full suites macOS 103/0 (6 skipped), iOS 104/0 (5 skipped).
+
+| # | Item | Shipped | Deferred / limits |
+|---|---|---|---|
+| 1 | Duck on placed music; no re-billing | `{kind:"duck", clip|lane, floor?, attack?, release?, hold?}` in `propose_sync_edits` / `create_edit_proposal`. `lane:"Music"` updates every ducked music clip. The app's Mix tab can apply a clip's ducking lane-wide. Zero credits (tested). **Take reuse:** identical billed arguments within the show reuse a succeeded take at 0 credits (`reusedFrom`). `prepare_episode` reports `reuse {lines, savedCredits}`. Opt out with `reuseTakes:false`. | Reuse is limited to the same show. |
+| 2 | Long `<slow>` spans | At prepare, on the sent text, any paired `<tag>…</tag>` over 800 UTF-8 bytes is a blocking issue (line, tag, bytes). Lines over the per-call limit also block. Retakes refuse with `text_too_long`. The show wrapper splits long runs at sentence boundaries. | A single sentence over 800 bytes still blocks. Split it in the script. |
+| 3 | Music-to-voice level matching | Track loudness is measured at import (older tracks are backfilled lazily) and each line at generation. `level auto` / `level -18LU`; show/episode `musicLevel {belowSpeechLU}`. `get_episode.musicLevels` shows what was applied and why. `match_music_levels` proposes gain edits for placed music. | — |
+| 4 | Equal-power crossfades and loop splicing | Overlapping bed fades are equal-power. `crossfade N` on a bed start. Loop seams use a 0.25 s equal-power splice (`loop xfade N`). App, native and service all match (golden tone tests). | Loop-point snapping to zero crossings / low energy is not done. |
+| 5 | MP3 0.2 LU quiet | The MP3 is measured after encoding. If it is more than 0.1 LU off target, it is re-encoded with a pre-gain, up or down, within the true-peak ceiling. The render reports `compensation {gainDb, before, after, passes}`. Clips and videos inherit it. | The app's own local MP3 export has no loudness target, so it is unchanged. |
+| 6 | Ad-break spacing | Show `adPolicy {maxSegmentMinutes:12, minSegmentMinutes:4, minTailMinutes:3}` (via `save_show`). Prepare estimates segment lengths from each voice's measured speaking rate (else 150 wpm). `get_episode`/`get_render` return exact `adSegments` and `warnings` that say where a break would balance them. The 14:41 case is flagged. | No app screen for `adPolicy` yet; it is set through MCP. |
+| 7 | Names | A second whisper pass biased toward the show's terms raised exactly-spelled names from 10/38 to 31/38 in the fixtures. Its tendency to over-write wrong names is contained by keeping error checks unbiased. DTW word timing captures 12/12 names. `list_name_occurrences {episodeId, terms?}` returns signed 0.3 s-padded clips. The app's Review has a "Names to hear" list. | Stress/phoneme verification is still by ear: the phoneme models were too large for the server image. |
+| 8 | Agents select pronunciations | `select_show_pronunciation` works for generate-scope agents within scope. Each choice records `chosenBy`, shown in the app as "Chosen by Pod Bot". Agents can't replace the owner's choice. The owner can switch this off (`agentsMaySelectPronunciations`). | No bulk select. |
+| 9 | Stems, labels, clips, YouTube, captions | `render_episode_mix` options:<br>• **stems** — per lane, aligned, with mix processing<br>• **labels** — Audacity `.txt` plus JSON markers<br>• **captions** — SRT/VTT from clean text, using whisper word timing where available<br>• **clips** — with fades<br>• **video** — MP4 H.264/AAC: 16:9, 9:16 or 1:1; artwork or colour card; optional waveform and burned captions; chapter metadata<br>`get_render` lists each artifact with a signed link. Free, cached, quota-bound (4 videos per agent per hour). | No in-app "Exports" list yet. Stems come as separate links, not a zip. Measured on arm64: a 32 min 1080p still video takes about 33 s; burned captions about 58 s; waveform about 167 s. x86 is likely 1.5–2.5× slower. |
+
+Also in this deploy:
+- device pairing and per-device credentials
+- the Fish settings page
+- the open retry for dropped connections, plus download progress
+- local draft delete on the show page
+- lock-screen / Control Center Now Playing with ±5 s, on Josh's phone. The Live Activity **Fix** button was installed on 2026-11-20, once the App Group `group.com.audiostudio.trial` was registered (Xcode automatic signing).
+- 2026-11-20 follow-up: shows delete from the Library (swipe or long press, then a confirmation). Owner only, via `POST /v1/shows/{id}/delete`, schema v9. It soft-deletes every episode in the show and is refused while any of them is generating. (Nov 21: an open episode of the show now closes, with the sample opening in its place, instead of blocking the delete.)

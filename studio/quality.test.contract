@@ -1,0 +1,77 @@
+test "local audio checks stay tied to the heard mix and reopen offline"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  tap "solo-Eli"
+  expect state soloForProject == "Eli"
+  tap "section-review"
+  clock settle
+  tap "open-quality"
+  clock data
+  clock settle
+  type "quality-silence" "0.1"
+  type "quality-silence" key "Enter"
+  tap "quality-run"
+  clock data
+  clock settle
+  expect state qualityError == ""
+  expect state qualityStatus.checked == true
+  expect state qualityStatus.current == true
+  expect state qualityStatus.clipped == 0
+  expect state qualityStatus.findings.length >= 1
+  tap "quality-finding-silence:0"
+  clock data
+  clock settle
+  expect state soloForProject == "Eli"
+  expect state auditionKind == "quality"
+  expect state auditionActive == true
+  expect state reviewRange == false
+  tap "return-episode"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  expect state episodeSection == "review"
+  tap "section-edit"
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  clock data
+  clock settle
+  tap "passage-mix"
+  clock settle
+  type "gain-slider" "0.4"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "open-quality"
+  clock data
+  clock settle
+  expect state qualityStatus.checked == true
+  expect state qualityStatus.current == false
+  type "quality-threshold" "-121"
+  type "quality-threshold" key "Enter"
+  expect disabled "quality-run"
+  type "quality-threshold" "-45"
+  type "quality-threshold" key "Enter"
+  tap "quality-run"
+  clock data
+  clock settle
+  expect state qualityError == ""
+  expect state qualityStatus.current == true
+  clock +1000
+  clock data
+  reload
+  clock data
+  clock settle
+  expect state qualityStatus.current == true
+  expect tree has "quality-status"

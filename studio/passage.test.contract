@@ -1,0 +1,408 @@
+test "a line tap selects and seeks; Edit pushes once and neighbor trips replace and bring the playhead to the new clip"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-2"
+  clock +1
+  clock data
+  expect state focusedClip == "2"
+  expect state at >= 5.43
+  expect state at <= 5.44
+  expect state nav.tabs.0 .stack.length == 3
+  expect tree missing "passage-context"
+  expect text "selected-passage-title" == "Eli · 0:05.4 – 0:11.3"
+  tap "performance-panel"
+  clock +1
+  clock data
+  expect state nav.tabs.0 .stack.length == 4
+  expect tree has "passage-context"
+  expect tree has "previous-passage"
+  expect tree has "next-passage"
+  expect text "episode-heading" == "Eli"
+  expect text "clip-subtitle" == "0:05.4 – 0:11.3"
+  tap "next-passage"
+  clock +1
+  clock data
+  expect state focusedClip == "3"
+  expect state clipStep == 1
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .id == 3
+  expect state at >= 11.75
+  expect state at <= 11.76
+  tap "previous-passage"
+  clock +1
+  clock data
+  expect state focusedClip == "2"
+  expect state clipStep == -1
+  expect state at >= 5.43
+  expect state at <= 5.44
+  expect state nav.tabs.0 .stack.length == 4
+  expect state nav.tabs.0 .stack.3 .id == 3
+  tap "passage-arrange"
+  clock data
+  expect tree has "local-arrange"
+  expect state detailArrangement.span <= 30
+  expect state viewMode == "listen"
+  type "clip-position" "5.75"
+  tap "apply-timing"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.1 .start == 5.75
+  expect state workspace.stateCount == 2
+  tap "undo"
+  clock data
+  back
+  expect state nav.tabs.0 .stack.length == 3
+  expect state viewMode == "listen"
+
+test "take comparison stays in the passage and Back returns directly to the score"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock +1
+  clock data
+  expect state nav.tabs.0 .stack.length == 4
+  expect state takesExpanded == true
+  clock settle
+  expect state takesVisible == true
+  expect text "take-count" == "2 takes"
+  tap "preview-demo-alternate"
+  clock data
+  expect state previewPlaying == true
+  tap "return-episode"
+  expect state previewPlaying == false
+  tap "use-demo-alternate"
+  clock data
+  clock +1
+  clock data
+  expect state takePanel.currentId == "demo-alternate"
+  back
+  expect state nav.tabs.0 .stack.length == 3
+  expect state workspace.clips.0 .assetId == "demo@alternate"
+
+test "wide windows can open the same passage workspace"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1440x960
+  clock data
+  clock +1
+  clock data
+  tap "clip-2"
+  tap "passage-arrange"
+  clock +1
+  clock data
+  expect state nav.tabs.0 .stack.2 .name == "home"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state focusedClip == "2"
+  expect tree has "local-arrange"
+  expect text "selected-passage-title" == "Eli"
+  expect state at >= 5.43
+  expect state at <= 5.44
+  tap "compare-takes"
+  clock data
+  clock settle
+  expect state takesExpanded == true
+  expect state nav.tabs.0 .stack.length == 3
+  expect tree has "score"
+  tap "passage-arrange"
+  clock settle
+  expect state detailWidth <= 700
+  expect state detailWidth >= 240
+  expect tree has "workspace-detail"
+  expect tree has "score"
+  tap "clip-3"
+  clock data
+  clock settle
+  expect state focusedClip == "3"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state at >= 11.75
+  tap "next-passage"
+  clock data
+  clock settle
+  expect state focusedClip == "4"
+  expect state nav.tabs.0 .stack.length == 3
+
+test "local trim keeps its time window stable and fits the phone plot"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-arrange"
+  clock settle
+  expect state detailWidth <= 360
+  expect state detailWidth >= 180
+  expect tree has "trim-in-handle"
+  expect tree has "trim-out-handle"
+  expect tree has "local-playhead"
+  expect state detailSpan >= 6.66
+  expect state detailSpan <= 6.67
+  type "source-in" "0.5"
+  type "source-out" "4"
+  type "source-out" key "Enter"
+  tap "apply-timing"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.0 .sourceStart == 0.5
+  expect state detailSpan >= 6.66
+  expect state detailSpan <= 6.67
+  expect state workspace.stateCount == 2
+
+
+test "comparison drafts belong to a passage and closing cancels a starting preview"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock data
+  clock settle
+  tap "preview-demo-alternate"
+  tap "passage-listen"
+  clock data
+  clock settle
+  expect state previewPlaying == false
+  expect state previewIntent == ""
+  expect state takesExpanded == false
+  tap "compare-takes"
+  clock data
+  back
+  tap "clip-2"
+  clock data
+  clock settle
+  expect state focusedClip == "2"
+  expect state takesExpanded == false
+  tap "performance-panel"
+  clock data
+  clock settle
+  expect state takesExpanded == false
+  expect state retakeOwner == "assets/trial.wav|2"
+  expect state retakeText == "An agent builds the first draft. Then we listen, choose a passage, and make it our own."
+
+test "local zoom retains the focused audio and drag is one undoable edit"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-2"
+  tap "performance-panel"
+  tap "passage-arrange"
+  clock settle
+  expect tree has "trim-in-handle"
+  expect tree has "trim-out-handle"
+  tap "detail-zoom-in"
+  tap "detail-zoom-in"
+  clock settle
+  expect state detailArrangement.clips.length >= 1
+  expect tree has "clip-2"
+  tap "detail-focus"
+  clock settle
+  tap "trim-in-handle" drag 24 0 over 700
+  clock data
+  clock settle
+  expect state workspace.clips.1 .sourceStart >= 5.5
+  expect state workspace.stateCount == 2
+  expect tree has "local-arrange"
+  tap "undo"
+  clock data
+  clock settle
+  expect state workspace.stateCount == 2
+  expect state project.revision == 0
+  tap "detail-later"
+  clock settle
+  expect state detailStart >= 8
+  tap "detail-focus"
+  clock settle
+  expect tree has "clip-2"
+  expect no failures
+
+test "simultaneous passages have deterministic previous and next trips"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-arrange"
+  clock settle
+  tap "duplicate-clip"
+  clock data
+  clock settle
+  tap "next-passage"
+  clock data
+  clock settle
+  expect state focusedClip == "5"
+  tap "next-passage"
+  clock data
+  clock settle
+  expect state focusedClip == "2"
+  tap "previous-passage"
+  clock data
+  clock settle
+  expect state focusedClip == "5"
+  tap "previous-passage"
+  clock data
+  clock settle
+  expect state focusedClip == "1"
+  expect state nav.tabs.0 .stack.length == 4
+  expect no failures
+
+test "a two second passage exposes its trim handles without hunting for zoom"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-2"
+  tap "performance-panel"
+  tap "passage-arrange"
+  clock settle
+  type "source-out" "7.436"
+  type "source-out" key "Enter"
+  tap "apply-timing"
+  clock data
+  clock settle
+  tap "passage-arrange"
+  tap "detail-focus"
+  clock settle
+  expect state detailSpan <= 2.71
+  expect state detailSpan >= 2.69
+  expect tree has "trim-in-handle"
+  expect tree has "trim-out-handle"
+  expect no failures
+
+test "wide Arrange edits beside the timeline and Locate keeps its lanes in view"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1440x960
+  clock data
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  expect tree has "workspace-detail"
+  expect tree missing "performance-panel"
+  tap "clip-2"
+  clock data
+  clock settle
+  expect state focusedClip == "2"
+  tap "passage-arrange"
+  clock settle
+  type "clip-position" "5.75"
+  type "clip-position" key "Enter"
+  tap "apply-timing"
+  clock data
+  clock settle
+  expect state workspace.clips.1 .start == 5.75
+  tap "undo"
+  clock data
+  clock settle
+  tap "locate"
+  clock data
+  clock settle
+  clock +400 real
+  expect state arrangeScroll <= 300
+  expect tree has "timeline-scroll"
+  expect tree has "playhead"
+  expect state project.revision == 0
+  expect no failures
+
+
+test "native passage bar keeps view switching and both editing actions reachable"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  clock data
+  clock settle
+  tap "passage-arrange"
+  clock settle
+  expect tree has "local-arrange"
+  tap "passage-listen"
+  clock settle
+  expect tree has "passage-context"
+  tap "open-generation-controls"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.4 .name == "generation"
+  back
+  clock data
+  clock settle
+  tap "passage-mix"
+  clock data
+  clock settle
+  expect tree has "mix-envelope"
+  expect tree has "mix-fade-in"
+  expect state nav.tabs.0 .stack.length == 4
+  tap "passage-arrange"
+  clock settle
+  expect tree has "local-arrange"
+  expect no failures
+
+test "the old clip mix link lands on the clip's Mix tab and fades apply in place"
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/2/mix"
+  size 402x874
+  clock data
+  clock settle
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.3 .name == "performance"
+  expect state nav.tabs.0 .stack.length == 4
+  expect state passageView == "mix"
+  expect state focusedClip == "2"
+  expect tree has "mix-envelope"
+  expect tree missing "mix-save"
+  type "mix-fade-in" "0.5"
+  clock data
+  clock settle
+  expect state mixDirty == true
+  tap "mix-save"
+  clock data
+  clock settle
+  expect state mixDirty == false
+  expect state project.revision == 1
+  expect state nav.tabs.0 .stack.length == 4
+  expect no failures
+
+test "timing shows milliseconds and applying one field keeps the others exact"
+  at "/shows/1/episodes/assets%2Ftrial.wav/passage/2"
+  size 402x874
+  clock data
+  clock settle
+  tap "passage-arrange"
+  clock settle
+  expect text "source-in" == "5.436"
+  expect text "source-out" == "11.256"
+  expect tree missing "apply-timing"
+  expect tree has "timing-play"
+  type "clip-position" "5.5"
+  clock settle
+  expect tree has "apply-timing"
+  tap "apply-timing"
+  clock data
+  clock settle
+  expect state workspace.clips.1 .start == 5.5
+  expect state workspace.clips.1 .sourceStart >= 5.4362131
+  expect state workspace.clips.1 .sourceStart <= 5.4362132
+  expect state workspace.clips.1 .sourceEnd >= 11.2560317
+  expect state workspace.clips.1 .sourceEnd <= 11.2560318
+  expect tree missing "apply-timing"
+  expect no failures

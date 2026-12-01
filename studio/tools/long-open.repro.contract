@@ -1,0 +1,37 @@
+// A cloud episode open while the person stays on the show page (the iPhone report: "Jace Beleren,
+// Part 2" was let go mid-open: "Couldn't reach … (Details: Aborted: the answer was let go before this
+// fetch)" on the row). It needs the stand-in service studio/tools/long-open-fixture.ts on
+// 127.0.0.1:4318, started first from the repository root, serving the real Jace 2 manifest:
+//   MANIFEST=<path>/episode.json .tools/bun/bun-darwin-aarch64/bun studio/tools/long-open-fixture.ts
+// With it, the turn of openProduction after the manifest arrives runs over the 100 ms budget, the
+// runtime releases the send as failed, and the code that goes on finds its next fetch refused.
+// (HOLD_PART=2 HOLD_MS=100000 instead holds a music part ~100 s while the app's clock moves on.)
+
+test "a cloud episode open finishes while the person stays on the show page"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "long-open-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "catalog-episode:40000000-0000-4000-8000-000000000001"
+  clock data
+  clock +170000
+  clock data
+  clock settle
+  expect tree missing "catalog-episode:40000000-0000-4000-8000-000000000001-open-error"
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"

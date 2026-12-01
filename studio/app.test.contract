@@ -1,0 +1,887 @@
+test "clip edits, track mute and direction survive reopening"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-2"
+  tap "performance-panel"
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock +1
+  clock data
+  expect text "volume" == "Volume 50%"
+  expect state project.revision == 1
+  expect tree missing "revision"
+  expect tree missing "mute-Eli"
+  tap "passage-listen"
+  clock settle
+  type "direction" "Warm, curious delivery with a longer final pause."
+  tap "delivery-whisper"
+  clock data
+  clock +1
+  clock data
+  back
+  clock settle
+  tap "arrange-view"
+  clock data
+  tap "mute-Eli"
+  clock data
+  clock +1
+  clock data
+  tap "listen-view"
+  clock data
+  clock +1
+  clock data
+  reload
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  expect state workspace.muted.0 == "Eli"
+  tap "clip-2"
+  tap "performance-panel"
+  clock settle
+  tap "passage-mix"
+  clock settle
+  expect text "volume" == "Volume 50%"
+  tap "passage-listen"
+  clock settle
+  expect text "direction" == "[whispering] Warm, curious delivery with a longer final pause."
+  back
+  tap "arrange-view"
+  tap "zoom-in"
+  expect state zoom == 2
+
+test "timestamped feedback saves with the selected passage"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "add-marker"
+  clock data
+  clock +1
+  clock data
+  type "marker-comment" "Leave a little more space before the welcome."
+  clock +600
+  clock data
+  clock +1
+  clock data
+  reload
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  tap "section-review"
+  tap "marker-1"
+  expect text "marker-comment" == "Leave a little more space before the welcome."
+  expect state workspace.markers.0 .kind == "fix"
+
+test "connection failures preserve the offline project"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock +1
+  clock data
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-settings"
+  clock data
+  tap "use-token"
+  tap "download"
+  clock data
+  clock +1
+  clock data
+  expect text "sync-status" == "Pair this device in Settings first."
+  back
+  clock settle
+  tap "catalog-audio:assets/trial.wav"
+  clock settle
+  expect tree missing "provenance"
+  tap "provenance-toggle"
+  expect text "provenance" == "Local system-voice test fixture"
+
+test "solo and mute are baked into the audible mix"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "solo-Eli"
+  clock data
+  clock +1
+  clock data
+  tap "header-export"
+  clock data
+  expect state mix.ok == true
+  expect state mix.peak >= 0.0001
+  back
+  tap "mute-Eli"
+  clock data
+  clock +1
+  clock data
+  tap "header-export"
+  clock data
+  expect state mix.peak == 0
+
+test "timing, overlap and undo history survive reopening"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-arrange"
+  clock settle
+  tap "duplicate-clip"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.tracks.length == 3
+  type "clip-position" "0.25"
+  tap "apply-timing"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.0 .start == 0.25
+  tap "undo"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.0 .start == 0
+  tap "redo"
+  clock data
+  clock +1
+  clock data
+  reload
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect text "episode-heading" == "The first listen"
+  expect state workspace.clips.0 .start == 0.25
+  tap "section-review"
+  clock settle
+  tap "history-panel"
+  clock data
+  tap "history-0"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.tracks.length == 2
+  expect state workspace.clips.0 .start == 0
+
+test "offline WAV and MP3 exports use the rendered session"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock +1
+  clock data
+  tap "header-export"
+  clock data
+  clock +1
+  clock data
+  tap "render-wav"
+  clock data
+  clock +1
+  clock data
+  expect state exportedMix.ok == true
+  expect state exportedMix.bytes >= 1000
+  tap "render-mp3"
+  clock data
+  clock +1
+  clock data
+  expect state exportedMix.ok == true
+  expect state exportedMix.bytes >= 1000
+
+test "imported recordings overlap and trims remain reversible"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "workspace-menu"
+  clock settle
+  tap "menu-import-recording"
+  tap "choose-import-file"
+  pick "recording-picker" ".exact/picks/trial.wav"
+  clock data
+  tap "confirm-import"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.tracks.length == 3
+  expect state playbackReady == true
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-arrange"
+  clock settle
+  type "source-in" "0.1"
+  type "source-out" "3"
+  tap "apply-timing"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.0 .sourceStart == 0.1
+  expect state workspace.clips.0 .end == 2.9
+  tap "undo"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.0 .sourceStart == 0
+
+test "split partitions a source passage and removing a half is undoable"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-2"
+  tap "performance-panel"
+  tap "detail-play"
+  tap "forward"
+  tap "passage-arrange"
+  clock settle
+  tap "split-clip"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.length == 5
+  tap "remove-clip"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.length == 4
+  tap "undo"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.length == 5
+
+test "show voices script and pauses save offline and generation stays gated"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  tap "production-cast"
+  type "voice-Maya" "test-maya-voice"
+  type "voice-Eli" "test-eli-voice"
+  type "personality-Maya" "Warm host, precise pronunciation, relaxed pace."
+  clock data
+  clock +1
+  clock data
+  tap "production-script"
+  type "episode-title" "The first proper episode"
+  type "episode-script" "Maya: Welcome to our first episode.\nEli: Let us listen carefully."
+  type "episode-pause" "0.6"
+  clock data
+  clock +1
+  clock data
+  expect state production.lines.length == 2
+  expect state production.issues == []
+  expect state production.pause == 0.6
+  tap "production-generate"
+  clock settle
+  expect disabled "generate-episode"
+  reload
+  clock data
+  clock +1
+  clock data
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  expect text "episode-title" == "The first proper episode"
+  expect text "episode-script" == "Maya: Welcome to our first episode.\nEli: Let us listen carefully."
+  tap "production-cast"
+  expect text "voice-Maya" == "test-maya-voice"
+  expect text "personality-Maya" == "Warm host, precise pronunciation, relaxed pace."
+
+test "plain text import updates the actual script editor and discovers new speakers"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  tap "import-script"
+  pick "script-picker" ".exact/picks/qa-script.txt"
+  clock data
+  clock +1
+  clock data
+  expect state production.lines.0 .speaker == "Guest"
+  expect text "episode-script" == "Guest: A fresh voice joins this short episode.\nMaya: Welcome. We will review this script before generating anything.\n"
+  tap "detect-speakers"
+  clock data
+  clock +1
+  clock data
+  tap "production-cast"
+  expect state production.cast.length == 3
+  expect text "voice-Guest" == ""
+
+test "cloud preparation failures preserve the supplied local script"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  type "episode-script" "Maya: Keep these exact words in the local draft."
+  clock data
+  clock +1
+  clock data
+  tap "production-generate"
+  clock settle
+  tap "prepare-episode"
+  clock data
+  clock +1
+  clock data
+  expect text "production-result" == "Pair this device in Settings first."
+  tap "production-script"
+  clock settle
+  expect text "episode-script" == "Maya: Keep these exact words in the local draft."
+
+test "local performance takes preview adopt and undo without a service"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock data
+  clock +1
+  clock data
+  expect state takePanel.demo == true
+  expect text "take-count" == "2 takes"
+  tap "preview-demo-alternate"
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state previewId == "demo-alternate"
+  expect state mixReady == true
+  tap "stop-preview"
+  tap "use-demo-alternate"
+  clock data
+  clock +1
+  clock data
+  expect state takePanel.currentId == "demo-alternate"
+  expect state workspace.clips.0 .assetId == "demo@alternate"
+  expect state rangeEnd <= 4.6
+  expect state nav.tabs.0 .stack.length == 4
+  tap "passage-listen"
+  clock +1
+  clock data
+  tap "passage-arrange"
+  clock settle
+  expect text "source-out" == "4.578"
+  tap "undo"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.0 .assetId == "original"
+  tap "compare-takes"
+  clock data
+  clock +1
+  clock data
+  expect state takePanel.currentId == "demo-original"
+
+test "ripple take adoption preserves another clip's gain and survives reopening"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-2"
+  tap "performance-panel"
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock +1
+  clock data
+  back
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock data
+  clock +1
+  clock data
+  tap "ripple-take"
+  tap "use-demo-alternate"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.1 .start <= 5.4
+  expect state workspace.clips.1 .gain == 0.5
+  reload
+  clock data
+  clock +1
+  clock data
+  expect state workspace.clips.0 .assetId == "demo@alternate"
+  expect state workspace.clips.1 .gain == 0.5
+
+test "Fix and Praise use the same audible passage after a stale selection"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "forward"
+  tap "forward"
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.0 .context == "Eli"
+  expect state workspace.markers.0 .at == 10
+  expect state workspace.markers.0 .kind == "keep"
+  expect tree has "mark-composer"
+  tap "section-review"
+  clock settle
+  tap "note-row-1-delete"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 0
+  tap "undo-note-delete"
+  clock data
+  clock +1
+  clock data
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .context == "Eli"
+
+test "listening position and workspace restore for the same document"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "forward"
+  clock +800
+  clock data
+  reload
+  clock data
+  clock +1
+  clock data
+  expect state at >= 5
+  expect state at <= 5.1
+  expect state viewMode == "listen"
+
+test "volume gesture makes one reversible edit and direction opens in Takes"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-mix"
+  clock settle
+  type "gain-slider" "0.65"
+  clock data
+  clock +1
+  clock data
+  expect state project.revision == 1
+  expect state workspace.stateCount == 2
+  tap "passage-listen"
+  clock settle
+  type "direction" "A warm and careful welcome."
+  type "direction" key "Escape"
+  clock settle
+  clock data
+  clock +1
+  clock data
+  tap "compare-takes"
+  clock data
+  clock +1
+  clock data
+  expect state retakeDirection == "A warm and careful welcome."
+
+test "marking during playback preserves listening and ignores the inspected passage"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "play"
+  tap "arrange-view"
+  tap "clip-2"
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock +1
+  clock data
+  expect state paused == false
+  expect state workspace.markers.0 .context == "Maya"
+  expect state workspace.markers.0 .kind == "keep"
+  expect text "transport-notice" == "Praise marked"
+
+test "show-owned episode drafts switch without reusing another show's script"
+  at "/shows"
+  size 402x874
+  clock data
+  clock settle
+  tap "show-1"
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  type "episode-title" "First show episode"
+  type "episode-script" "Maya: This belongs to the first show."
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "show-prepare"
+  clock data
+  clock settle
+  expect text "episode-script" == ""
+  type "episode-title" "Another episode"
+  clock data
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  expect text "episode-title" == "First show episode"
+  expect text "episode-script" == "Maya: This belongs to the first show."
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-new-show"
+  clock settle
+  type "new-show-name" "A second show"
+  type "new-show-name" key "Enter"
+  clock settle
+  tap "create-show"
+  clock data
+  clock settle
+  expect text "show-title" == "A second show"
+  tap "show-prepare"
+  clock data
+  clock settle
+  expect text "episode-script" == ""
+  expect state production.showId == "2"
+  back
+  clock settle
+  back
+  clock settle
+  tap "show-1"
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  expect text "episode-script" == "Maya: This belongs to the first show."
+
+test "live gain mute and solo preserve playback and the source graph"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1440x960
+  clock data
+  clock +1
+  clock data
+  tap "play"
+  clock +1
+  clock data
+  clock +250 real
+  clock data
+  expect state paused == false
+  expect state at >= 0.1
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock +1
+  clock data
+  clock +250 real
+  clock data
+  expect state paused == false
+  expect state at >= 0.3
+  expect state playbackGeneration == 1
+  tap "arrange-view"
+  clock data
+  tap "mute-Maya"
+  clock data
+  clock +1
+  clock data
+  tap "solo-Eli"
+  clock +1
+  clock data
+  clock +250 real
+  clock data
+  expect state paused == false
+  expect state at >= 0.5
+  expect state playbackGeneration == 1
+  tap "play"
+  clock +1
+  clock data
+
+test "local timeline zoom and precise review ranges use the visible time window"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1440x960
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  clock data
+  tap "focus-clip"
+  clock data
+  expect state arrangement.span <= 8
+  expect state arrangement.start == 0
+  tap "window-later"
+  clock data
+  expect state arrangement.start >= 1
+  tap "whole-episode"
+  clock data
+  expect state arrangement.start == 0
+  expect state zoom == 1
+  tap "range-editor"
+  type "range-start" "1.125"
+  type "range-end" "2.875"
+  type "range-end" key "Enter"
+  clock settle
+  tap "apply-range"
+  clock +1
+  clock data
+  expect state rangeStart == 1.125
+  expect state rangeEnd == 2.875
+  tap "add-marker"
+  clock data
+  expect state workspace.markers.0 .at == 1.125
+  expect state workspace.markers.0 .end == 2.875
+
+
+test "native export dismissal returns to the same workspace"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "header-export"
+  clock data
+  expect state mix.ok == true
+  tap "close-export"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state viewMode == "arrange"
+  expect state project.revision == 0
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-settings"
+  clock settle
+  back
+  clock settle
+  expect text "library-title" == "Library"
+  tap "catalog-audio:assets/trial.wav"
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state viewMode == "arrange"
+  expect tree has "workspace-menu"
+  tap "header-export"
+  clock data
+  back
+  clock settle
+  expect state nav.tabs.0 .stack.length == 3
+  expect state viewMode == "arrange"
+  expect state project.revision == 0
+
+
+test "episode passage links reconstruct parents and opening a clip never seeks"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  expect state nav.tabs.0 .stack.length == 3
+  tap "clip-2"
+  clock +1
+  clock data
+  expect state nav.tabs.0 .stack.length == 3
+  expect state at >= 5.43
+  expect state at <= 5.44
+  tap "performance-panel"
+  clock +1
+  clock data
+  expect state at >= 5.43
+  expect state at <= 5.44
+  expect state nav.tabs.0 .stack.3 .params.clip == "2"
+  back
+  expect state nav.tabs.0 .stack.length == 3
+  type "root" "/shows/1/episodes/assets%2Ftrial.wav/passage/4"
+  clock +1
+  clock data
+  expect state selected == "4"
+  expect state nav.tabs.0 .stack.3 .params.source == "assets/trial.wav"
+  type "root" "/shows/1/episodes/missing"
+  clock +1
+  clock data
+  expect tree has "route-error"
+  expect tree missing "quieter"
+  tap "recover-episode"
+  expect state nav.tabs.0 .stack.length == 3
+
+test "cold reopening restores the episode passage and view state"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "arrange-view"
+  tap "zoom-in"
+  type "root" "/shows/1/episodes/assets%2Ftrial.wav/passage/3"
+  clock +1
+  clock data
+  clock +800
+  clock data
+  reload
+  clock data
+  clock +1
+  clock data
+  expect state selected == "3"
+  expect state viewMode == "arrange"
+  expect state zoom == 2
+  expect state nav.tabs.0 .stack.3 .params.clip == "3"
+
+test "recurring cast retains provider controls offline and changing provider clears the old voice"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  tap "production-cast"
+  type "voice-Maya" "old-fish-voice"
+  type "personality-Maya" "Warm host with precise pronunciation."
+  clock data
+  clock settle
+  type "cast-provider-Maya" "xai"
+  clock data
+  clock settle
+  expect text "voice-Maya" == ""
+  type "voice-Maya" "eve"
+  type "language-Maya" "fr"
+  type "speed-Maya" "1.1"
+  type "cast-provider-Eli" "openai"
+  clock data
+  clock settle
+  type "voice-Eli" "marin"
+  clock data
+  clock settle
+  expect state production.cast.0 .provider == "xai"
+  expect state production.cast.0 .language == "fr"
+  expect state production.cast.0 .speed == 1.1
+  expect state production.cast.1 .provider == "openai"
+  expect state production.reserved == 0
+  reload
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  tap "production-cast"
+  expect text "voice-Maya" == "eve"
+  expect text "personality-Maya" == "Warm host with precise pronunciation."
+  expect text "language-Maya" == "fr"
+  expect text "speed-Maya" == "1.1"
+  expect text "voice-Eli" == "marin"
+  expect no failures
+
+test "Fish cast members pick the Standard or Acting model and it survives a reload"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  tap "production-cast"
+  expect state production.cast.0 .model == "s2.1-pro"
+  type "cast-model-Maya" "drama-3"
+  clock data
+  clock settle
+  expect state production.cast.0 .model == "drama-3"
+  expect state production.cast.1 .model == "s2.1-pro"
+  reload
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "catalog-draft:1:1"
+  clock data
+  clock settle
+  tap "production-cast"
+  expect state production.cast.0 .model == "drama-3"
+  expect text "cast-model-Maya" == "drama-3"
+  type "cast-provider-Eli" "openai"
+  clock data
+  clock settle
+  expect state production.cast.1 .model == ""
+  expect no failures
+
+test "assistant request draft reopens offline without submitting work"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "section-agents"
+  clock data
+  clock settle
+  type "assistant-prompt" "Keep Maya warm and give Eli a little more room."
+  type "assistant-prompt" key "Escape"
+  clock data
+  clock settle
+  expect state assistantPromptValue == "Keep Maya warm and give Eli a little more room."
+  expect disabled "ask-assistant"
+  expect state assistantInbox.items.length == 0
+  clock +1000
+  clock data
+  clock settle
+  reload
+  clock data
+  clock settle
+  expect text "assistant-prompt" == "Keep Maya warm and give Eli a little more room."
+  expect state assistantInbox.items.length == 0
+  expect no failures

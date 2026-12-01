@@ -1,0 +1,49 @@
+// A provider task's detail (an episode's Agents or a Settings receipt): record, retry, cancel, recordings.
+use providerTaskRoute from "./policy.contract"
+use TaskDetail, TranscriptionRecordings, RequestedAgain, AgentReply from "./shapes.contract"
+
+members Studio
+  derive taskSource = top(nav).name == "providerReceipt" ? `episode:${top(nav).params.episode}` : project.src
+  derive taskId = providerTaskRoute(top(nav).name) ? top(nav).params.task : ""
+  resource providerTask = providerTask(taskSource, taskId, taskPage) as shape TaskDetail else empty()
+  resource transcriptionRecordings = transcriptionRecordings(taskSource) when (top(nav).name == "agent" or top(nav).name == "transcription") as shape TranscriptionRecordings else empty()
+  mutation providerRequestedAgain as shape RequestedAgain queue refreshes assistantInbox then afterRequestedAgain
+  derive requestAgainError = match providerRequestedAgain { case some(r) => r.source == taskSource and r.id == taskId ? r.error : "", case none => "" }
+  action requestProviderAgain
+    send providerRequestedAgain = requestProviderAgain(taskSource, taskId, endpoint, token)
+  action afterRequestedAgain
+    match providerRequestedAgain
+      case some(r)
+        if r.ok and r.source == taskSource and providerTaskRoute(top(nav).name) and taskId == r.id
+          billingAmount = ""
+          billingReference = ""
+          taskPage = 0
+          nav = replace(nav, top(nav).name == "providerReceipt" ? path("providerReceipt", r.source.slice(8), r.next) : path("providerTask", owner, r.source, r.next))
+      case none
+  mutation providerTaskRefreshed as shape RequestedAgain queue refreshes providerTask, assistantInbox
+  mutation transcriptionRequested as shape AgentReply queue refreshes assistantInbox, transcriptionStatus
+  derive taskError = match providerTaskRefreshed { case some(r) => r.source == taskSource and r.id == taskId ? r.error : "", case none => "" }
+  derive transcriptionError = match transcriptionRequested { case some(r) => r.source == taskSource ? r.error : "", case none => "" }
+  action openProviderTask(id: string)
+    billingAmount = ""
+    billingReference = ""
+    taskPage = 0
+    visit(path("providerTask", owner, taskSource, id))
+    send providerTaskRefreshed = refreshProviderTask(taskSource, id, endpoint, token, "refresh")
+  action refreshProviderTask
+    send providerTaskRefreshed = refreshProviderTask(taskSource, taskId, endpoint, token, "refresh")
+  action recoverProviderTask
+    send providerTaskRefreshed = refreshProviderTask(taskSource, taskId, endpoint, token, "recover")
+  task watchProviderTask when providerTaskRoute(top(nav).name) and providerTask.source == taskSource and (providerTask.status == "queued" or providerTask.status == "submitting")
+    every(5000, watchProviderTask)
+  action watchProviderTask
+    if not pending(providerTaskRefreshed) and not pending(providerRequestedAgain)
+      send providerTaskRefreshed = refreshProviderTask(taskSource, taskId, endpoint, token, "refresh")
+  action cancelProviderTask
+    send providerTaskRefreshed = refreshProviderTask(taskSource, taskId, endpoint, token, "cancel")
+  action previousTaskPage
+    taskPage = max(0,taskPage - 1)
+  action nextTaskPage
+    taskPage = taskPage + 1
+  action transcribeRecording(id: string)
+    send transcriptionRequested = requestTranscription(project.src,id,transcriptionProvider,transcriptionReference,endpoint,token,clientStamp)

@@ -1,0 +1,114 @@
+// A clip's Mix tab: fades, ducking and role drafts, their preview and saving.
+use clipPaneRoute from "./policy.contract"
+use MixEnvelope, ClipMix, Reply from "./shapes.contract"
+
+members Studio
+  state mixFadeIn = "0"
+  state mixFadeOut = "0"
+  state mixFloor = "25"
+  state mixAttack = "0.2"
+  state mixRelease = "0.6"
+  state mixHold = "0"
+  state mixDuck = false
+  state mixRole = "speech"
+  state mixLoaded = ""
+  state mixEnvelopeAt = 0
+  // Fades & ducking live in the clip's Mix tab (no pushed screen of their own).
+  derive mixTabOpen = clipPaneRoute(top(nav).name, wide) and passageView == "mix" and focusedClip != ""
+  derive mixReadyForClip = current(clipMix) and clipMix.source == project.src and clipMix.id == focusedClip and mixLoaded == `${clipMix.source}|${clipMix.id}|${clipMix.revision}`
+  derive mixDirty = mixReadyForClip and (mixRole != clipMix.role or mixFadeIn != `${clipMix.fadeIn}` or mixFadeOut != `${clipMix.fadeOut}` or mixDuck != clipMix.duck or (mixDuck and (mixFloor != (clipMix.floor * 100).toFixed(1) or mixAttack != `${clipMix.attack}` or mixRelease != `${clipMix.release}` or mixHold != `${clipMix.hold}`)))
+  resource clipMixPreview = clipMixPreview(project.src,focusedClip,mixRole,mixFadeIn,mixFadeOut,mixDuck,mixFloor,mixAttack,mixRelease,mixHold,mixEnvelopeAt,soloForProject,project.revision) when mixTabOpen and documentReady as shape MixEnvelope else empty()
+  action hearMixCurrent
+    if current(clipMixPreview) and current(clipMix) and clipMix.source == project.src and clipMix.id == focusedClip and mixLoaded == `${clipMix.source}|${clipMix.id}|${clipMix.revision}`
+      beginPreviewAt("mix-current",clipMixPreview.config,clipMix.id)
+  action hearMixDraft
+    if current(clipMixPreview) and current(clipMix) and clipMix.source == project.src and clipMix.id == focusedClip and mixLoaded == `${clipMix.source}|${clipMix.id}|${clipMix.revision}`
+      beginPreviewAt("mix-preview",clipMixPreview.config,clipMix.id)
+  resource clipMix = clipMix(project.src,focusedClip) when mixTabOpen and documentReady as shape ClipMix else empty()
+  task loadClipMix when mixTabOpen and current(clipMix) and clipMix.source == project.src and clipMix.id == focusedClip and mixLoaded != `${clipMix.source}|${clipMix.id}|${clipMix.revision}`
+    after(1,loadClipMix)
+  action loadClipMix
+    mixLoaded = `${clipMix.source}|${clipMix.id}|${clipMix.revision}`
+    mixFadeIn = `${clipMix.fadeIn}`
+    mixFadeOut = `${clipMix.fadeOut}`
+    mixFloor = (clipMix.floor * 100).toFixed(1)
+    mixAttack = `${clipMix.attack}`
+    mixRelease = `${clipMix.release}`
+    mixHold = `${clipMix.hold}`
+    mixDuck = clipMix.duck
+    mixRole = clipMix.role
+  // `/passage/:clip/mix` survives only as a link (a saved place, an old deep link):
+  // it lands on the clip screen's Mix tab.
+  task redirectClipMix when top(nav).name == "clipMix" and documentReady key=top(nav).url
+    after(1, redirectClipMix)
+  action redirectClipMix
+    if top(nav).name == "clipMix"
+      let url = path("performance", owner, project.src, top(nav).params.clip)
+      selected = top(nav).params.clip
+      passageView = "mix"
+      nav = stack(nav).filter(entry => entry.url == url).length > 0 ? go(nav, url) : replace(nav, url)
+  action revertClipMix
+    loadClipMix()
+  action setMixFadeIn(v: string)
+    mixFadeIn = v
+  action setMixFadeOut(v: string)
+    mixFadeOut = v
+  action setMixFloor(v: string)
+    mixFloor = v
+  action setMixAttack(v: string)
+    mixAttack = v
+  action setMixRelease(v: string)
+    mixRelease = v
+  action setMixHold(v: string)
+    mixHold = v
+  action setMixDuck(v: bool)
+    mixDuck = v
+  action setMixRole(v: string)
+    mixRole = v
+    if v != "music"
+      mixDuck = false
+  mutation clipMixSaved as shape Reply queue refreshes project, workspace, clipMix then afterClipMixSaved
+  mutation laneDuckSaved as shape Reply queue refreshes project, workspace, clipMix then afterClipMixSaved
+  derive laneDuckError = match laneDuckSaved { case some(r) => r.error, case none => "" }
+  // Applies the drafted duck (level, dip, recover, hold) to this clip and every other ducked music clip on its lane.
+  action saveLaneDuck
+    blur()
+    match parseNumber(mixFloor)
+      case some(floor)
+        match parseNumber(mixAttack)
+          case some(attack)
+            match parseNumber(mixRelease)
+              case some(release)
+                match parseNumber(mixHold)
+                  case some(hold)
+                    if current(clipMix) and clipMix.source == project.src and clipMix.id == focusedClip and clipMix.role == "music" and mixRole == "music" and mixDuck and mixLoaded == `${clipMix.source}|${clipMix.id}|${clipMix.revision}`
+                      send laneDuckSaved = setLaneDuck(project.src,clipMix.revision,clipMix.id,floor / 100,attack,release,hold)
+                  case none
+              case none
+          case none
+      case none
+  derive clipMixError = match clipMixSaved { case some(r) => r.error, case none => "" }
+  action afterClipMixSaved
+    refresh clipMix
+  action saveClipMix
+    blur()
+    match parseNumber(mixFadeIn)
+      case some(fi)
+        match parseNumber(mixFadeOut)
+          case some(fo)
+            match parseNumber(mixFloor)
+              case some(floor)
+                match parseNumber(mixAttack)
+                  case some(attack)
+                    match parseNumber(mixRelease)
+                      case some(release)
+                        match parseNumber(mixHold)
+                          case some(hold)
+                            if current(clipMix) and clipMix.source == project.src and clipMix.id == focusedClip and mixLoaded == `${clipMix.source}|${clipMix.id}|${clipMix.revision}`
+                              send clipMixSaved = setClipMix(project.src,clipMix.revision,clipMix.id,mixRole,fi,fo,mixDuck,floor / 100,attack,release,hold)
+                          case none
+                      case none
+                  case none
+              case none
+          case none
+      case none

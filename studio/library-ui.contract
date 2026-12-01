@@ -1,0 +1,162 @@
+// Library and show rows (catalog rows, navigation and disclosure rows) drawn by the root view.
+use stamp, componentControl from "./format.contract"
+use PrimaryAction, SecondaryAction from "./roles.contract"
+use OpenProgressItem from "./shapes.contract"
+
+style LibraryRow
+  appearance="none"
+  display="flex"
+  flex-direction="row"
+  align-items="center"
+  align-self="stretch"
+  min-width=0
+  min-height=44
+  padding="12px 16px"
+  gap=12
+  color="-exact-label"
+  text-align="start"
+
+// What a Library or Show row says under its title: where the episode is and how
+// long it runs, a draft's stage, or a generation's progress. Never the app's own
+// bookkeeping ("Current", "Local draft").
+fn catalogSubtitle(kind: string, status: string, cached: bool, progress: number, duration: number): string = kind == "draft" ? (status == "Cloud draft" ? "Cloud script · copy to edit" : status == "Saved draft" ? "Script & cast · generated" : "Script & cast · not generated yet") : kind == "job" ? (status == "Generating" ? `Generating · ${round(progress * 100)}%` : status == "Cloud draft" ? "Cloud script · copy to edit" : status) : (not cached ? "In the cloud · download to edit" : duration > 0 ? `${status} · ${stamp(duration)}` : status)
+
+component ShowLibraryRow
+  props
+    id: string
+    name: string
+    episodeCount: number
+    draftCount: number
+    cloud: bool
+    choose: action
+    controlsActive: bool
+  derive episodes = `${episodeCount} ${episodeCount == 1 ? "episode" : "episodes"}`
+  derive drafts = `${draftCount} ${draftCount == 1 ? "draft" : "drafts"}`
+  derive counts = episodeCount == 0 and draftCount == 0 ? "No episodes yet" : draftCount == 0 ? episodes : episodeCount == 0 ? drafts : `${episodes} · ${drafts}`
+  // A cloud show and a local one can share a name: the cloud one says where it lives.
+  derive summary = id.startsWith("remote:") ? `${counts} · In the cloud` : counts
+  view
+    button class=LibraryRow press=choose(id) testId=componentControl(controlsActive,`show-${id}`) aria-label=`${name}, ${summary}`
+      image "symbol:sf/rectangle.stack" aria-hidden=true color="-exact-secondary-label"
+      column flex=1 min-width=0 align-items="stretch" gap=3
+        text name font="-exact-body"
+        text summary font="-exact-subheadline" color="-exact-secondary-label"
+      image "symbol:forward-chevron" aria-hidden=true color="-exact-tertiary-label"
+
+component EpisodeLibraryRow
+  props
+    id: string
+    kind: string
+    source: string
+    title: string
+    showId: string
+    status: string
+    draftId: string
+    episodeId: string
+    progress: number
+    duration: number
+    cached: bool
+    current: bool
+    // This episode opening in this window, or stopped opening (at most one; open-progress.ts says it).
+    opens: OpenProgressItem[]
+    choose: action
+    controlsActive: bool
+  derive generating = kind == "job" and status == "Generating"
+  derive opening = opens.map(o => o.label).join("")
+  derive openFailed = opens.filter(o => o.phase == "failed").length > 0
+  derive metadata = opening != "" ? opening : catalogSubtitle(kind, status, cached, progress, duration)
+  view
+    button class=LibraryRow press=choose(kind,showId,source,draftId,episodeId) testId=componentControl(controlsActive,`catalog-${id}`) aria-current=(current ? "true" : "false") aria-label=`${title}, ${metadata}`
+      image (kind == "audio" ? "symbol:waveform" : kind == "draft" ? "symbol:document" : "symbol:sf/clock") aria-hidden=true color=(current ? "ink.accent" : "-exact-secondary-label")
+      column flex=1 min-width=0 align-items="stretch" gap=3
+        text title font="-exact-body"
+        text metadata font="-exact-subheadline" color=(openFailed ? "ink.warning" : "-exact-secondary-label") testId=componentControl(controlsActive,`catalog-${id}-status`)
+        // While it opens the screen stays on: an auto-lock would suspend the app mid-download.
+        for o in opens key=o.id
+          if o.busy and o.fraction >= 0
+            progress value=o.fraction max=1 aria-hidden=true wakelock="screen" testId=componentControl(controlsActive,`catalog-${id}-opening`)
+          else if o.busy
+            progress aria-hidden=true wakelock="screen" testId=componentControl(controlsActive,`catalog-${id}-opening`)
+          // Why it stopped stays on the row: the open card's message is replaced by the next open.
+          if o.phase == "failed" and o.error != ""
+            text o.error font="-exact-footnote" color="ink.warning" testId=componentControl(controlsActive,`catalog-${id}-open-error`)
+        if generating
+          progress value=progress max=1 aria-hidden=true
+      image "symbol:forward-chevron" aria-hidden=true color="-exact-tertiary-label"
+
+// A grouped-list row that pushes a screen: a symbol, a title, an optional value
+// or subtitle, and the disclosure chevron. Settings, Show and (later) Produce use it,
+// so every push row in the app has one look.
+component NavigationRow
+  props
+    title: string
+    detail: string
+    icon: string
+    perform: action
+    ident: string
+    controlsActive: bool
+  view
+    button class=LibraryRow press=perform aria-label=(detail == "" ? title : `${title}, ${detail}`) testId=componentControl(controlsActive,ident)
+      image icon aria-hidden=true color="ink.accent"
+      text title flex=1 min-width=0 font="-exact-body"
+      if detail != ""
+        text detail font="-exact-body" color="-exact-secondary-label"
+      image "symbol:forward-chevron" aria-hidden=true color="-exact-tertiary-label"
+
+// A grouped-list row with a title and a subtitle under it that pushes a detail
+// (a background task, a receipt).
+component DisclosureRow
+  props
+    title: string
+    subtitle: string
+    icon: string
+    perform: action
+    ident: string
+    controlsActive: bool
+  view
+    button class=LibraryRow press=perform aria-label=(subtitle == "" ? title : `${title}, ${subtitle}`) testId=componentControl(controlsActive,ident)
+      image icon aria-hidden=true color="-exact-secondary-label"
+      column flex=1 min-width=0 align-items="stretch" gap=3
+        text title font="-exact-body"
+        if subtitle != ""
+          text subtitle font="-exact-subheadline" color="-exact-secondary-label"
+      image "symbol:forward-chevron" aria-hidden=true color="-exact-tertiary-label"
+
+// A Copy button whose label reads "Copied" for a moment after it copies (agent connection setup).
+// `prominent` is the step's one filled button (the credential); the rest are bordered. `stretch`
+// spans the card on a phone; a Mac keeps a button its own width.
+component CopyButton
+  props
+    label: string
+    copied: bool
+    prominent: bool
+    stretch: bool
+    perform: action
+    ident: string
+    controlsActive: bool
+  view
+    button press=perform class=(prominent ? PrimaryAction : SecondaryAction) align-self=(stretch ? "stretch" : "flex-start") aria-label=(copied ? "Copied" : label) testId=componentControl(controlsActive,ident)
+      image (copied ? "symbol:checkmark" : "symbol:copy")
+      text (copied ? "Copied" : label)
+
+// A local draft's long-press menu and its Delete alert, on a route whose rows offer them
+// (`row contextPopover="draft-row-menu"`, `askDeleteDraft` opens "delete-draft"). Only the top
+// route's copies carry the plain ids.
+component DraftDeletion
+  props
+    title: string
+    linked: bool
+    ask: action
+    perform: action
+    controlsActive: bool
+  view
+    column id=componentControl(controlsActive,"draft-row-menu") popover="auto" role="menu" aria-label=title
+      button press=ask destructive=true popovertarget=componentControl(controlsActive,"draft-row-menu") popovertargetaction="hide" testId=componentControl(controlsActive,"draft-menu-delete")
+        image "symbol:delete"
+        text "Delete draft…"
+    dialog id=componentControl(controlsActive,"delete-draft") role="alertdialog" aria-label=`Delete draft “${title}”?`
+      text (linked ? "Its script on this device is removed. The show’s cast and voices stay, and the episode already sent to the cloud stays in the show." : "Its script on this device is removed. The show’s cast and voices stay.") testId=componentControl(controlsActive,"delete-draft-message")
+      button press=perform destructive=true commandfor=componentControl(controlsActive,"delete-draft") command="close" testId=componentControl(controlsActive,"delete-draft-confirm")
+        text "Delete"
+      button commandfor=componentControl(controlsActive,"delete-draft") command="close" testId=componentControl(controlsActive,"delete-draft-cancel")
+        text "Cancel"

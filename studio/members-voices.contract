@@ -1,0 +1,56 @@
+// Voices: the voice workshop (references, consent, verification) and a clip's generation controls.
+use PassageControls, VoiceWorkshop, Reply from "./shapes.contract"
+
+members Studio
+  resource passageControls = passageControls(project.src,top(nav).params.clip) when top(nav).name == "generation" as shape PassageControls else empty()
+  mutation passageControlChanged as shape Reply queue refreshes passageControls
+  derive passageControlError = match passageControlChanged { case some(r) => r.error, case none => "" }
+  action openPassageControls
+    visit(path("generation",owner,project.src,focusedClip))
+  action refreshPassageControls
+    send passageControlChanged = refreshPassageControls(endpoint,token)
+  action editPassageControl(group: string, key: string, value: string, reset: bool)
+    send passageControlChanged = passageControl(project.src,top(nav).params.clip,key,value,reset)
+  resource voiceWorkshop = voiceWorkshop(endpoint) when top(nav).name == "voices" as shape VoiceWorkshop else empty()
+  mutation voiceChanged as shape Reply queue refreshes voiceWorkshop
+  derive voiceError = match voiceChanged { case some(r) => r.error, case none => "" }
+  action openVoiceWorkshop
+    visit(path("voices"))
+  action refreshVoiceWorkshop
+    blur()
+    send voiceChanged = voiceRefresh(endpoint,token)
+  action editVoiceField(group: string, key: string, value: string, reset: bool)
+    send voiceChanged = voiceEdit(endpoint,group,key,value,reset)
+  action chooseVoiceTool(v: string)
+    send voiceChanged = voiceSelect(endpoint,"tool",v)
+  action chooseVoiceBinding(v: string)
+    send voiceChanged = voiceSelect(endpoint,"binding",v)
+  action chooseVoiceReference(id: string)
+    send voiceChanged = voiceSelect(endpoint,"reference",id)
+  action chooseVoiceAsset(id: string)
+    send voiceChanged = voiceSelect(endpoint,"asset",id)
+  action verifyVoice(id: string)
+    send voiceChanged = voiceSelect(endpoint,"parent",id)
+  action pickVoiceReference
+    showPicker("voice-reference-picker")
+  action voiceReferencePicked(files: Picked[])
+    if top(nav).name == "voices"
+      match files.at(0)
+        case some(f)
+          send voiceChanged = voiceImport(endpoint,f.path,f.name)
+        case none
+  action uploadVoiceReference
+    blur()
+    send voiceChanged = voiceUpload(endpoint,token)
+  action prepareVoiceDraft
+    blur()
+    send voiceChanged = voiceDraft(endpoint,token)
+  action retryVoiceRequest
+    send voiceChanged = voiceRetry(endpoint,token)
+  action approveVoice(id: string, speaker: string, rights: bool, actual: bool, prompt: string)
+    blur()
+    send voiceChanged = voiceDecision(endpoint,token,id,true,speaker,rights,actual,prompt)
+  action cancelVoice(id: string)
+    send voiceChanged = voiceDecision(endpoint,token,id,false,"",false,false,"")
+  action hearVoiceAsset(id: string)
+    beginPreview("voice-reference",id)

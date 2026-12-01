@@ -1,0 +1,25 @@
+test "local Arrange shows the playing range and addressed note on a separate ruler rail"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock +1
+  clock data
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock settle
+  tap "section-edit"
+  clock settle
+  tap "clip-1"
+  clock settle
+  tap "passage-arrange"
+  clock settle
+  tap "detail-audition"
+  clock data
+  tap "return-episode"
+  clock data
+  expect tree has "local-range"
+  expect tree has "local-note-1"
+  expect tree has "local-playhead"
+  expect no failures

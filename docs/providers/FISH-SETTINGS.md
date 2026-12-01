@@ -1,0 +1,38 @@
+# Fish Audio settings (v1)
+
+Fish becomes a first-class provider next to OpenAI and xAI. The old hard-coded
+`FISH_CREDIT_CAP = 10000` (a "trial cap") becomes an owner-set **credit limit**, and the app
+shows the real Fish account from the MCP tool `get_credit_balance`.
+
+## Service
+- `GET /v1/providers` (owner): `providers` gains an entry for `fish`:
+  `{provider: "fish", configured: <Fish OAuth connected>, error, managedKey: false, unit: "credits",
+    cap, used, reserved, charged, available, account: {plan: string, remaining: number, perCallTextLimit?: number, checkedAt: epochMs} | null, accountError: string}`.
+  `cap` is the owner's credit limit; `used`/`reserved`/`available` follow the same meaning as the
+  other providers (`available = max(0, cap - used - reserved)` as Fish reservations work today).
+  `account` comes from `get_credit_balance`, cached 60 s; `?refresh=fish` forces a fresh read.
+  A failed read leaves `account` as the last good value (or null) and sets `accountError` in plain words.
+  `limitChangedAt` (epoch ms) and `limitChangedBy` (the owner's paired device name, else `"Owner"`) say
+  when the credit limit last changed value; both null if it never changed (round 4, also on
+  `get_fish_credits` and a show's `fish-limit`).
+- `POST /v1/providers/settings` (owner): `provider` accepts `"fish"`; for Fish `key` must be
+  `{action: "keep"}`; `cap` sets the credit limit (0–1,000,000,000). Same `expectedRevision` rules.
+- Existing installs keep today's behaviour: until the owner sets one, the Fish limit is 10,000.
+  Replace every use of `FISH_CREDIT_CAP` with the configured limit (budget checks, reservations,
+  `/v1/status.budget`, MCP tools). `FISH_CREDIT_CAP` stays only as the default.
+- `POST /v1/fish/disconnect` (owner) → `{connected: false}`: forgets Fish OAuth tokens, client
+  registration, verifier and discovery state. Existing receipts and jobs stay readable.
+- Copy: no "trial" wording for Fish (console, README, MCP descriptions).
+
+## App (Settings › Providers & limits)
+- Provider picker: **Fish Audio**, OpenAI, xAI (Grok). Fish is the default selection.
+- Fish page sections, mirroring the OpenAI/xAI pages:
+  - **Connection**: Status (Connected / Not connected); Connect Fish Audio, or Reconnect and
+    Disconnect (destructive, confirm). After Connect, the app checks the status every few seconds
+    while Providers is open, for up to 3 minutes, and shows "Waiting for approval on fish.audio…".
+  - **Account**: Plan, Credits remaining (from Fish), "Updated <relative time>", Refresh.
+  - **Spending limit**: credit limit field and Save, with a footer explaining it caps what this
+    service may spend, independently of the Fish balance. The footer starts with "Changed <relative
+    time> on <device>" once the limit has changed.
+  - **Usage**: Used, Reserved, Available under the limit.
+- Replace "trial credits" wording everywhere (e.g. the Draft Generate checklist's Fish row).

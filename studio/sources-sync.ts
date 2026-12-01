@@ -1,0 +1,516 @@
+// Episode and cast sync.
+// Part of the data module composed in app.ts.
+import type {Sources, Storage} from './app.contract.d.ts';
+import {commit, currentProject, type Document} from './model';
+import type {Review} from './workspace';
+import {
+  allowSyncAudition,
+  cachedSyncAncestor,
+  downloadBranchAudio,
+  fetchSyncBranch,
+  findSyncAncestor,
+  prepareSync,
+  publishSync,
+  readCloudBranch,
+  readSync,
+  refreshSync,
+  resolveSync,
+  syncFingerprintAsync,
+  syncStatePath,
+  syncValueHash,
+  writeSync,
+  type SyncHttp,
+} from './sync-client';
+import {compareSync, readComparison, syncView, writeComparison} from './sync-workbench';
+import {canonicalReview} from './sync-review';
+import {activationReply, beginActivation, completeActivation} from './app-activation';
+import {readSnapshotPair, selectedSync, syncPair} from './app-sync';
+import {syncHttp, holdServiceCredential} from './app-service';
+import {changeLibrary, readLibrary} from './production';
+import {assertSource, episodePath, ownerOf} from './navigation';
+import {recordingId} from './recording-download';
+import {
+  archiveSession,
+  readDocument,
+  registeredDocument,
+  withSyncProject,
+  installDocument,
+  documentChanged,
+} from './app-document';
+import {readReview, reviewDocument} from './app-review';
+import {archiveForSync, unpackDocumentForEditingAsync} from './document-codec';
+import {prepareDocumentSave} from './document-save';
+import {applySync} from './sync-apply';
+import {readSyncBackup, writeSyncBackup} from './sync-backup';
+import {importBranchHistoryAsync} from './sync-history';
+import {adoptCastSync, castSyncChoice, castSyncStatus} from './cast-sync';
+import {serviceBase} from './service-url';
+import {errorMessage} from './reply';
+import {autoSync} from './sync-auto';
+import {
+  applyEdits,
+  clearStopped,
+  dismissEdits,
+  editsView,
+  emptyEditsView,
+  refreshPendingEdits,
+  revertChange,
+  type EditOutcome,
+} from './sync-edits';
+import {gate} from './gates';
+function mergeAncestry(
+  state: {base: string | null; mergeParents?: string[]},
+  version: string,
+  publicationBase: string | null,
+) {
+  const parents = [...new Set([...(state.mergeParents ?? []), version, ...(state.base ? [state.base] : [])])].filter(
+    id => id !== publicationBase,
+  );
+  if (parents.length > 64)
+    throw new Error(
+      'Share the retained branches before adopting another one. Your local edits and both archives are kept.',
+    );
+  return parents;
+}
+async function buildComparison(
+  storage: Storage,
+  source: string,
+  service: string,
+  version: string,
+  pair: {document: Document; review: Review},
+  state: Awaited<ReturnType<typeof readSync>>,
+  http: SyncHttp | null,
+  native: import('./app.contract.d.ts').NativeModule | null | undefined,
+  publicationBase: string | null,
+) {
+  let branch;
+  if (http) {
+    try {
+      branch = await fetchSyncBranch(storage, source, version, http);
+    } catch {
+      branch = await readCloudBranch(storage, version, source);
+    }
+  } else branch = await readCloudBranch(storage, version, source);
+  const ancestry = [...new Set([...(state.base ? [state.base] : []), ...(state.mergeParents ?? [])])];
+  let base: string | null = null;
+  if (ancestry.length) {
+    if (http) {
+      try {
+        base = await findSyncAncestor(storage, source, ancestry, version, http);
+      } catch {
+        base = await cachedSyncAncestor(storage, source, ancestry, version);
+      }
+    } else base = await cachedSyncAncestor(storage, source, ancestry, version);
+  }
+  if (http) await downloadBranchAudio(storage, branch, http, native);
+  await allowSyncAudition(storage, source, version, branch);
+  await writeComparison(storage, {
+    source,
+    service,
+    version,
+    base,
+    publicationBase,
+    fingerprint: await syncFingerprintAsync(pair.document, canonicalReview(pair.review, state.device)),
+    choices: {},
+  });
+}
+export const syncSources = {
+  enableEpisodeSync: async ([source, endpoint, token, requested, entry, intent], liveStore, storage) => {
+    const store = holdServiceCredential(liveStore, token);
+    const scope = {entry, url: requested, intent};
+    let beforeSource = '';
+    try {
+      const context = await beginActivation(storage, scope, source);
+      beforeSource = context.beforeSource;
+      const pair = await syncPair(storage, source),
+        project = currentProject(pair.document);
+      if (source.startsWith('episode:'))
+        return await completeActivation(storage, scope, source, beforeSource, context.guard, {ok: true, error: ''});
+      const connection = await syncHttp(endpoint, token, store),
+        library = await readLibrary(storage),
+        owner = ownerOf(project, library),
+        show = library.shows.find(s => s.id === owner),
+        device = (await readSync(storage, connection.service, source)).device,
+        fingerprint = await syncFingerprintAsync(pair.document, pair.review),
+        requestIdentity = syncValueHash([fingerprint, show ?? null]),
+        input = {
+          requestKey: 'sync-fork:' + device + ':' + requestIdentity,
+          show: {
+            ...(show?.remoteId ? {id: show.remoteId} : {}),
+            expectedRevision: show?.remoteRevision ?? 0,
+            name: show?.name ?? project.title,
+            cast:
+              show?.cast ??
+              [...new Set(project.segments.map(c => c.speaker))].map(name => ({name, voiceId: '', personality: ''})),
+          },
+          title: project.episode,
+          script: project.segments.map(c => c.speaker + ': ' + c.text).join('\n'),
+        };
+      await storage.fs.atomicWriteFile(
+        'app:/data/sync-fork-' + requestIdentity + '.json',
+        new TextEncoder().encode(JSON.stringify(input)),
+      );
+      const response = await connection.http('/v1/sync/sessions', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(input),
+        }),
+        result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? 'Could not create this cloud session.');
+      const target = 'episode:' + recordingId(result.episode);
+      return await withSyncProject(storage, async () => {
+        const current = await readDocument(storage);
+        context.guard.check(currentProject(current));
+        const review = await readReview(storage, source);
+        if (currentProject(current).src !== source || (await syncFingerprintAsync(current, review)) !== fingerprint)
+          throw new Error(
+            'Local edits changed during cloud preparation. They are retained; retry from the latest edit.',
+          );
+        const l = await readLibrary(storage);
+        if (JSON.stringify(l.shows.find(s => s.id === owner)) !== JSON.stringify(show))
+          throw new Error(
+            'The show changed during cloud preparation. Your local copy is retained; retry with the latest cast.',
+          );
+        if (await registeredDocument(storage, target, current, l))
+          throw new Error('This cloud copy already has saved edits. Open it from Shows.');
+        await archiveSession(storage);
+        const packed = archiveForSync(current),
+          document = await unpackDocumentForEditingAsync({
+            ...packed,
+            states: packed.states.map(s => ({...s, header: {...s.header, src: target, showId: owner}})),
+          }),
+          all = await reviewDocument(storage);
+        all.projects[target] = review;
+        const saved = await prepareDocumentSave(document),
+          state = await readSync(storage, connection.service, target);
+        context.guard.check(currentProject(current));
+        await applySync(
+          storage,
+          {
+            source: target,
+            saved,
+            review: all.projects[target],
+            sync: {...state, progress: 'Cloud session created · share your audio and edits when ready'},
+          },
+          () => documentChanged(storage),
+        );
+        installDocument(storage, saved.document);
+        await changeLibrary(storage, '', l => ({
+          ...l,
+          remoteOwners: {...l.remoteOwners, [result.show]: owner},
+          shows: l.shows.map(s =>
+            s.id === owner ? {...s, remoteId: result.show, remoteRevision: result.revision} : s,
+          ),
+        }));
+        return activationReply(scope, target, beforeSource, {ok: true, error: ''}, episodePath(owner, target));
+      });
+    } catch (e) {
+      return activationReply(scope, source, beforeSource, {ok: false, error: errorMessage(e)});
+    }
+  },
+  /** One automatic sync cycle (members-autosync.contract): share local edits or take newer cloud ones. */
+  autoSync: async ([source, endpoint, token, playing], liveStore, storage, native) =>
+    autoSync(storage, holdServiceCredential(liveStore, token), native, source, endpoint, token, playing),
+  /** The episode's agent edits: "Needs you", the arrival notice and the Versions screen (sync-edits.ts). */
+  syncEdits: async ([source, endpoint, offset], _store, storage) => {
+    if (!/^episode:[a-f0-9-]{36}$/i.test(source)) return emptyEditsView(source);
+    try {
+      const pair = await readSnapshotPair(storage);
+      if (currentProject(pair.document).src !== source) return emptyEditsView(source);
+      return await editsView(storage, serviceBase(endpoint), source, pair.document, offset);
+    } catch {
+      return emptyEditsView(source);
+    }
+  },
+  /**
+   * Puts away the "Grokbot updated this episode" notice for good: the change stays, and Undo, History and
+   * Revert in Versions still reach it. The notice is the sync state's `arrival`, so it stays away after a relaunch.
+   */
+  dismissArrival: async ([source, endpoint], _store, storage) => {
+    try {
+      const service = serviceBase(endpoint),
+        lock = await gate(storage, syncStatePath(service, source) + '.lock');
+      try {
+        const state = await readSync(storage, service, source);
+        if (state.arrival) await writeSync(storage, {...state, arrival: null});
+      } finally {
+        await lock.unlock();
+      }
+      return {ok: true, error: ''};
+    } catch (e) {
+      return {ok: false, error: errorMessage(e)};
+    }
+  },
+  /**
+   * The owner's decision on agent edits: "apply" (versions, comma-separated; none = all waiting), "revert"
+   * (one applied change; `before` is what Review compares when it overlaps), "dismiss", or "clear" (forget
+   * an apply's overlap message). This device's own edits are shared first, and it takes the new head after.
+   */
+  syncEditAction: async ([source, endpoint, token, kind, versions, before, playing], liveStore, storage, native) => {
+    const reply = (outcome: Partial<EditOutcome> & {error?: string}) => ({
+      source,
+      ok: !outcome.error,
+      error: outcome.error ?? '',
+      kind,
+      applied: outcome.applied ?? 0,
+      reverted: outcome.reverted ?? false,
+      message: outcome.message ?? '',
+      review: outcome.review ?? '',
+    });
+    try {
+      if (!/^episode:[a-f0-9-]{36}$/i.test(source)) throw new Error('Open a cloud episode first.');
+      const service = serviceBase(endpoint);
+      if (kind === 'clear') {
+        await clearStopped(storage, service, source);
+        return reply({});
+      }
+      const store = holdServiceCredential(liveStore, token),
+        {http} = await syncHttp(endpoint, token, store),
+        listed = versions.split(',').filter(v => /^[a-f0-9]{64}$/.test(v)),
+        follow = () => autoSync(storage, store, native, source, endpoint, token, playing);
+      if (kind === 'dismiss') {
+        if (!listed.length) throw new Error('Choose the edits to dismiss.');
+        const outcome = await dismissEdits(storage, service, source, http, listed);
+        await refreshPendingEdits(storage, service, source, http, (await readSync(storage, service, source)).device);
+        return reply(outcome);
+      }
+      if (kind !== 'apply' && kind !== 'revert') throw new Error('Choose apply, revert or dismiss.');
+      if (kind === 'revert' && listed.length !== 1) throw new Error('Choose one change to revert.');
+      // Unshared edits on this device go first, so the service decides on top of them.
+      await follow();
+      const outcome =
+        kind === 'apply'
+          ? await applyEdits(storage, service, source, http, listed)
+          : await revertChange(storage, service, source, http, listed[0], before);
+      await follow();
+      return reply(outcome);
+    } catch (e) {
+      return reply({error: errorMessage(e)});
+    }
+  },
+  syncStatus: async ([source, endpoint], _store, storage) => {
+    const pair = await readSnapshotPair(storage);
+    assertSource(currentProject(pair.document), source);
+    return syncView(storage, serviceBase(endpoint), source, pair.document, pair.review);
+  },
+  syncAction: async ([source, endpoint, token, kind, version, fingerprint], store, storage, native) => {
+    try {
+      const service = serviceBase(endpoint);
+      if (kind === 'restore-local') {
+        const lock = await gate(storage, syncStatePath(service, source) + '.lock');
+        try {
+          return await withSyncProject(storage, async () => {
+            const doc = await readDocument(storage);
+            assertSource(currentProject(doc), source);
+            const state = await readSync(storage, service, source);
+            if (state.pending) throw new Error('Resolve the pending publication before restoring.');
+            if (!state.backups?.some(b => b.id === version)) throw new Error('This restore point is unavailable.');
+            const review = await readReview(storage, source);
+            if (review.pending?.attempted) throw new Error('Resolve the pending Send package before restoring.');
+            const backup = await readSyncBackup(storage, version, source),
+              before = await writeSyncBackup(storage, doc, review, state.device),
+              imported = await importBranchHistoryAsync(
+                doc,
+                backup.document,
+                backup.review,
+                review,
+                backup.review,
+                state.device,
+              ),
+              saved = await prepareDocumentSave(
+                commit(imported.document, currentProject(backup.document), 'Restore pre-adoption edit', true),
+              ),
+              all = await reviewDocument(storage);
+            all.projects[source] = imported.review;
+            const sync = {
+              ...state,
+              backups: [before, ...(state.backups ?? []).filter(b => b.id !== before.id)],
+              shared: '',
+              progress: 'Restore point adopted locally · share when ready',
+            };
+            if (native?.available) {
+              const parked = await native.later({op: 'live', command: 'pause', source});
+              if (parked.ok !== true) throw new Error('Pause playback before restoring.');
+            }
+            await applySync(storage, {source: source, saved, review: all.projects[source], sync: sync}, () =>
+              documentChanged(storage),
+            );
+            installDocument(storage, saved.document);
+            return {source, ok: true, error: ''};
+          });
+        } finally {
+          await lock.unlock();
+        }
+      }
+      if (kind === 'adopt-cloud' || kind === 'adopt-merge') {
+        const syncLock = await gate(storage, syncStatePath(service, source) + '.lock');
+        try {
+          return await withSyncProject(storage, async () => {
+            const document = await readDocument(storage);
+            assertSource(currentProject(document), source);
+            const review = await readReview(storage, source),
+              state = await readSync(storage, service, source),
+              comparison = await compareSync(storage, state, document, review);
+            if (!comparison || comparison.fingerprint !== fingerprint || comparison.branch.version !== version)
+              throw new Error('This comparison changed. Reopen it before adopting.');
+            if (state.pending) throw new Error('Resolve the pending publication before adopting another branch.');
+            if (review.pending?.attempted)
+              throw new Error('Resolve the pending Send package before replacing its review state.');
+            if (kind === 'adopt-merge' && !comparison.ready)
+              throw new Error('Choose an answer for every conflict first.');
+            const incoming = kind === 'adopt-cloud' ? comparison.remote.project : comparison.timeline!.project,
+              notes = kind === 'adopt-cloud' ? comparison.remote.snapshot.review : comparison.notes!.review;
+            const imported = await importBranchHistoryAsync(
+              document,
+              comparison.remote.document,
+              notes,
+              comparison.mine,
+              comparison.remote.snapshot.review,
+              state.device,
+            );
+            const next = commit(
+              imported.document,
+              {...incoming, showId: currentProject(document).showId},
+              kind === 'adopt-cloud' ? 'Adopt cloud branch' : 'Merge local and cloud edits',
+              true,
+            );
+            // A review-only merge still retains the imported states, without inventing an audio edit.
+            const saved = await prepareDocumentSave(next),
+              all = await reviewDocument(storage);
+            all.projects[source] = imported.review;
+            const before = await writeSyncBackup(storage, document, review, state.device);
+            const sync = {
+              ...state,
+              backups: [before, ...(state.backups ?? []).filter(b => b.id !== before.id)],
+              base: comparison.comparison.publicationBase,
+              mergeParents: mergeAncestry(state, version, comparison.comparison.publicationBase),
+              shared: '',
+              progress: 'Adopted locally · share when ready',
+              error: '',
+            };
+            if (native?.available) {
+              const parked = await native.later({op: 'live', command: 'pause', source});
+              if (parked.ok !== true) throw new Error('Pause the episode before adopting this branch.');
+            }
+            await applySync(storage, {source: source, saved, review: all.projects[source], sync: sync}, () =>
+              documentChanged(storage),
+            );
+            installDocument(storage, saved.document);
+            return {source, ok: true, error: ''};
+          });
+        } finally {
+          await syncLock.unlock();
+        }
+      }
+      if (kind === 'reopen') {
+        const pair = await syncPair(storage, source),
+          old = await readComparison(storage, service, source),
+          state = await readSync(storage, service, source);
+        if (!old) throw new Error('Choose a cached branch first.');
+        await buildComparison(
+          storage,
+          source,
+          service,
+          old.version,
+          pair,
+          state,
+          null,
+          native,
+          state.head === old.version ? old.version : state.base,
+        );
+        return {source, ok: true, error: ''};
+      }
+      const connection = await syncHttp(endpoint, token, store),
+        pair = await syncPair(storage, source);
+      if (kind === 'refresh' || kind === 'older') {
+        const refreshed = await refreshSync(
+          storage,
+          service,
+          source,
+          connection.http,
+          kind === 'older',
+          pair.document,
+          pair.review,
+        );
+        if (kind === 'refresh')
+          await refreshPendingEdits(storage, service, source, connection.http, refreshed.device).catch(() => null);
+      } else if (kind === 'share') {
+        await prepareSync(
+          storage,
+          service,
+          source,
+          pair.document,
+          pair.review,
+          currentProject(pair.document).episode,
+          connection.http,
+          native,
+        );
+        if ((await readSync(storage, service, source)).pending)
+          await publishSync(storage, service, source, connection.http, native);
+        await refreshSync(storage, service, source, connection.http, false);
+      } else if (kind === 'repair') {
+        const state = await readSync(storage, service, source),
+          chosen = version || state.head;
+        if (!chosen) throw new Error('Choose a cloud branch first.');
+        const branch = await readCloudBranch(storage, chosen, source);
+        for (const media of branch.snapshot.media) {
+          const r = await connection.http('/v1/sync/audio/' + media.hash + '/repair', {method: 'POST'});
+          if (!r.ok)
+            throw new Error((await r.json()).error ?? 'Cloud audio needs its verified original uploaded again.');
+        }
+      } else if (kind === 'check') await resolveSync(storage, service, source, connection.http);
+      else if (kind === 'compare') {
+        const state = await readSync(storage, service, source);
+        await buildComparison(
+          storage,
+          source,
+          service,
+          version,
+          pair,
+          state,
+          connection.http,
+          native,
+          state.head === version ? version : state.base,
+        );
+      } else throw new Error('Choose a sync action.');
+      return {source, ok: true, error: ''};
+    } catch (error) {
+      return {source, ok: false, error: errorMessage(error)};
+    }
+  },
+  syncChoice: async ([source, endpoint, version, fingerprint, id, choice], _store, storage) => {
+    try {
+      if (!['local', 'remote', 'both'].includes(choice)) throw new Error('Choose this device, cloud, or both.');
+      const selected = await selectedSync(storage, source, serviceBase(endpoint)),
+        comparison = selected.comparison;
+      if (comparison.fingerprint !== fingerprint || comparison.branch.version !== version)
+        throw new Error('This comparison changed. Reopen it.');
+      const conflict = comparison.conflicts.find(c => c.id === id);
+      if (!conflict || (choice === 'both' && !conflict.allowBoth)) throw new Error('This choice is not available.');
+      await writeComparison(storage, {
+        ...comparison.comparison,
+        choices: {...comparison.comparison.choices, [id]: choice as 'local' | 'remote' | 'both'},
+      });
+      return {source, ok: true, error: ''};
+    } catch (e) {
+      return {source, ok: false, error: errorMessage(e)};
+    }
+  },
+  castSyncStatus: async ([show, draft], _store, storage) => castSyncStatus(storage, show, draft),
+  castSyncChoose: async ([show, draft, fingerprint, id, choice], _store, storage) => {
+    try {
+      await castSyncChoice(storage, show, draft, fingerprint, id, choice);
+      return {ok: true, error: '', show, draft, fingerprint};
+    } catch (e) {
+      return {ok: false, error: errorMessage(e), show, draft, fingerprint};
+    }
+  },
+  castSyncAdopt: async ([show, draft, fingerprint], _store, storage) => {
+    try {
+      await adoptCastSync(storage, show, draft, fingerprint);
+      return {ok: true, error: '', show, draft, fingerprint};
+    } catch (e) {
+      return {ok: false, error: errorMessage(e), show, draft, fingerprint};
+    }
+  },
+} satisfies Partial<Sources>;

@@ -1,0 +1,603 @@
+{
+  "status": "released",
+  "nativeBaseline": {
+    "manifest": "release-source.json",
+    "sha256": "f469743f207c3cef22e99954c1774a61dcdf3b31ccd315338aa7ac97837e9774",
+    "files": 293
+  },
+  "correction3Baseline": {
+    "manifest": ".tools/n9-correction3-source.json",
+    "sha256": "63baa1ea6629a7d8abf5e726757d83e5768aad841f74393c486cce56e1eebe14",
+    "deltaToNativeBaseline": [
+      "service/mix-preview.test.ts",
+      "studio/app.contract",
+      "studio/app.ts",
+      "studio/mix-preview.ts",
+      "studio/passage.test.contract",
+      "tools/coolify_bundle.py",
+      "tools/deploy_coolify.py",
+      "tools/native-music.test.contract",
+      "tools/start_coolify.py",
+      "tools/test_coolify_source.py"
+    ]
+  },
+  "data": {
+    "tests": 337,
+    "assertions": 6988,
+    "failures": 0
+  },
+  "types": "pass",
+  "mac": {
+    "passed": 61,
+    "failed": 0,
+    "skipped": 1
+  },
+  "iphoneStrict": {
+    "passed": 61,
+    "failed": 0,
+    "findings": 0,
+    "largestTextScreens": 63,
+    "skipped": 1,
+    "compilerNote": "Existing platform accent behavior is informational, not a strict finding."
+  },
+  "sendRecovery": {
+    "macNormal": "pass",
+    "macLostReply": "pass",
+    "iphoneNormal": "pass",
+    "iphoneLostReply": "pass",
+    "baseline": "2cf490af8a0374dcbbf4559b316595cc01f487b7c11bae26d74255e68643bfc7"
+  },
+  "independentMacBuild": {
+    "path": "/var/folders/51/p2c09kkx7176qzk6k_spch5w0000gn/T/audio-studio-n9-correction-wd6_yp9z",
+    "manifest": "f469743f207c3cef22e99954c1774a61dcdf3b31ccd315338aa7ac97837e9774",
+    "studioFiles": 94,
+    "exit": 0,
+    "sdkAndDependencies": "pinned shared",
+    "rebuild": "incremental in previously independent workspace"
+  },
+  "longForm": {
+    "baseline": "correction3",
+    "iphone": {
+      "host": "ios",
+      "storage": "n9-real-hour-ios-350270cf",
+      "seconds": 2099.75,
+      "clips": 400,
+      "actualRecordings": 16,
+      "distinctHashes": 16,
+      "systemVoices": true,
+      "paidProviderCalls": 0,
+      "offline": true,
+      "playbackAdvanced": true,
+      "undoRedo": true,
+      "note": true,
+      "measuredFrames": 92598975,
+      "wholeSessionMeasured": true,
+      "workflowMs": 44168.58625
+    },
+    "mac": {
+      "host": "macos",
+      "storage": "n9-real-hour-macos-c222aa3d",
+      "seconds": 2099.75,
+      "clips": 400,
+      "actualRecordings": 16,
+      "distinctHashes": 16,
+      "systemVoices": true,
+      "paidProviderCalls": 0,
+      "offline": true,
+      "playbackAdvanced": true,
+      "undoRedo": true,
+      "note": true,
+      "measuredFrames": 92598975,
+      "wholeSessionMeasured": true,
+      "workflowMs": 32560.747916999997
+    }
+  },
+  "structural": {
+    "mac": {
+      "platform": "macos",
+      "storage": "n9-release-large-macos-ffd3db45",
+      "manifest": "2cf490af8a0374dcbbf4559b316595cc01f487b7c11bae26d74255e68643bfc7",
+      "seed": {
+        "clips": 1950,
+        "states": 451,
+        "structuralSplits": 450
+      },
+      "undoRevision": 469,
+      "redoRevision": 470,
+      "finalDepth": 3,
+      "actualRemoves": 20,
+      "clips": 1930,
+      "states": 471,
+      "archiveBytes": 1248473,
+      "timingScope": "host-observed control-before-tap to atomic project-file publication and full resource settlement; includes IPC/view refresh, not isolated codec CPU",
+      "completedTimings": 20,
+      "medianSettledMs": 3291.0054999999993,
+      "maxSettledMs": 3928.1621659999946,
+      "times": [
+        {
+          "edit": 1,
+          "clip": "100",
+          "depth": 3,
+          "publishedMs": 318.596375000001,
+          "settledMs": 3210.3013340000034,
+          "revision": 451
+        },
+        {
+          "edit": 2,
+          "clip": "101",
+          "depth": 3,
+          "publishedMs": 325.6331250000003,
+          "settledMs": 3384.5988330000037,
+          "revision": 452
+        },
+        {
+          "edit": 3,
+          "clip": "102",
+          "depth": 3,
+          "publishedMs": 328.2642500000002,
+          "settledMs": 3269.8680419999946,
+          "revision": 453
+        },
+        {
+          "edit": 4,
+          "clip": "103",
+          "depth": 3,
+          "publishedMs": 324.55816700000287,
+          "settledMs": 3291.0054999999993,
+          "revision": 454
+        },
+        {
+          "edit": 5,
+          "clip": "104",
+          "depth": 3,
+          "publishedMs": 320.0354170000064,
+          "settledMs": 3291.233208999998,
+          "revision": 455
+        },
+        {
+          "edit": 6,
+          "clip": "105",
+          "depth": 3,
+          "publishedMs": 318.0436250000057,
+          "settledMs": 3250.2218339999963,
+          "revision": 456
+        },
+        {
+          "edit": 7,
+          "clip": "106",
+          "depth": 3,
+          "publishedMs": 324.05554099999426,
+          "settledMs": 3928.1621659999946,
+          "revision": 457
+        },
+        {
+          "edit": 8,
+          "clip": "107",
+          "depth": 3,
+          "publishedMs": 316.02474999999686,
+          "settledMs": 3420.710791999998,
+          "revision": 458
+        },
+        {
+          "edit": 9,
+          "clip": "108",
+          "depth": 3,
+          "publishedMs": 377.8269999999902,
+          "settledMs": 3275.02133399999,
+          "revision": 459
+        },
+        {
+          "edit": 10,
+          "clip": "109",
+          "depth": 3,
+          "publishedMs": 320.34295800000837,
+          "settledMs": 3291.185666000005,
+          "revision": 460
+        },
+        {
+          "edit": 11,
+          "clip": "110",
+          "depth": 3,
+          "publishedMs": 286.2967079999944,
+          "settledMs": 3223.711374999999,
+          "revision": 461
+        },
+        {
+          "edit": 12,
+          "clip": "111",
+          "depth": 3,
+          "publishedMs": 327.4068330000009,
+          "settledMs": 3277.0850000000064,
+          "revision": 462
+        },
+        {
+          "edit": 13,
+          "clip": "112",
+          "depth": 3,
+          "publishedMs": 331.9231659999932,
+          "settledMs": 3365.1340409999975,
+          "revision": 463
+        },
+        {
+          "edit": 14,
+          "clip": "113",
+          "depth": 3,
+          "publishedMs": 322.4045829999959,
+          "settledMs": 3236.1824999999953,
+          "revision": 464
+        },
+        {
+          "edit": 15,
+          "clip": "114",
+          "depth": 3,
+          "publishedMs": 323.7484580000164,
+          "settledMs": 3290.047583000007,
+          "revision": 465
+        },
+        {
+          "edit": 16,
+          "clip": "115",
+          "depth": 3,
+          "publishedMs": 347.32150000002,
+          "settledMs": 3742.435041000019,
+          "revision": 466
+        },
+        {
+          "edit": 17,
+          "clip": "116",
+          "depth": 3,
+          "publishedMs": 328.98520900000585,
+          "settledMs": 3394.439249999996,
+          "revision": 467
+        },
+        {
+          "edit": 18,
+          "clip": "117",
+          "depth": 3,
+          "publishedMs": 276.9822090000089,
+          "settledMs": 3334.3378749999974,
+          "revision": 468
+        },
+        {
+          "edit": 19,
+          "clip": "118",
+          "depth": 3,
+          "publishedMs": 326.14629200001946,
+          "settledMs": 3279.7713330000115,
+          "revision": 469
+        },
+        {
+          "edit": 20,
+          "clip": "119",
+          "depth": 3,
+          "publishedMs": 328.5696250000037,
+          "settledMs": 3267.8905830000003,
+          "revision": 470
+        }
+      ],
+      "errors": [],
+      "synthetic": true,
+      "providerCalls": 0
+    },
+    "iphone": {
+      "platform": "ios",
+      "storage": "n9-correction3-large-ios-c7b47bdd",
+      "manifest": "63baa1ea6629a7d8abf5e726757d83e5768aad841f74393c486cce56e1eebe14",
+      "seed": {
+        "clips": 1950,
+        "states": 451,
+        "structuralSplits": 450
+      },
+      "undoRevision": 469,
+      "redoRevision": 470,
+      "finalDepth": 3,
+      "actualRemoves": 20,
+      "clips": 1930,
+      "states": 471,
+      "archiveBytes": 1248473,
+      "timingScope": "host-observed control-before-tap to atomic project-file publication and full resource settlement; includes IPC/view refresh, not isolated codec CPU",
+      "completedTimings": 20,
+      "medianSettledMs": 3398.1618339999986,
+      "maxSettledMs": 3721.5540420000034,
+      "times": [
+        {
+          "edit": 1,
+          "clip": "100",
+          "depth": 4,
+          "publishedMs": 373.06524999999965,
+          "settledMs": 3398.1618339999986,
+          "revision": 451
+        },
+        {
+          "edit": 2,
+          "clip": "101",
+          "depth": 4,
+          "publishedMs": 357.143167000002,
+          "settledMs": 3342.439542,
+          "revision": 452
+        },
+        {
+          "edit": 3,
+          "clip": "102",
+          "depth": 4,
+          "publishedMs": 349.11849999999686,
+          "settledMs": 3621.5695840000044,
+          "revision": 453
+        },
+        {
+          "edit": 4,
+          "clip": "103",
+          "depth": 4,
+          "publishedMs": 389.47920799998974,
+          "settledMs": 3528.1579169999895,
+          "revision": 454
+        },
+        {
+          "edit": 5,
+          "clip": "104",
+          "depth": 4,
+          "publishedMs": 383.89870799999335,
+          "settledMs": 3464.4568329999893,
+          "revision": 455
+        },
+        {
+          "edit": 6,
+          "clip": "105",
+          "depth": 4,
+          "publishedMs": 370.2601250000007,
+          "settledMs": 3286.779874999993,
+          "revision": 456
+        },
+        {
+          "edit": 7,
+          "clip": "106",
+          "depth": 4,
+          "publishedMs": 345.14650000000256,
+          "settledMs": 3280.614625000002,
+          "revision": 457
+        },
+        {
+          "edit": 8,
+          "clip": "107",
+          "depth": 4,
+          "publishedMs": 340.2939999999944,
+          "settledMs": 3126.3456250000017,
+          "revision": 458
+        },
+        {
+          "edit": 9,
+          "clip": "108",
+          "depth": 4,
+          "publishedMs": 343.6339169999992,
+          "settledMs": 3299.1814999999915,
+          "revision": 459
+        },
+        {
+          "edit": 10,
+          "clip": "109",
+          "depth": 4,
+          "publishedMs": 350.1797910000023,
+          "settledMs": 3578.5696250000037,
+          "revision": 460
+        },
+        {
+          "edit": 11,
+          "clip": "110",
+          "depth": 4,
+          "publishedMs": 353.5487499999872,
+          "settledMs": 3589.915458000003,
+          "revision": 461
+        },
+        {
+          "edit": 12,
+          "clip": "111",
+          "depth": 4,
+          "publishedMs": 415.3538750000007,
+          "settledMs": 3721.5540420000034,
+          "revision": 462
+        },
+        {
+          "edit": 13,
+          "clip": "112",
+          "depth": 4,
+          "publishedMs": 348.54395799999475,
+          "settledMs": 3215.0382079999836,
+          "revision": 463
+        },
+        {
+          "edit": 14,
+          "clip": "113",
+          "depth": 4,
+          "publishedMs": 384.6797910000023,
+          "settledMs": 3582.6963749999995,
+          "revision": 464
+        },
+        {
+          "edit": 15,
+          "clip": "114",
+          "depth": 4,
+          "publishedMs": 358.82079200001317,
+          "settledMs": 3234.63291700001,
+          "revision": 465
+        },
+        {
+          "edit": 16,
+          "clip": "115",
+          "depth": 4,
+          "publishedMs": 426.7021250000107,
+          "settledMs": 3334.4703330000048,
+          "revision": 466
+        },
+        {
+          "edit": 17,
+          "clip": "116",
+          "depth": 4,
+          "publishedMs": 349.6048750000191,
+          "settledMs": 3364.3873750000203,
+          "revision": 467
+        },
+        {
+          "edit": 18,
+          "clip": "117",
+          "depth": 4,
+          "publishedMs": 344.3297920000041,
+          "settledMs": 3140.14291699999,
+          "revision": 468
+        },
+        {
+          "edit": 19,
+          "clip": "118",
+          "depth": 4,
+          "publishedMs": 378.6643750000221,
+          "settledMs": 3435.9883330000157,
+          "revision": 469
+        },
+        {
+          "edit": 20,
+          "clip": "119",
+          "depth": 4,
+          "publishedMs": 374.2134579999838,
+          "settledMs": 3668.2087499999907,
+          "revision": 470
+        }
+      ],
+      "errors": [],
+      "synthetic": true,
+      "providerCalls": 0
+    }
+  },
+  "containers": [
+    {
+      "image": "audio-studio-n9-release",
+      "uid": "1000",
+      "health": 200,
+      "owner": 200,
+      "jobs": 0,
+      "reserved": 0,
+      "paidProviderCalls": 0
+    },
+    {
+      "image": "audio-studio-n9-coolify-release",
+      "uid": "1000",
+      "health": 200,
+      "owner": 200,
+      "jobs": 0,
+      "reserved": 0,
+      "paidProviderCalls": 0
+    },
+    {
+      "corruptSourceRejected": true
+    },
+    {
+      "unexpectedArchiveMemberRejected": true
+    }
+  ],
+  "hosted": {
+    "origin": "https://audio.j1philli.gg",
+    "deployment": "gpikhjh1hzibekilf240awio",
+    "status": 200,
+    "budget": 10000,
+    "reserved": 0,
+    "jobs": 0,
+    "fishConnected": false,
+    "providerBudgetsZero": true,
+    "providerKeysConnected": false,
+    "providerTaskSummaries": 0,
+    "modernProtocol": "2026-07-28",
+    "mcpTools": 51,
+    "nonceCookie": true,
+    "providerCalls": 0
+  },
+  "review": {
+    "astraCorrection3": "all 291 paths; one Solo graph P2 fixed",
+    "initialCumulative": [
+      "fable",
+      "astra",
+      "opus"
+    ],
+    "finalClaude": "rate-limited; retries cancelled at explicit user instruction; no final sign-off claimed"
+  },
+  "paidProviderCalls": 0,
+  "fishAuthorizationCeiling": 10000,
+  "physicalDeviceAndBluetooth": "unverified",
+  "liveProviderQualityAndBilling": "unverified",
+  "priorStrictAttempt": {
+    "manifest": {
+      "manifest": ".tools/n9-release-source.json",
+      "sha256": "2cf490af8a0374dcbbf4559b316595cc01f487b7c11bae26d74255e68643bfc7",
+      "files": 293
+    },
+    "passed": 56,
+    "failed": 4,
+    "findings": 0,
+    "largestTextScreens": 62,
+    "cause": "Passage header actions displaced native Listen/Arrange segmented control. Corrected by moving Generate and Mix to More."
+  },
+  "nativeAcceptanceResults": [
+    {
+      "name": "music-macos",
+      "exit": 0,
+      "seconds": 27.382
+    },
+    {
+      "name": "music-ios",
+      "exit": 0,
+      "seconds": 35.202
+    },
+    {
+      "name": "visual-ios",
+      "exit": 0,
+      "seconds": 18.612
+    },
+    {
+      "name": "all-mac",
+      "exit": 0,
+      "seconds": 693.652
+    },
+    {
+      "name": "verify-ios",
+      "exit": 0,
+      "seconds": 1290.571
+    },
+    {
+      "name": "fingerprint",
+      "exit": 0,
+      "seconds": 2.189
+    }
+  ],
+  "appdrop": {
+    "url": "https://appdrop.app/d/hc4mgcde3d",
+    "revision": 12,
+    "branch": "master",
+    "action": "updated"
+  },
+  "macArtifact": {
+    "path": ".tools/releases/Audio-Studio-N9-macOS.zip",
+    "bytes": 19820330,
+    "sha256": "9bddf5c2a65c7c77c32d1df488a513ef02fd13dd7094adec6d685b260fdbfccf",
+    "codesign": "verified development signature",
+    "notarized": false,
+    "sourceBaseline": "f469743f207c3cef22e99954c1774a61dcdf3b31ccd315338aa7ac97837e9774",
+    "runningOwnerProcessPreserved": 11595
+  },
+  "deployedSourceAttestation": {
+    "manifest": "f469743f207c3cef22e99954c1774a61dcdf3b31ccd315338aa7ac97837e9774",
+    "deployment": "gpikhjh1hzibekilf240awio",
+    "serviceArchiveHash": "0b2c89cfab5d4e78b4994a0b470c9a4506e9d338699e708840cb5d35961bdae4",
+    "bootstrapHash": "d788c2ef919f170b24e27999e21c9d5bcce889a6b5bf6cdefd24462db78099c9",
+    "byteIdenticalToDeployed": true,
+    "providerCalls": 0
+  },
+  "finalDeltaFromDeliveryBaseline": [
+    "studio/app.contract",
+    "studio/passage.test.contract",
+    "tools/deploy_coolify.py",
+    "tools/native-music.test.contract"
+  ],
+  "focusedPassage": {
+    "macPassed": 10,
+    "iphonePassed": 10,
+    "failed": 0
+  },
+  "sourceArchive": "../../../.tools/releases/n9-build12-source.tar.xz"
+}

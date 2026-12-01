@@ -1,0 +1,72 @@
+test "missing episode and candidate recordings repair without changing edits notes or history"
+  size 402x874
+  at "/shows/1/episodes/episode%3A11111111-1111-4111-8111-111111111111"
+  clock data
+  clock settle
+  expect state project.src == "episode:11111111-1111-4111-8111-111111111111"
+  expect state workspace.stateCount == 2
+  expect state workspace.clips.0 .gain == 0.25
+  expect state episodeStatus.ok == false
+  expect tree has "repair-episode-audio"
+  tap "repair-episode-audio"
+  clock data
+  clock settle
+  expect state episodeStatus.ok == true
+  expect state workspace.stateCount == 2
+  expect state workspace.clips.0 .gain == 0.25
+  expect state workspace.markers.0 .comment == "Keep this edit while repairing its audio."
+  expect state mixReady == true
+  tap "clip-1"
+  clock data
+  clock settle
+  tap "compare-takes"
+  clock data
+  clock settle
+  expect state takePanel.takes.1 .cached == false
+  tap "preview-33333333-3333-4333-8333-333333333333"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state takePanel.takes.1 .cached == true
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state paused == true
+  expect state mixReady == true
+  expect state workspace.stateCount == 2
+  expect state workspace.clips.0 .gain == 0.25
+  expect state workspace.markers.0 .comment == "Keep this edit while repairing its audio."
+  expect no failures
+  type "root" "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock settle
+  tap "download"
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "catalog-episode:11111111-1111-4111-8111-111111111111"
+  clock data
+  clock settle
+  tap "clip-1"
+  clock data
+  clock settle
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock settle
+  expect tree has "repair-episode-audio"
+  tap "repair-episode-audio"
+  clock data
+  clock settle
+  expect state episodeStatus.ok == true
+  expect state mixReady == true
+  expect state workspace.stateCount == 2
+  expect state workspace.clips.0 .gain == 0.25
+  expect state workspace.markers.0 .comment == "Keep this edit while repairing its audio."
+  expect state saveError == ""
+  expect state mediaError == ""
+  expect no failures

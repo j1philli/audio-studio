@@ -1,0 +1,88 @@
+// Derived facts the view reads: send results and errors, viewport layout, transport presentation, timeline geometry, export state.
+use passageAt from "./format.contract"
+use episodeSectionFor, transportPresentation, keyboardTransportRoute from "./policy.contract"
+
+members Studio
+  state rangeFirst = "0.000"
+  state rangeLast = "0.000"
+  state scrubbing = false
+  state anchor = 0
+  derive timingIdentity = workspace.clips.filter(c => c.id == focusedClip).map(c => `${project.src}-${c.id}-${c.assetId}-${c.start}-${c.sourceStart}-${c.sourceEnd}`).join("")
+  derive previewResult = ""
+  derive takeResult = match takeAction { case some(r) => (r.ok ? takeNotice : r.error), case none => "" }
+  derive clientStamp = `studio-${time.epochAtZero}-${time.seed}`
+  derive productionSaveError = match productionSaved { case some(r) => r.error, case none => "" }
+  derive scriptLoadError = match scriptLoaded { case some(r) => r.error, case none => "" }
+  derive productionResult = match productionAction { case some(r) => (r.ok ? productionNotice : r.error), case none => "" }
+  derive serviceConnectionResult = serviceCheckAddress == endpoint and serviceCheckAddress != "" and not pending(serviceConnected) ? match serviceConnected { case some(r) => (r.ok ? "Connected. Shows and providers are up to date." : r.error), case none => "" } : ""
+  derive serviceConnectionFailed = match serviceConnected { case some(r) => not r.ok, case none => false }
+  // Connected: the last check of this address succeeded, or (before any check this session) the
+  // service's shows are already on this device.
+  derive serviceLinked = endpoint.trim() != "" and not pending(serviceConnected) and (match serviceConnected { case some(r) => r.ok and serviceCheckAddress == endpoint, case none => production.cloudShows.length > 0 })
+  derive downloadFailed = match downloaded { case some(r) => not r.ok, case none => false }
+  // An opening the person left behind is not an error: its row says the audio stayed on this device.
+  derive openedError = match episodeOpened { case some(r) => (r.superseded ? "" : r.error), case none => "" }
+  derive reviewResult = sendingSource == project.src and ((top(nav).name == "send" and sendingId == workspace.pendingId) or (top(nav).name == "receipt" and top(nav).params.receipt == sendingId)) ? match reviewSent { case some(r) => (r.ok ? "Notes sent. Marked for agent review." : r.error), case none => "" } : ""
+  // Set by a send that landed this session; Review's footer says so instead of pushing a receipt.
+  derive sentNotice = sendingSource == project.src and sendingId != "" and workspace.receipts.filter(r => r.id == sendingId).length > 0
+  derive prepareError = preparingSource == project.src and preparingRoute == top(nav).url ? match reviewPrepared { case some(r) => r.error, case none => "" } : ""
+  derive discardError = discardingId == workspace.pendingId and discardingRoute == top(nav).url ? match reviewDiscarded { case some(r) => r.error, case none => "" } : ""
+  derive resolutionNotice = resolvingSource == project.src and resolvingId != "" and not workspace.pendingDelivery and workspace.receipts.filter(r => r.id == resolvingId).length == 0 ? match reviewResolved { case some(r) => (r.ok ? "Package retired without delivery. Your notes are ready for a new package." : ""), case none => "" } : ""
+  derive resolutionError = resolvingId == workspace.pendingId and resolvingRoute == top(nav).url ? match reviewResolved { case some(r) => r.error, case none => "" } : ""
+  derive fishError = match fishSignIn { case some(r) => r.error, case none => "" }
+  // Generate's checklist splits the draft's issues: voice and cast issues, and the script's own.
+  derive draftVoiceIssues = production.issues.filter(i => i.startsWith("Choose a ") or i.startsWith("Assign "))
+  derive draftScriptIssues = production.issues.filter(i => not (i.startsWith("Choose a ") or i.startsWith("Assign ")))
+  derive draftMissingSpeakers = production.issues.filter(i => i.startsWith("Assign ") and i.endsWith(" to the show cast.")).map(i => i.slice(7, i.length - 18))
+  derive canGenerate = production.generationReady and productionSaveError == "" and production.episodeId != "" and production.issues.length == 0 and production.reserved <= production.remaining and not pending(productionSaved) and not pending(productionAction)
+  derive wide = viewport.width >= 1100 and not viewport.accessibilityTextSize
+  // A pointer that hovers is the Mac's (or an iPad's trackpad): there the host draws each grouped
+  // row's card itself, so a section's colour would be a second surface (roles.contract).
+  derive hostCards = viewport.hover == "hover"
+  derive headerSections = viewport.width >= 700 and not viewport.accessibilityTextSize
+  derive inspectorWidth = max(360,min(560,(viewport.width - 216) * 0.43))
+  derive playingPassage = passageAt(workspace.playback,at)
+  derive audibleClips = workspace.clips.filter(c => (gainClip == c.id ? gainValue : c.gain) > 0 and not workspace.muted.includes(c.speaker) and (soloForProject == "" or c.speaker == soloForProject))
+  derive listeningNow = audibleClips.filter(c => c.start <= at and c.end > at)
+  derive listeningSpeaker = listeningNow.length > 3 ? `${listeningNow.slice(0,2).map(c => c.speaker).join(" + ")} + ${listeningNow.length - 2} more` : listeningNow.map(c => c.speaker).join(" + ")
+  derive episodeSection = episodeSectionFor(stack(nav).filter(entry => entry.params.source != "" and entry.name != "settings").slice(-1).map(entry => entry.name).join(""))
+  derive transportEntry = top(nav).id
+  derive transportOwned = top(nav).params.source == project.src and top(nav).params.show == owner and documentReady
+  derive routeTransport = transportPresentation(top(nav).name, transportOwned, auditionActive and previewOwner == top(nav).url, paused, project.src != "", at, transportExpanded, wide)
+  derive transportMode = viewport.keyboardHeight > 0 ? "none" : routeTransport
+  // Play/Pause rides the keyboard only where the episode's full transport stands, never on a
+  // Settings form, a provider key or a sheet's field.
+  derive keyboardPlaybackAllowed = keyboardTransportRoute(top(nav).name, transportOwned)
+  // A mark's confirmation is a brief status: it clears itself after two seconds.
+  derive markNoticeShown = noteNotice == "Fix marked" or noteNotice == "Praise marked"
+  task clearMarkNotice when markNoticeShown key=markNoticeKey
+    after(2000, clearMarkNotice)
+  action clearMarkNotice
+    if markNoticeShown
+      noteNotice = ""
+  derive importError = pending(recordingImported) or importingOwner != project.src or importAcknowledged ? "" : match recordingImported { case some(r) => (r.error == "" ? "" : "Recording import failed. Open Import and choose a valid audio file to try again."), case none => "" }
+  derive repairError = repairSource == project.src and not pending(mediaRepaired) ? match mediaRepaired { case some(r) => r.error, case none => "" } : ""
+  derive transportError = repairError != "" ? repairError : previewError != "" ? previewError : (mediaError != "" ? mediaError : ((pending(saved) or autoBusy) ? importError : (saveError != "" ? saveError : importError)))
+  derive laneHeight = viewport.accessibilityTextSize ? (wide ? 240 : 264) : (viewport.height < 600 ? 80 : 112)
+  derive tickHeight = viewport.accessibilityTextSize ? 96 : 44
+  derive markerRailHeight = workspace.markers.filter(m => not m.previous).length > 0 ? 44 : 0
+  derive rulerHeight = tickHeight + markerRailHeight
+  derive timelineTicks = viewport.accessibilityTextSize ? arrangement.largeTicks : arrangement.ticks
+  state scorePlotWidth = 640
+  derive timelineWidth = max(180,scorePlotWidth)
+  action fitScorePlot(width: number, height: number)
+    if width > 0
+      scorePlotWidth = width
+  derive windowSpan = max(0.25, project.duration / zoom)
+  derive soloForProject = soloSource == project.src ? solo : ""
+  derive mixReady = playbackReady and playbackSource == activeSource
+  derive exportReady = current(mix) and not pending(mix) and mix.ok
+  derive inspectorGain = gainClip == focusedClip ? gainValue : sum(workspace.clips.filter(c => c.id == focusedClip).map(c => c.gain))
+  derive exportCurrent = exportRevision == project.revision and exportSource == project.src and exportSolo == soloForProject
+  derive exportCreditFile = exportCurrent ? match exportedMix { case some(r) => r.creditSrc, case none => "" } : ""
+  derive exportCreditCount = exportCurrent ? match exportedMix { case some(r) => r.creditCount, case none => 0 } : 0
+  derive exportFile = exportCurrent ? match exportedMix { case some(r) => r.src, case none => "" } : ""
+  derive exportResult = not exportCurrent ? "" : match exportedMix { case some(r) => (r.ok ? `Ready · ${(r.bytes / 1000000).toFixed(2)} MB` : r.error), case none => "" }
+  derive deliverResult = deliveredFile == "" or deliveredFile != exportFile ? "" : match delivered { case some(r) => (r.ok ? "Export saved or shared." : r.error), case none => "" }
+  derive result = match downloaded { case some(r) => (r.ok ? "Downloaded. Ready offline." : r.error), case none => "" }
+  derive saveError = match saved { case some(r) => r.error, case none => "" }

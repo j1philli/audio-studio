@@ -1,0 +1,81 @@
+// W11 cleanup: deleting a show (Library), a cloud episode, or a local draft (a show's Drafts) from its list (long press or swipe, then an alert); agents' review notes in Review.
+use AgentNotes, Reply from "./shapes.contract"
+
+members Studio
+  // Its copy on this device goes too; an open copy closes and the sample opens, so playback stops then.
+  mutation episodeDeleted as shape Reply queue refreshes production, navigation, project, workspace then afterEpisodeDeleted
+  mutation agentNoteDismissed as shape Reply queue refreshes agentNotes
+  resource agentNotes = agentNotes(project.src, endpoint) when top(nav).name == "review" and project.src.startsWith("episode:") as shape AgentNotes else empty()
+  state deleteEpisodeAim = ""
+  state deleteEpisodeTitle = ""
+  state deleteEpisodeSource = ""
+  derive episodeDeleteError = pending(episodeDeleted) ? "" : match episodeDeleted { case some(r) => r.error, case none => "" }
+  derive agentNoteError = pending(agentNoteDismissed) ? "" : match agentNoteDismissed { case some(r) => r.error, case none => "" }
+  // The long-press menu notes which episode it was opened on.
+  action aimEpisode(id: string, title: string)
+    deleteEpisodeAim = id
+    deleteEpisodeTitle = title
+  action askDeleteEpisode(id: string, title: string)
+    deleteEpisodeAim = id
+    deleteEpisodeTitle = title
+    episodeDeleted = none
+    showModal("delete-episode")
+  action deleteEpisode
+    if deleteEpisodeAim != "" and not pending(episodeDeleted)
+      deleteEpisodeSource = project.src
+      send episodeDeleted = deleteCloudEpisode(endpoint, token, deleteEpisodeAim, clientStamp)
+  action afterEpisodeDeleted
+    if project.src != deleteEpisodeSource
+      playbackReset = playbackReset + 1
+      paused = true
+      transportTicket = transportTicket + 1
+      previewPlaying = false
+      previewId = ""
+  mutation draftDeleted as shape Reply queue refreshes production, navigation
+  state deleteDraftShow = ""
+  state deleteDraftAim = ""
+  state deleteDraftTitle = ""
+  // The draft was prepared for generation: its cloud episode is the service's and stays.
+  state deleteDraftLinked = false
+  derive draftDeleteError = pending(draftDeleted) ? "" : match draftDeleted { case some(r) => r.error, case none => "" }
+  action aimDraft(show: string, id: string, title: string, linked: bool)
+    deleteDraftShow = show
+    deleteDraftAim = id
+    deleteDraftTitle = title
+    deleteDraftLinked = linked
+  action askDeleteDraft(show: string, id: string, title: string, linked: bool)
+    aimDraft(show, id, title, linked)
+    draftDeleted = none
+    showModal("delete-draft")
+  action deleteLocalDraft
+    if deleteDraftAim != "" and not pending(draftDeleted)
+      send draftDeleted = deleteDraft(deleteDraftShow, deleteDraftAim, clientStamp)
+  // Deleting a show (Library: long press or swipe, then an alert): the cloud show and its episodes,
+  // then its drafts and downloaded copies here. An open episode of the show closes and the sample
+  // opens in its place, so playback stops when the open episode changed.
+  mutation showDeleted as shape Reply queue refreshes production, navigation, project, workspace then afterShowDeleted
+  state deleteShowAim = ""
+  state deleteShowName = ""
+  state deleteShowSource = ""
+  derive showDeleteError = pending(showDeleted) ? "" : match showDeleted { case some(r) => r.error, case none => "" }
+  action aimShow(id: string, name: string)
+    deleteShowAim = id
+    deleteShowName = name
+  action askDeleteShow(id: string, name: string)
+    aimShow(id, name)
+    showDeleted = none
+    showModal("delete-show")
+  action deleteChosenShow
+    if deleteShowAim != "" and not pending(showDeleted)
+      deleteShowSource = project.src
+      send showDeleted = deleteShow(endpoint, token, deleteShowAim, clientStamp)
+  action afterShowDeleted
+    if project.src != deleteShowSource
+      playbackReset = playbackReset + 1
+      paused = true
+      transportTicket = transportTicket + 1
+      previewPlaying = false
+      previewId = ""
+  action dismissAgentNote(id: string)
+    if project.src.startsWith("episode:") and not pending(agentNoteDismissed)
+      send agentNoteDismissed = dismissAgentNote(project.src, endpoint, token, id)

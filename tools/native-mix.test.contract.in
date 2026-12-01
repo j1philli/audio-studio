@@ -1,0 +1,44 @@
+test "W10: a generated episode shows gaps and ad breaks as point markers on the score and timeline"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-settings"
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "w10-mix-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:SHOWID"
+  clock settle
+  tap "catalog-episode:EPISODE"
+  clock data
+  clock settle
+  expect state project.src == "episode:EPISODE"
+  expect state workspace.episodeMarkers.length == 3
+  expect state workspace.episodeMarkers.0 .kind == "gap"
+  expect state workspace.episodeMarkers.0 .at == 0
+  expect state workspace.episodeMarkers.0 .gap == 3
+  expect state workspace.episodeMarkers.1 .kind == "ad_break"
+  expect state workspace.episodeMarkers.1 .at == 4
+  expect state workspace.episodeMarkers.2 .kind == "chapter"
+  expect tree has "score-cue-gap-1"
+  expect tree has "score-cue-ad-2"
+  expect tree has "score-cue-chapter-3"
+  tap "arrange-view"
+  clock data
+  clock settle
+  expect tree has "timeline-gap-gap-1"
+  expect text "timeline-cue-gap-1" == "GAP"
+  expect text "timeline-cue-ad-2" == "AD"
+  expect text "timeline-cue-chapter-3" == "CH"
+  expect no failures

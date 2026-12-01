@@ -1,0 +1,149 @@
+{
+  "manifest": "c0a1d35b0f13759f257076a349138b91df61b85ee48caf75c7c4bafaf1cfc80e",
+  "files": 223,
+  "dataTests": 285,
+  "dataAssertions": 2668,
+  "macWorkflows": 59,
+  "macSkips": 1,
+  "iosWorkflows": 59,
+  "strictIOSScreens": 61,
+  "strictIOSFindings": 0,
+  "strictManifest": "6616fe41bf0c4fbce0a5acd570991e831de1dcdd731e963b8d9dcf822ad6dbad",
+  "strictDeltaOnly": [
+    "tools/native_sync_fixture.ts",
+    "tools/native_sync_limit.ts"
+  ],
+  "macScale": {
+    "host": "macos",
+    "storage": "n8-scale-macos-f7477c4e",
+    "synthetic": true,
+    "repeatedBundledRecording": true,
+    "clips": 650,
+    "statesBefore": 501,
+    "statesAfter": 503,
+    "archiveBytes": 1686605,
+    "wholeWorkflowMs": 147152.673291,
+    "timingScope": "Cold canonical episode link, refresh, compare, A/B, adoption and resource settlement; includes UI driver overhead",
+    "providerCalls": 0
+  },
+  "iosScale": {
+    "host": "ios",
+    "storage": "n8-scale-ios-53318d81",
+    "synthetic": true,
+    "repeatedBundledRecording": true,
+    "clips": 650,
+    "statesBefore": 501,
+    "statesAfter": 503,
+    "archiveBytes": 1686605,
+    "wholeWorkflowMs": 143850.559042,
+    "timingScope": "Cold canonical episode link, refresh, compare, A/B, adoption and resource settlement; includes UI driver overhead",
+    "providerCalls": 0
+  },
+  "macArchiveBoundary": {
+    "host": "macos",
+    "archiveLimit": 4194304,
+    "archiveBytes": 4129269,
+    "replyBytes": 4129660,
+    "preNetworkRefusal": true,
+    "lostReplyRecovered": true,
+    "publishRequests": 1,
+    "providerCalls": 0
+  },
+  "iosArchiveBoundary": {
+    "host": "ios",
+    "archiveLimit": 4194304,
+    "archiveBytes": 4129269,
+    "replyBytes": 4129660,
+    "preNetworkRefusal": true,
+    "lostReplyRecovered": true,
+    "publishRequests": 1,
+    "providerCalls": 0
+  },
+  "macSync": {
+    "host": "macos",
+    "storage": "n8-sync-macos-8a293562",
+    "source": "episode:cab37225-cd5f-4751-ae76-a8aaa7e21351",
+    "seed": "44bb94c49b5aace46f955c19729f5d8b20a78dbe2642438650927c7d7ebaca73",
+    "remote": "78b76cd8b3056cad9493030ea4f6fd4bcfb63a2251d1e65fdefb2930ac989e54",
+    "states": 5,
+    "gain": 0.4,
+    "importedHash": "57a2be08f21df37157bfb7f52d58253831fbc0d754004e4d0fb61cf75aae5a52",
+    "lostReplyRecovered": true,
+    "thirdHead": "d620c89b4af177f8cf5546240dd95ef504f928fa7305f16eff3c31130c57bf9f",
+    "secondStorage": "n8-sync-macos-8a293562-second",
+    "manualOfflineEdit": true,
+    "offlineExplicitRecompare": true,
+    "praisePreserved": true,
+    "explicitConflictChoice": true,
+    "thirdBeforeAdoptionRetained": true,
+    "canonicalColdLink": true,
+    "historyOnlyRepair": true,
+    "localCloudFork": "episode:4f3acc48-9e78-457c-90c2-7d3d10673041",
+    "castConflictResolved": true,
+    "providerCalls": 0
+  },
+  "iosSync": {
+    "host": "ios",
+    "storage": "n8-sync-ios-f91cf682",
+    "source": "episode:5fa3be4e-c3c7-4ccb-acb4-bbd62e6e8759",
+    "seed": "6a2bc0b41391a29bc5ea8c45d7fb8d72b5ee33fe8bf9c3ae8f00031abc48e340",
+    "remote": "dd2a4c965fdd0c624874824ed119718c88b41336932416fcacc5ca70bf9fde24",
+    "states": 5,
+    "gain": 0.4,
+    "importedHash": "57a2be08f21df37157bfb7f52d58253831fbc0d754004e4d0fb61cf75aae5a52",
+    "lostReplyRecovered": true,
+    "thirdHead": "5e4a62e83e371cb39a2207eb884ad851b6a0261763f0396673179dc057af6978",
+    "secondStorage": "n8-sync-ios-f91cf682-second",
+    "manualOfflineEdit": true,
+    "offlineExplicitRecompare": true,
+    "praisePreserved": true,
+    "explicitConflictChoice": true,
+    "thirdBeforeAdoptionRetained": true,
+    "canonicalColdLink": true,
+    "historyOnlyRepair": true,
+    "localCloudFork": "episode:a0f9b8f7-afd4-47b7-8a74-365030474180",
+    "castConflictResolved": true,
+    "providerCalls": 0
+  },
+  "delivery": [
+    {
+      "step": "n8-acceptance-send-macos",
+      "exit": 0
+    },
+    {
+      "step": "n8-acceptance-recovery-macos",
+      "exit": 0
+    },
+    {
+      "step": "n8-acceptance-send-ios",
+      "exit": 0
+    },
+    {
+      "step": "n8-acceptance-recovery-ios",
+      "exit": 0
+    }
+  ],
+  "hosted": {
+    "origin": "https://audio.j1philli.gg",
+    "deployment": "xyg92osvubtbkpvitr2sibhh",
+    "status": 200,
+    "budget": 10000,
+    "reserved": 0,
+    "jobs": 0,
+    "fishConnected": false,
+    "providerBudgetsZero": true,
+    "providerKeysConnected": false,
+    "providerTaskSummaries": 0,
+    "modernProtocol": "2026-07-28",
+    "mcpTools": 36,
+    "nonceCookie": true,
+    "providerCalls": 0
+  },
+  "separateBuild": {
+    "path": "/var/folders/51/p2c09kkx7176qzk6k_spch5w0000gn/T/audio-studio-n8-accepted-_64zs1ed",
+    "manifest": "c0a1d35b0f13759f257076a349138b91df61b85ee48caf75c7c4bafaf1cfc80e",
+    "studioFiles": 76,
+    "exit": 0
+  },
+  "providerCalls": 0
+}

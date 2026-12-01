@@ -1,0 +1,112 @@
+// Device pairing against tools/native_pairing_fixture.ts's stand-in service on 127.0.0.1:4318.
+// The tests share the stand-in's devices and run in order: the first pairs with the setup code.
+
+test "refused codes read plainly, then the setup code pairs this device"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  clock data
+  clock settle
+  expect text "pairing-help" == "Setting up for the first time? Your service prints a setup code in its log."
+  expect disabled "pair-device"
+  type "pairing-code" "wxyz9999"
+  expect state pairingCode == "WXYZ-9999"
+  expect enabled "pair-device"
+  tap "pair-device"
+  clock data
+  clock settle
+  expect text "pairing-error" == "That code didn’t work. It may be mistyped, already used or expired."
+  type "pairing-code" "many-trys"
+  tap "pair-device"
+  clock data
+  clock settle
+  expect text "pairing-error" == "Too many tries. Wait a few minutes."
+  type "device-name" "First iPhone"
+  type "pairing-code" "hjkm 2345"
+  tap "pair-device"
+  clock data
+  clock settle
+  expect tree missing "pairing-code"
+  expect tree missing "pairing-error"
+  expect text "service-status" == "Connected · 1 show"
+  expect text "this-device" == "First iPhone"
+  expect tree has "pair-another"
+  expect tree has "paired-devices"
+
+test "a paired device makes a one-time code for another and reaches Agent connections"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  clock data
+  clock settle
+  expect text "pairing-help" == "Pairing a new device? On a device that’s already paired, open Settings › Pair another device."
+  type "device-name" "Kitchen Mac"
+  type "pairing-code" "ABCD-2345"
+  tap "pair-device"
+  clock data
+  clock settle
+  expect text "this-device" == "Kitchen Mac"
+  tap "pair-another"
+  clock data
+  clock settle
+  expect text "pairing-code-display" == "NPQR-2345"
+  expect text "pairing-code-expiry" == "Expires in 10 minutes"
+  tap "pairing-code-again"
+  clock data
+  clock settle
+  expect text "pairing-code-display" == "NPQR-2346"
+  tap "pairing-code-done"
+  clock settle
+  expect tree has "pair-another"
+  tap "agent-connections"
+  clock data
+  clock settle
+  expect tree missing "agent-connections-pair"
+  expect tree has "new-agent-connection"
+
+test "Paired devices revokes another device, then this one returns Settings to Not paired"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  clock data
+  clock settle
+  type "device-name" "Test Phone"
+  type "pairing-code" "bcde2345"
+  tap "pair-device"
+  clock data
+  clock settle
+  tap "paired-devices"
+  clock data
+  clock settle
+  expect text "device-name-dev-test-phone" == "Test Phone"
+  expect text "device-seen-dev-test-phone" == "Active now"
+  expect tree has "device-revoke-dev-first-iphone"
+  expect tree has "device-revoke-dev-kitchen-mac"
+  tap "device-revoke-dev-first-iphone"
+  clock settle
+  tap "device-revoke-confirm"
+  clock data
+  clock settle
+  expect tree missing "device-revoke-dev-first-iphone"
+  expect tree has "device-revoke-dev-test-phone"
+  tap "device-revoke-dev-test-phone"
+  clock settle
+  tap "device-revoke-confirm"
+  clock data
+  clock settle
+  expect tree has "pairing-code"
+  expect tree missing "pair-another"
+  expect state pairing.paired == false
+  tap "agent-connections"
+  clock data
+  clock settle
+  expect tree has "agent-connections-pair"

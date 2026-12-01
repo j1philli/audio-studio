@@ -1,0 +1,177 @@
+// Scheduled work: range and draft-editor field sync, native playback (prepare, update, poll), place restore and remember, follow.
+use LiveState from "./shapes.contract"
+
+members Studio
+  task syncRangeInput key=`${project.src}-${rangeStart}-${rangeEnd}`
+    after(1, resetRangeInput)
+  action resetRangeInput
+    rangeFirst = rangeStart.toFixed(3)
+    rangeLast = rangeEnd.toFixed(3)
+  action editRangeFirst(v: string)
+    rangeFirst = v
+  action editRangeLast(v: string)
+    rangeLast = v
+  task syncDraftEditor when production.showId != "" and production.draftId != "" key=`${production.showId}-${production.draftId}`
+    after(1, resetDraftEditor)
+  action resetDraftEditor
+    editorTitle = production.title
+    editorScript = production.script
+    editorPause = production.pause.toString()
+    editorOwner = `${production.showId}-${production.draftId}`
+  task configurePlayback when project.src != "" key=`${activeSource}-${project.revision}-${soloForProject}-${playbackReset}`
+    after(1, preparePlayback)
+  action preparePlayback
+    let ticket = transportTicket + 1
+    lastPreparationTicket = ticket
+    transportTicket = ticket
+    send audioPrepared = preparePlayback(project.src, project.revision, soloForProject, activeSource, auditionActive ? auditionSpec : "", ticket)
+  action afterAudioPrepared
+    match audioPrepared
+      case some(r)
+        if r.source == activeSource and r.ticket == transportTicket
+          playbackReady = r.ready
+          autoReconfiguring = false
+          playbackSource = r.source
+          playbackGeneration = r.generation
+          livePeak = r.peak
+          liveClipped = r.clipped
+          mediaError = r.error
+          if r.ok
+            send audioControl = controlPlayback(activeSource, activePaused, activeSeek, activeSeekTarget, activeEnd, transportTicket)
+          else
+            refresh episodeStatus
+        else if r.source == activeSource and lastPreparationTicket != transportTicket and not pending(previewParked) and not pending(auditionPlanned) and (previewIntent == "" or previewIntent == previewId)
+          playbackReset = playbackReset + 1
+      case none
+  task syncPlayback when mixReady and not pending(audioPrepared) key=`${activeSource}-${activePaused}-${activeSeek}-${playbackGeneration}-${transportTicket}`
+    after(1, updatePlayback)
+  action updatePlayback
+    send audioControl = controlPlayback(activeSource, activePaused, activeSeek, activeSeekTarget, activeEnd, transportTicket)
+  action afterAudioControl
+    match audioControl
+      case some(r)
+        receivePlayback(r)
+      case none
+  task pollPlayback when mixReady and not activePaused
+    every(100, pollPlayback)
+  action pollPlayback
+    if not pending(audioPolled)
+      send audioPolled = pollPlayback(activeSource, transportTicket)
+  action afterAudioPoll
+    match audioPolled
+      case some(r)
+        receivePlayback(r)
+      case none
+  action receivePlayback(r: LiveState)
+    if r.source == activeSource and r.ticket == transportTicket
+      if auditionActive
+        auditionAt = r.at
+        auditionPaused = not r.ok or not r.playing
+        previewPlaying = r.ok and r.playing
+      else
+        at = r.at
+        paused = not r.ok or not r.playing
+      mediaError = r.error
+      liveUnderruns = r.underruns
+      liveBuffered = r.buffered
+      livePeak = r.peak
+      liveClipped = r.clipped
+  task restorePlace when listeningState.source == project.src and workspace.source == project.src and workspace.clips.length > 0 and project.src != "" key=project.src
+    after(1, restoreListeningPlace)
+  action restoreListeningPlace
+    let destination = top(nav)
+    if not bootstrapped
+      restoreLaunchPlace()
+    let position = max(0, min(project.duration, listeningState.at))
+    at = position
+    selected = destination.params.source == project.src and destination.params.clip != "" ? destination.params.clip : (workspace.clips.filter(c => c.id == listeningState.selected).length > 0 ? listeningState.selected : workspace.clips.slice(0,1).map(c => c.id).join(""))
+    viewMode = listeningState.mode
+    rangeStart = min(project.duration, listeningState.rangeStart)
+    rangeEnd = min(project.duration, listeningState.rangeEnd)
+    reviewRange = listeningState.reviewRange and listeningState.rangeStart < listeningState.rangeEnd and listeningState.rangeStart < project.duration
+    windowStart = listeningState.windowStart
+    zoom = listeningState.zoom
+    followPlayback = listeningState.follow
+    scoreKey = listeningState.scoreKey
+    scoreOffset = listeningState.scoreOffset
+    arrangeScroll = listeningState.arrangeScroll
+    placeLocation = listeningState.location
+    revealRequest = revealRequest + 1
+    listeningLoadedSource = project.src
+    seekTarget = position
+    seekRequest = seekRequest + 1
+    transportTicket = transportTicket + 1
+  task rememberPlace when listeningLoadedSource == project.src and project.src != "" key=`${project.src}-${floor(at / 5)}-${paused}-${selected}-${viewMode}-${rangeStart}-${rangeEnd}-${reviewRange}-${windowStart}-${zoom}-${scoreKey}-${scoreOffset}-${arrangeScroll}-${top(nav).url}`
+    after(750, rememberListeningPlace)
+  action rememberListeningPlace
+    saveListeningPlace(top(nav).params.source == project.src ? top(nav).url : placeLocation)
+  action saveListeningPlace(location: string)
+    placeLocation = location
+    if listeningLoadedSource == project.src
+      send listeningSaved = saveListening(project.src, at, selected, viewMode, rangeStart, rangeEnd, reviewRange, windowStart, zoom, followPlayback, scoreKey, scoreOffset, arrangeScroll, location)
+  // A move that leaves the open episode (native Back to the show, Settings,
+  // another document) records the episode place it left. The save runs as its
+  // own action so it reads the playhead and selection after the move's writes.
+  state leftPlace = ""
+  state leftSource = ""
+  task rememberLeftPlace when leftPlace != "" key=leftPlace
+    after(1, rememberLeftPlace)
+  action rememberLeftPlace
+    let location = leftPlace
+    leftPlace = ""
+    if leftSource == project.src
+      saveListeningPlace(location)
+  action noteLeavingEpisode(destinationSource: string)
+    if top(nav).params.source == project.src and destinationSource != project.src
+      leftPlace = top(nav).url
+      leftSource = project.src
+  task followPassage when followPlayback and not paused and viewMode == "listen" and (top(nav).name == "home" or (wide and top(nav).name == "performance" and top(nav).params.source == project.src)) and playingPassage != "" key=playingPassage
+    after(1, revealPlayingPassage)
+  action revealPlayingPassage
+    locating = false
+    if (top(nav).name == "home" or (wide and top(nav).name == "performance" and top(nav).params.source == project.src)) and documentReady and playingPassage != ""
+      if viewMode == "listen"
+        // The line being heard sits in the middle, with what comes next in view below it.
+        scrollIntoView("score", `p${playingPassage}`, block="center", behavior="smooth")
+      else
+        scrollIntoView("timeline-scroll", block="start", behavior="smooth")
+  action showPlayhead
+    let nextTicket = transportTicket + 1
+    let nextSeek = seekRequest + 1
+    let location = auditionActive ? parkedAt : at
+    leavePreview()
+    locating = true
+    previewPlaying = false
+    previewId = ""
+    panel = "script"
+    openSection(episodeURL)
+    if viewMode == "arrange"
+      windowStart = max(0, min(project.duration - windowSpan, location - windowSpan / 2))
+    revealRequest = revealRequest + 1
+  task revealLocation when revealRequest > 0 and top(nav).name == "home" key=`${revealRequest}-${top(nav).url}-${viewMode}`
+    after(1, revealPlayingPassage)
+  action setTransportExpanded(v: bool)
+    transportExpanded = v
+  action toggleFollow
+    followPlayback = not followPlayback
+  state timingLoaded = ""
+  task syncTiming when timingIdentity != "" key=timingIdentity
+    after(1, resetSelectedTiming)
+  action resetSelectedTiming
+    timingLoaded = timingIdentity
+    retakeDirection = workspace.clips.filter(c => c.id == focusedClip).map(c => c.direction).join("")
+    timingPosition = workspace.clips.filter(c => c.id == focusedClip).map(c => c.start.toFixed(3)).join("")
+    timingSourceIn = workspace.clips.filter(c => c.id == focusedClip).map(c => c.sourceStart.toFixed(3)).join("")
+    timingSourceOut = workspace.clips.filter(c => c.id == focusedClip).map(c => c.sourceEnd.toFixed(3)).join("")
+  action editTimingPosition(v: string)
+    timingPosition = v
+  action editTimingIn(v: string)
+    timingSourceIn = v
+  action editTimingOut(v: string)
+    timingSourceOut = v
+  action dismissKeyboard
+    blur()
+  action retryWorkspace
+    refresh project
+    refresh listeningState
+    refresh navigation

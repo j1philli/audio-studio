@@ -1,0 +1,224 @@
+test "audition uses the one native owner and returns to the parked episode paused"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "forward"
+  tap "play"
+  clock +300 real
+  clock data
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock settle
+  expect state paused == false
+  tap "hear-current"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state previewId == "current"
+  expect state paused == true
+  expect state parkedAt >= 5
+  expect state auditionPaused == false
+  clock +250 real
+  clock data
+  expect state auditionAt >= 0.1
+  expect state auditionLanes.length >= 1
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect state paused == true
+  expect state at >= 5
+  expect state at <= 7
+  expect state parkedReturnExact == true
+  expect state mixReady == true
+  expect no failures
+
+test "captured overlapping voices audition their heard mix and return paused"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-arrange"
+  clock settle
+  tap "duplicate-clip"
+  clock data
+  clock settle
+  tap "play"
+  clock +250 real
+  clock data
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock settle
+  expect state workspace.markers.0 .referenceAvailable == true
+  back
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "reference-1"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state auditionLabel == "Heard mix · revision 1"
+  expect state project.revision == 1
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect state paused == true
+  expect no failures
+
+test "listening to history does not restore it and explicit restore ends the audition"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-mix"
+  clock settle
+  tap "quieter"
+  clock data
+  clock settle
+  back
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "history-panel"
+  clock settle
+  tap "history-hear-0"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state project.revision == 1
+  expect state workspace.stateCount == 2
+  tap "history-0"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect state paused == true
+  expect state project.revision == 0
+  expect state workspace.stateCount == 2
+  expect no failures
+
+test "candidate pause stop close and Back never resume the episode"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock settle
+  tap "compare-isolated"
+  tap "preview-demo-alternate"
+  clock data
+  clock settle
+  expect state auditionActive == true
+  expect state auditionDuration <= 5
+  expect state auditionDuration >= 4
+  tap "play"
+  clock data
+  expect state auditionPaused == true
+  expect state previewPlaying == false
+  tap "play"
+  clock data
+  expect state auditionPaused == false
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect state paused == true
+  tap "preview-demo-alternate"
+  tap "passage-listen"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect state previewIntent == ""
+  tap "compare-takes"
+  clock settle
+  tap "preview-demo-alternate"
+  clock data
+  clock settle
+  back
+  clock settle
+  expect state auditionActive == false
+  expect state paused == true
+  expect state nav.tabs.0 .stack.length == 3
+  expect no failures
+
+test "A B switches keep their position and changing ripple invalidates the heard plan"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock settle
+  tap "hear-current"
+  clock data
+  clock settle
+  clock +350 real
+  clock data
+  tap "preview-demo-alternate"
+  clock data
+  clock settle
+  expect state previewId == "demo-alternate"
+  expect state auditionActive == true
+  expect state auditionAt >= 0.2
+  expect state parkedAt == 0
+  expect tree has "audition-locus"
+  tap "ripple-take"
+  clock data
+  clock settle
+  expect state auditionActive == false
+  expect state paused == true
+  expect state rippleTake == true
+  expect no failures
+
+test "export reports later clipping from the completed render while paused at a quiet opening"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  tap "clip-2"
+  tap "performance-panel"
+  clock settle
+  tap "passage-arrange"
+  clock settle
+  tap "duplicate-clip"
+  clock data
+  clock settle
+  expect state paused == true
+  expect state at == 0
+  expect state liveClipped == 0
+  back
+  clock settle
+  tap "header-export"
+  clock data
+  clock settle
+  expect state mix.ok == true
+  expect state mix.clipped >= 1
+  expect tree has "export-clipping-warning"
+  tap "close-export"
+  clock settle
+  tap "undo"
+  clock data
+  clock settle
+  tap "header-export"
+  clock data
+  clock settle
+  expect state mix.clipped == 0
+  expect tree missing "export-clipping-warning"
+  expect no failures

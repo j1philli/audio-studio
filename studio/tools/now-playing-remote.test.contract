@@ -1,0 +1,48 @@
+// System media commands (lock screen, Control Center, headphones, media keys) reach the app's own
+// transport. The agent takes no media keys, so the native module plays a script through the same
+// path as the system's command targets, timed on the session clock from the episode's first play:
+//
+//   STUDIO_REMOTE_SCRIPT=500:pause,1000:skipForward,1500:play,2000:skipBackward,2500:position:12 \
+//     tools/native.sh agent macos --test tools/now-playing-remote.test.contract
+//   SIMCTL_CHILD_STUDIO_REMOTE_SCRIPT=… tools/native.sh agent ios --sim <udid> --test tools/now-playing-remote.test.contract
+test "system media commands move the app's own transport and its remembered place"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "play"
+  clock +500 real
+  clock data
+  clock settle
+  expect state paused == true
+  expect state media.seq == 1
+  expect state media.rate == 0
+  clock +500 real
+  clock data
+  clock settle
+  expect state paused == true
+  expect state at >= 5
+  expect state at <= 6.2
+  expect state media.elapsed >= 5
+  clock +500 real
+  clock data
+  clock settle
+  expect state paused == false
+  expect state media.rate == 1
+  clock +500 real
+  clock data
+  clock settle
+  expect state paused == false
+  expect state at >= 0.5
+  expect state at <= 2.5
+  clock +500 real
+  clock data
+  clock settle
+  expect state paused == false
+  expect state at >= 12
+  expect state at <= 13.5
+  expect state media.seq == 5
+  expect state mixReady == true
+  expect state listeningState.at >= 12
+  expect no failures

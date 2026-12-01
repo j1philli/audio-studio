@@ -1,0 +1,39 @@
+// Clip edits: timing, split, duplicate, remove, undo, redo and restoring an edit.
+
+members Studio
+  action timing(id: string, start: number, sourceStart: number, sourceEnd: number)
+    paused = true
+    transportTicket = transportTicket + 1
+    send saved = setTiming(project.src, id, start, sourceStart, sourceEnd)
+  action splitSelected
+    paused = true
+    transportTicket = transportTicket + 1
+    send saved = split(project.src, focusedClip, at)
+  action duplicateSelected
+    paused = true
+    transportTicket = transportTicket + 1
+    send saved = duplicate(project.src, focusedClip)
+  state removingClip = ""
+  state removingAt = 0
+  action removeSelected
+    let nextTicket = transportTicket + 1
+    removingClip = focusedClip
+    removingAt = focusedStart
+    leavePreview()
+    paused = true
+    transportTicket = nextTicket
+    send saved = remove(project.src, focusedClip)
+  action undoEdit
+    paused = true
+    transportTicket = transportTicket + 1
+    send saved = historyStep(project.src, "undo")
+  action redoEdit
+    paused = true
+    transportTicket = transportTicket + 1
+    send saved = historyStep(project.src, "redo")
+  action restoreEdit(id: number)
+    let nextTicket = transportTicket + 1
+    leavePreview()
+    paused = true
+    transportTicket = nextTicket
+    send saved = historyRestore(project.src, id)

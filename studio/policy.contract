@@ -1,0 +1,57 @@
+// Route policy: every named set of routes the root, its members files and the UI files test against.
+// Each fn stays on one line: `studio/tests/ui-policy.test.ts` evaluates these lines directly, and
+// `service/contract-refs.test.ts` checks every route name written here against `routes nav`.
+// A screen asks one of these by name instead of writing its own list of route names.
+
+// The four episode sections: one route element that `openSection` swaps in place.
+fn episodeSectionRoute(route: string): bool = ["home","produce","review","agent"].includes(route)
+// The Edit section's score and clip routes.
+fn editorRoute(route: string): bool = route == "home" or route == "performance"
+// The score is on screen: the episode's home, or a wide window's clip beside it.
+fn scorePaneRoute(route: string, wide: bool): bool = route == "home" or (wide and route == "performance")
+// The clip pane is on screen: the clip route, or a wide window's home with the inspector beside the score.
+fn clipPaneRoute(route: string, wide: bool): bool = route == "performance" or (wide and route == "home")
+// The routes drawn in the open episode's workspace column (its toolbar, editor and detail panes).
+fn episodeWorkspaceRoute(route: string): bool = ["home","produce","performance","review","note","receipt","history","revision","agent","proposal","providerTask"].includes(route)
+// A provider task's detail: from an episode's Agents, or a receipt under Settings' provider work.
+fn providerTaskRoute(route: string): bool = ["providerTask","providerReceipt"].includes(route)
+// Settings pages `follow` pushes over the open stack instead of rebuilding their canonical parents.
+fn settingsPushRoute(route: string): bool = ["connection","providers","providerWork","providerReceipt","voices","connections","newConnection","connectionDetail","newDeviceCode","pairedDevices"].includes(route)
+
+fn routeControl(entry: number, currentEntry: number, ident: string): string = entry == currentEntry ? ident : `background-${entry}-${ident}`
+
+fn episodeSectionFor(route: string): string = ["produce","pronunciation","music","storage","generation"].includes(route) ? "produce" : ["review","note","receipt","send","quality","transcription","history","revision","sync","syncCompare"].includes(route) ? "review" : ["agent","proposal","providerTask","approval"].includes(route) ? "agents" : "edit"
+fn editorTransportRoute(route: string): bool = editorRoute(route)
+// The episode's own routes where the full transport (scrubber, skips, Mark) is the default:
+// all four sections of the episode shell, so a section switch never changes the player's form.
+fn fullTransportRoute(route: string): bool = ["home","performance","clipMix","produce","agent","review","note","receipt","history","revision","sync","syncCompare","quality","transcription"].includes(route)
+// Tools pushed from Produce and Agents: the transport starts as the collapsed capsule and expands on request.
+fn compactTransportRoute(route: string): bool = ["proposal","providerTask","generation","pronunciation","music","storage"].includes(route)
+// Routes that host a preview (take, proposal, history, A/B, reference) in the transport.
+fn auditionTransportRoute(route: string): bool = ["home","performance","note","receipt","review","history","revision","proposal","sync","syncCompare","transcription","pronunciation","music","quality","clipMix","voices"].includes(route)
+// Routes outside the open episode where the mini-player may continue the episode's audio.
+// Nothing under Settings plays: its pages are forms, not places to listen.
+fn browserTransportRoute(route: string): bool = ["shows","show","production","storage","voices","home","produce","performance","agent","providerTask","generation","review","history","revision","quality","music","pronunciation","transcription","sync","syncCompare","note","receipt","proposal","clipMix"].includes(route)
+// The keyboard bar offers Play/Pause only where the open episode's full transport would stand.
+fn keyboardTransportRoute(route: string, owned: bool): bool = owned and fullTransportRoute(route)
+// Routes whose preview failure offers to repair the episode's audio.
+fn auditionRepairRoute(route: string): bool = ["note","receipt","history","revision","proposal","sync","syncCompare","quality","transcription","clipMix"].includes(route)
+// layout.md §4: "preview" (an audition this route owns), "full", "collapsed" (an episode tool's capsule),
+// "mini" (outside the episode, only while playing or paused mid-episode) or "none". A wide window
+// never collapses the transport: the capsule is a phone idiom (its "mini" is drawn as a docked bar).
+fn transportPresentation(route: string, owned: bool, audition: bool, paused: bool, available: bool, at: number, expanded: bool, wide: bool): string = audition and auditionTransportRoute(route) and (owned or route == "voices") ? "preview" : owned and fullTransportRoute(route) ? "full" : owned and compactTransportRoute(route) ? (expanded or wide ? "full" : "collapsed") : available and not owned and browserTransportRoute(route) and (not paused or at > 0) ? "mini" : "none"
+// The routes that draw the episode's shared header: the four sections, and a wide window's clip
+// (score and inspector side by side, still the Edit section).
+fn episodeShellRoute(route: string, wide: bool): bool = episodeSectionRoute(route) or (wide and route == "performance")
+
+// Navigation policy: which routes dock the Mark composer, which clip a route addresses, and
+// whether a destination needs its declared parent below it.
+// Routes whose episode column docks the Mark composer above the transport (U4, P1-5).
+fn markComposerRoute(route: string): bool = ["home","performance","review","receipt","history","revision"].includes(route)
+fn clipIdentity(routeSource: string, routeShow: string, routeClip: string, source: string, owner: string, selected: string): string = routeSource != "" and (routeSource != source or routeShow != owner) ? "" : routeClip != "" ? routeClip : selected
+fn needsRouteParent(route: string): bool = ["generation","clipMix","note","receipt","send","proposal","approval","providerTask","revision","syncCompare"].includes(route)
+fn navigationDisposition(found: bool, sameEpisode: bool, needsParent: bool, hasParent: bool, episode: bool): string = found ? "existing" : sameEpisode and (not needsParent or hasParent) ? "visit" : episode ? "canonical" : hasParent ? "parent" : "canonical"
+// Settings pages that read this device's pairing (Generation service, its pairing pages, Agent connections).
+fn pairingRoute(route: string): bool = ["connection","settings","newDeviceCode","pairedDevices","connections","newConnection","connectionDetail"].includes(route)
+// Agent connections' pages: the list, its New connection sheet and a connection's detail.
+fn agentConnectionRoute(route: string): bool = ["connections","newConnection","connectionDetail"].includes(route)

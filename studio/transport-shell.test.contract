@@ -1,0 +1,133 @@
+// P-A polish: one transport form across the episode's sections, Settings from inside an
+// episode, the clip's own context menu, and a mark confirmation that clears itself.
+
+test "the four sections keep the same full transport, playing or paused"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  expect tree has "episode-player"
+  tap "section-produce"
+  clock data
+  clock settle
+  expect state transportMode == "full"
+  expect tree has "episode-player"
+  expect tree missing "mini-player"
+  tap "play"
+  clock +200
+  tap "section-agents"
+  clock data
+  clock settle
+  expect state transportMode == "full"
+  expect tree has "add-marker"
+  expect tree missing "expand-player"
+  tap "section-review"
+  clock data
+  clock settle
+  expect state transportMode == "full"
+  tap "play"
+  clock settle
+  expect state paused == true
+
+test "a mark's confirmation is short, and clears on a section change or after two seconds"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  expect text "transport-notice" == "Fix marked"
+  tap "section-produce"
+  clock data
+  clock settle
+  expect tree missing "transport-notice"
+  expect tree has "transport-speaker"
+  tap "mark-options"
+  clock settle
+  tap "praise-marker"
+  clock data
+  clock settle
+  expect text "transport-notice" == "Praise marked"
+  clock +2100
+  clock settle
+  expect tree missing "transport-notice"
+
+test "the episode's options end with Settings, and its pages hold no player"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  tap "clip-2"
+  clock data
+  clock settle
+  tap "workspace-menu"
+  clock settle
+  expect text "menu-history" == "History"
+  expect text "open-storage" == "Storage"
+  tap "menu-settings"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.3 .name == "settings"
+  expect state transportMode == "none"
+  tap "provider-settings"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.4 .name == "providers"
+  expect state transportMode == "none"
+  expect tree missing "mini-player"
+  expect state keyboardPlaybackAllowed == false
+
+test "a clip's long press offers Play clip, Edit clip and Takes"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "clip-3" contextmenu
+  clock settle
+  tap "edit-clip-3"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.length == 4
+  expect state focusedClip == "3"
+  expect tree has "passage-context"
+  back
+  clock settle
+  tap "clip-2" contextmenu
+  clock settle
+  tap "play-clip-2"
+  clock data
+  expect state paused == false
+  expect state focusedClip == "2"
+  expect tree has "selected-clip-summary"
+
+test "Settings is ⌘, on every Mac route, the episode's included" on macos
+  size 1280x800
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  expect state transportMode == "full"
+  type "root" key "Meta+,"
+  clock data
+  clock settle
+  expect state nav.tabs.0 .stack.3 .name == "settings"
+  expect tree has "close-settings"
+
+test "a wide window docks the Mark composer in the score pane and never floats the capsule" on macos
+  size 1280x800
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect text "transport-notice" == "Fix marked"
+  tap "mark-done"
+  clock settle
+  expect tree missing "mark-composer"
+  tap "section-produce"
+  clock data
+  clock settle
+  expect state transportMode == "full"

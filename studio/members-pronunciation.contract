@@ -1,0 +1,53 @@
+// Pronunciation: the episode's lexicon, research, attached reference audio and shared resolutions.
+use Pronunciations, PreparedReference, Reply, SourceReply from "./shapes.contract"
+
+members Studio
+  state pronunciationTerm = ""
+  state pronunciationLocale = "en-US"
+  state pronunciationMeaning = ""
+  mutation pronunciationAudioPrepared as shape PreparedReference queue then afterPronunciationAudio
+  state pronunciationAudioTarget = ""
+  derive pronunciationAudioError = match pronunciationAudioPrepared { case some(r) => r.error, case none => "" }
+  action attachPronunciationAudio(entry: string, alternative: string, index: number, url: string)
+    blur()
+    send pronunciationChanged = attachPronunciationAudio(project.src,endpoint,token,entry,alternative,index,url)
+  action hearPronunciationAudio(entry: string, alternative: string, index: number)
+    send pronunciationAudioPrepared = preparePronunciationAudio(project.src,endpoint,token,entry,alternative,index)
+  action afterPronunciationAudio
+    match pronunciationAudioPrepared
+      case some(r)
+        if r.ok and r.source == project.src and top(nav).name == "pronunciation"
+          pronunciationAudioTarget = r.id
+          beginPreviewAt("pronunciation-reference",r.id,focusedClip)
+      case none
+  action hearPronunciationCurrent
+    beginPreviewAt("pronunciation-current","selected",focusedClip)
+  resource pronunciations = pronunciations(project.src,endpoint) when top(nav).name == "pronunciation" and documentReady as shape Pronunciations else empty()
+  mutation pronunciationChanged as shape Reply queue refreshes pronunciations
+  mutation pronunciationResearched as shape SourceReply queue refreshes assistantInbox
+  mutation pronunciationRetained as shape Reply queue refreshes pronunciations
+  derive pronunciationError = match pronunciationChanged { case some(r) => r.error, case none => "" }
+  derive pronunciationResearchError = match pronunciationResearched { case some(r) => r.source == project.src ? r.error : "", case none => "" }
+  derive pronunciationRetainError = match pronunciationRetained { case some(r) => r.error, case none => "" }
+  action openPronunciations
+    leavePreview()
+    visit(path("pronunciation",owner,project.src))
+  action refreshPronunciations
+    send pronunciationChanged = refreshPronunciations(project.src,endpoint,token)
+  action choosePronunciation(id: string,alternative: string)
+    send pronunciationChanged = choosePronunciation(project.src,endpoint,id,alternative)
+  action sharePronunciation(id: string,resolution: string)
+    send pronunciationChanged = sharePronunciation(project.src,endpoint,token,id,resolution)
+  action toggleAgentPronunciationChoices
+    send pronunciationChanged = setAgentPronunciationChoices(project.src,endpoint,token,not pronunciations.agentsMaySelect)
+  action setPronunciationTerm(v: string)
+    pronunciationTerm = v
+  action setPronunciationLocale(v: string)
+    pronunciationLocale = v
+  action setPronunciationMeaning(v: string)
+    pronunciationMeaning = v
+  action researchPronunciation
+    blur()
+    send pronunciationResearched = requestPronunciationResearch(project.src,pronunciationTerm,pronunciationLocale,pronunciationMeaning,endpoint,token,clientStamp)
+  action retainPronunciationResearch(id: string)
+    send pronunciationRetained = retainPronunciationResearch(project.src,id,endpoint,token)

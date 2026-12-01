@@ -1,0 +1,110 @@
+// Takes: retake settings and requests, leaving and invalidating a preview, hearing takes and history, using a take.
+
+members Studio
+  action setRetentionKeep(v: number)
+    retentionKeep = v
+  action setTakeLimit(v: string)
+    takeLimit = match parseNumber(v) { case some(n) => n, case none => 3 }
+  action editRetakeText(v: string)
+    retakeText = v
+  action editRetakeDirection(v: string)
+    retakeDirection = v
+    send directionSaved = setDirection(project.src, focusedClip, v)
+  action setRipple(v: bool)
+    leavePreview()
+    rippleTake = v
+  action reloadTakes
+    takeNotice = "Take list refreshed."
+    send takeAction = refreshTakes(project.src, focusedClip, endpoint, token)
+  action queueRetake
+    if retakeOwner != passageIdentity
+      resetComparison()
+    else
+      submitRetake()
+  action authorizeUncertainRetake
+    send takeAction = requestUncertainRetake(project.src, focusedClip, retakeText, retakeDirection, clientStamp, endpoint, token)
+  action submitRetake
+    takeNotice = "Retake queued. The current performance stays in use. Refresh to check progress."
+    send takeAction = requestRetake(project.src, focusedClip, retakeText, retakeDirection, clientStamp, endpoint, token)
+  action previewCandidate(id: string)
+    beginPreview("candidate", id)
+  task leavePreview when (auditionActive or previewIntent != "" or pending(previewParked) or pending(auditionPlanned)) and previewOwner != top(nav).url key=top(nav).url
+    after(1, leavePreview)
+  task invalidateAudition when auditionActive and (parkedSource != project.src or auditionRevision != project.revision) key=`${project.src}-${project.revision}`
+    after(1, leavePreview)
+  action leavePreview
+    if auditionActive or previewIntent != "" or pending(previewParked) or pending(auditionPlanned)
+      if auditionActive and parkedSource == project.src
+        at = min(project.duration,parkedAt)
+        seekTarget = min(project.duration,parkedAt)
+        seekRequest = seekRequest + 1
+      paused = true
+      auditionActive = false
+      auditionPaused = true
+      playbackReset = playbackReset + 1
+      transportTicket = transportTicket + 1
+    previewPlaying = false
+    previewIntent = ""
+    previewId = ""
+    previewOwner = ""
+    previewPassageIdentity = ""
+  action previewStopped
+    leavePreview()
+  action setAuditionContext(value: bool)
+    leavePreview()
+    auditionContext = value
+  action hearCurrent
+    beginPreview("current", "current")
+  action hearOriginal
+    beginPreview("original", "original")
+  action hearHistoryBefore(id: number)
+    beginPreview("history-before", id.toString())
+  action hearHistory(id: number)
+    beginPreview("history", id.toString())
+  action useTake(id: string)
+    let nextTicket = transportTicket + 1
+    let nextSeek = seekRequest + 1
+    let location = auditionActive ? parkedAt : at
+    leavePreview()
+    adoptingTake = true
+    paused = true
+    transportTicket = nextTicket
+    previewPlaying = false
+    send saved = adoptLocalTake(project.src, project.revision, focusedClip, id, rippleTake, endpoint, token)
+  action afterSaved
+    let savedClip = selected
+    if saveError != ""
+      refresh episodeStatus
+    if removingClip != ""
+      if saveError == ""
+        let next = sortBy(workspace.clips.filter(c => c.start >= removingAt), c => c.start).slice(0,1)
+        let nextId = next.length > 0 ? next.map(c => c.id).join("") : sortBy(workspace.clips, c => c.start).slice(-1).map(c => c.id).join("")
+        selected = nextId
+        if top(nav).name == "performance"
+          if wide and nextId != ""
+            nav = replace(nav, path("performance", owner, project.src, nextId))
+          else
+            nav = back(nav)
+      removingClip = ""
+    if committingGain
+      committingGain = false
+      gainClip = ""
+      if saveError != ""
+        send audioPrepared = preparePlayback(project.src, project.revision, soloForProject, activeSource, auditionActive ? auditionSpec : "", transportTicket)
+    if markingNote
+      markingNote = false
+      noteNotice = saveError == "" ? (noteIntent == "keep" ? "Praise marked" : "Fix marked") : ""
+      markNoticeKey = markNoticeKey + 1
+    if adoptingTake
+      adoptingTake = false
+      if saveError == ""
+        let clips = workspace.clips.filter(c => c.id == savedClip)
+        timingPosition = clips.map(c => c.start.toFixed(3)).join("")
+        timingSourceIn = clips.map(c => c.sourceStart.toFixed(3)).join("")
+        timingSourceOut = clips.map(c => c.sourceEnd.toFixed(3)).join("")
+        seekTarget = min(project.duration,at)
+        seekRequest = seekRequest + 1
+        transportTicket = transportTicket + 1
+  action publishChoice
+    takeNotice = "Cloud choice published. Other devices can use this take on their next download."
+    send takeAction = publishTake(project.src, focusedClip, endpoint, token)

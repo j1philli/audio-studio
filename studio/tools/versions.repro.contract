@@ -1,0 +1,63 @@
+// Agent edits on a real cloud episode (docs/implementation-reviews/agent-edits/resolution.md, phase 2): the
+// stand-in service studio/tools/long-open-fixture.ts runs with SYNC=1 AGENT_SCRIPT=auto,wait and the Jace 2
+// manifest; when this device first shares the episode, Grokbot's edit is applied on the service and Claude's
+// waits. Run: SYNC=1 AGENT_SCRIPT=auto,wait sh tools/long-open-repro.sh .tools/long-open/jace2.json macos versions
+
+test "an agent's edit arrives named, a waiting one asks once, and Versions lists who did what"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "long-open-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "catalog-episode:40000000-0000-4000-8000-000000000001"
+  clock data
+  clock +170000
+  clock data
+  clock settle
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"
+  // The first automatic sync shares the episode; the fixture then has Grokbot and Claude edit it, and the
+  // next sync takes Grokbot's (applied) and shows Claude's (waiting).
+  clock +31000
+  clock data
+  clock settle
+  clock +31000
+  clock data
+  clock settle
+  expect tree has "arrival-notice"
+  expect state syncEdits.arrivalName == "Grokbot"
+  expect state syncEdits.arrivalLabel == "Name retakes and master −6 dB"
+  expect tree has "needs-you-banner"
+  expect state syncEdits.count == 1
+  expect state syncEdits.title == "Claude has 1 change waiting"
+  tap "needs-you-apply"
+  clock data
+  clock settle
+  expect state syncEdits.count == 0
+  expect state syncEdits.arrivalName == "Claude"
+  expect tree missing "needs-you-banner"
+  tap "arrival-details"
+  clock settle
+  expect tree has "arrival-summary"
+  tap "arrival-versions"
+  clock data
+  clock settle
+  expect tree has "versions-current"
+  expect state syncEdits.currentWho == "Claude"
+  expect state syncEdits.history.0 .who == "Claude"
+  expect state syncEdits.history.1 .who == "Grokbot"
+  expect state syncEdits.history.1 .canRevert == true

@@ -1,0 +1,43 @@
+test "offline cloud workspace belongs to the episode and keeps local work untouched"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "section-review"
+  clock settle
+  tap "open-sync"
+  clock data
+  clock settle
+  expect tree has "versions-content"
+  expect tree has "sync-enable"
+  expect tree missing "versions-history"
+  expect state syncStatus.enabled == false
+  expect state project.src == "assets/trial.wav"
+  expect state workspace.stateCount == 1
+  back
+  clock data
+  clock settle
+  expect state episodeSection == "review"
+  expect enabled "open-quality"
+  tap "section-edit"
+  clock settle
+  expect tree has "clip-1"
+  expect text "episode-heading" == "The first listen"
+
+test "removing a phone passage returns to the score instead of leaving an empty editor"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-2"
+  tap "performance-panel"
+  clock data
+  clock settle
+  tap "passage-arrange"
+  clock settle
+  tap "remove-clip"
+  clock data
+  clock settle
+  expect tree has "clip-1"
+  expect state nav.tabs.0 .stack.length == 3
+  expect state workspace.clips.length == 3
