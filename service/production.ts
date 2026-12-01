@@ -62,6 +62,7 @@ import {
 import {speechWords} from './line-compare';
 import {isEmptyNote} from '../studio/review';
 import {noteLine, noteSummary, type SummaryNote} from './note-summary';
+import {MUSIC_REUSE_DEFAULT, MUSIC_REUSE_MAX, MusicUsage, type MusicReuse} from './music-usage';
 /** Words per minute assumed for a voice with no generated history (R3 ad-break estimates). */
 export const DEFAULT_WPM = 150;
 const ESTIMATE_JOB = '00000000-0000-4000-8000-000000000000';
@@ -155,6 +156,8 @@ export const showInput = z
     adPolicy: adPolicyInput.nullable().optional(),
     /** Whether agent connections may choose show pronunciations (R3; default true). Omitted keeps it. */
     agentsMaySelectPronunciations: z.boolean().optional(),
+    /** R6: how many previous episodes the recently used music guard checks (default 1; 0 = off); null resets. */
+    musicReuseWindow: z.number().int().min(0).max(MUSIC_REUSE_MAX).nullable().optional(),
   })
   .strict();
 export const episodeInput = z
@@ -210,6 +213,8 @@ export type Show = {
   adPolicy?: AdPolicy;
   /** Agent connections may choose pronunciations (R3); absent means true. */
   agentsMaySelectPronunciations?: boolean;
+  /** R6: the recently used music guard's window (previous episodes checked); absent means 1, 0 turns it off. */
+  musicReuseWindow?: number;
 };
 export type Episode = {
   id: string;
@@ -371,6 +376,8 @@ export class Production {
   readonly loudness: LoudnessCache;
   /** The Fish account's per-call text limit in UTF-8 bytes, when Fish states one (`get_credit_balance`). */
   perCallTextLimit: () => number | undefined = () => undefined;
+  /** R6: music usage derived from the stored scripts (list_music_usage, musicReuse warnings). */
+  readonly musicUsage: MusicUsage;
   constructor(
     public store: Store,
     public fish: Fish,
@@ -391,6 +398,37 @@ export class Production {
     // W11 tables (episode_creators, episode_tombstones) come from migration v6. Deleting keeps every
     // row (script, takes, jobs, receipts, activity); the tombstone only hides and freezes the episode.
     this.takes = new Takes(this);
+    this.musicUsage = new MusicUsage(
+      store.db,
+      () => this.music?.references() ?? [],
+      show => this.musicReuseWindow(show),
+      show => this.liveShowName(show),
+    );
+  }
+  /** The show's live musicReuseWindow (default 1); a missing show uses the default. */
+  musicReuseWindow(show: string): number {
+    const row = this.store.db
+      .query("SELECT json_extract(data,'$.musicReuseWindow') AS w FROM shows WHERE id=?")
+      .get(show) as {w: number | null} | null;
+    return row?.w ?? MUSIC_REUSE_DEFAULT;
+  }
+  private liveShowName(show: string): string | undefined {
+    const row = this.store.db.query("SELECT json_extract(data,'$.name') AS name FROM shows WHERE id=?").get(show) as {
+      name: string;
+    } | null;
+    return row?.name;
+  }
+  /**
+   * R6: recently used music warnings for an episode's stored script (or `script`, as lint sends it) against the
+   * show's last musicReuseWindow other episodes. Reported, never blocking.
+   */
+  musicReuse(episodeId: string, script?: string): MusicReuse {
+    const episode = this.stored(episodeId);
+    return this.musicUsage.reuse({
+      showId: episode.show.id,
+      episodeId,
+      ...(script === undefined ? {} : {script}),
+    });
   }
   /** Records the agent principal that created an episode (owner-created episodes have no row). */
   recordCreator(episode: string, principal: {id: string; label: string}) {
@@ -617,7 +655,9 @@ export class Production {
             : input.adPolicy === null
               ? undefined
               : mergeAdPolicy(previous?.adPolicy, input.adPolicy),
-        agentsMaySelectPronunciations = input.agentsMaySelectPronunciations ?? previous?.agentsMaySelectPronunciations;
+        agentsMaySelectPronunciations = input.agentsMaySelectPronunciations ?? previous?.agentsMaySelectPronunciations,
+        musicReuseWindow =
+          input.musicReuseWindow === undefined ? previous?.musicReuseWindow : (input.musicReuseWindow ?? undefined);
       if (
         previous &&
         previous.name === input.name &&
@@ -627,7 +667,8 @@ export class Production {
         JSON.stringify(previous.duck ?? null) === JSON.stringify(duck ?? null) &&
         JSON.stringify(previous.musicLevel ?? null) === JSON.stringify(musicLevel ?? null) &&
         JSON.stringify(previous.adPolicy ?? null) === JSON.stringify(adPolicy ?? null) &&
-        (previous.agentsMaySelectPronunciations ?? true) === (agentsMaySelectPronunciations ?? true)
+        (previous.agentsMaySelectPronunciations ?? true) === (agentsMaySelectPronunciations ?? true) &&
+        (previous.musicReuseWindow ?? MUSIC_REUSE_DEFAULT) === (musicReuseWindow ?? MUSIC_REUSE_DEFAULT)
       )
         return previous;
       if (previous && previous.revision !== input.expectedRevision)
@@ -645,6 +686,7 @@ export class Production {
         ...(musicLevel ? {musicLevel} : {}),
         ...(adPolicy ? {adPolicy} : {}),
         ...(agentsMaySelectPronunciations === undefined ? {} : {agentsMaySelectPronunciations}),
+        ...(musicReuseWindow === undefined ? {} : {musicReuseWindow}),
       };
       this.store.db
         .query('INSERT OR REPLACE INTO shows VALUES (?,?,?)')
@@ -655,7 +697,7 @@ export class Production {
   }
   /**
    * The owner's show settings without resending the cast (the app's settings controls): adPolicy and
-   * agentsMaySelectPronunciations, under the same omit-keeps / null-resets rules as save_show.
+   * agentsMaySelectPronunciations and musicReuseWindow, under the same omit-keeps / null-resets rules as save_show.
    */
   saveShowSettings(id: string, raw: unknown): Show {
     const input = z
@@ -663,6 +705,7 @@ export class Production {
         expectedRevision: z.number().int().nonnegative().optional(),
         adPolicy: adPolicyInput.nullable().optional(),
         agentsMaySelectPronunciations: z.boolean().optional(),
+        musicReuseWindow: showInput.shape.musicReuseWindow,
       })
       .strict()
       .parse(raw);
@@ -678,6 +721,7 @@ export class Production {
       ...(input.agentsMaySelectPronunciations === undefined
         ? {}
         : {agentsMaySelectPronunciations: input.agentsMaySelectPronunciations}),
+      ...(input.musicReuseWindow === undefined ? {} : {musicReuseWindow: input.musicReuseWindow}),
     });
   }
   submitDraft(raw: unknown) {

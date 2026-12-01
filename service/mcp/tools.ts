@@ -151,6 +151,11 @@ const show = out({
     .boolean()
     .optional()
     .describe('Whether agents may choose show pronunciations; absent means true.'),
+  musicReuseWindow: z
+    .number()
+    .int()
+    .optional()
+    .describe('Previous episodes the recently used music guard checks (musicReuse); absent means 1, 0 is off.'),
 });
 const episodeSummary = out({
   id: id(),
@@ -205,6 +210,32 @@ const storedAcceptMarkup = out({lines: z.array(z.string()), terms: z.array(z.str
 /** R6 #1: how the markup lint is described on every tool that reports it. */
 const MARKUP_NOTE =
   'Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block.';
+
+const musicRole = z.enum(['bed', 'sting', 'intro', 'outro']);
+const musicReuse = out({
+  window: z.number().int().describe('The show’s musicReuseWindow: previous episodes checked (0 = off).'),
+  warnings: z.array(
+    out({
+      trackId: z.string().nullable().describe('The music library id; null when the cue does not resolve.'),
+      title: z.string().describe('The library title, else the cue’s raw name.'),
+      resolved: z.boolean(),
+      role: musicRole.describe('This script’s use: bed (a bed start), sting, intro or outro.'),
+      afterLine: z.number().int().describe('Spoken lines before the cue, as in cues.'),
+      cueIndex: z.number().int().describe('0-based index among this script’s music uses.'),
+      origin: z.string().describe('Where the cue is: "line 12" (script line) or "cues[3]".'),
+      usedIn: z.array(out({episodeId: id(), title: z.string(), created: timestamp(), role: musicRole})),
+      message: z.string(),
+    }),
+  ),
+  previous: z
+    .array(out({episodeId: id(), title: z.string(), created: timestamp()}))
+    .describe('The previous episodes checked, oldest first (each re-prepared title once, as its latest record).'),
+}).describe(
+  'Recently used music (R6), never blocking: tracks in this script used in the show’s last musicReuseWindow other episodes.',
+);
+/** R6: how the recently used music guard is described on every tool that reports it. */
+const MUSIC_REUSE_NOTE =
+  ' Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history.';
 
 export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
   const {production, agents, worker, voices, transcriptions, tasks, trial, kick} = d;
@@ -874,7 +905,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'generate',
       scope: v => (v.showId === undefined ? {newShow: true} : {show: v.showId, whole: true}),
       description:
-        'Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. Returns the saved show.',
+        'Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. musicReuseWindow (0–20, default 1; 0 turns it off) is how many previous episodes of the show the recently used music guard checks (musicReuse in lint_script_markup, prepare_episode, get_episode and quote_episode); omit to keep, null restores the default. Returns the saved show.',
       input: z
         .object({
           showId: z.string().optional(),
@@ -1002,6 +1033,16 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             .boolean()
             .optional()
             .describe('Let agents with the generate scope choose show pronunciations (default true). Omit to keep.'),
+          musicReuseWindow: z
+            .number()
+            .int()
+            .min(0)
+            .max(20)
+            .nullable()
+            .optional()
+            .describe(
+              'Previous episodes the recently used music guard checks (default 1; 0 turns the warnings off). Omit to keep; null restores the default.',
+            ),
         })
         .strict(),
       deprecated: {aliases: {id: 'showId'}},
@@ -1019,6 +1060,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       description:
         'Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); episodes prepared since round 6 (loopLayout 2; earlier episodes keep their layout) crossfade a loop region of 16 s or more over min(4, region/3) s instead, and move each seam up to min(15 s, 15% of the region) earlier so the crossfade’s middle falls in a gap of at least 0.4 s between lines ([GAP]s first; with none, the seam stays and keeps the longer crossfade), reported in get_episode musicLevels[].loop.joins; "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (`reserved`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings; every later quote, generation and retake uses the show’s current picks and refreshes this copy. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. ' +
         MARKUP_NOTE +
+        MUSIC_REUSE_NOTE +
         ' Next: fix issues, then generate_episode with the returned id and revision.',
       input: z
         .object({
@@ -1228,7 +1270,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             );
           const updated = production.updateDraft(v);
           if (acceptMarkup !== undefined) production.setMarkupOverrides(updated.id, mergeAccept(acceptMarkup));
-          return withMarkup(updated, lintEpisode(markup, updated));
+          return {...withMarkup(updated, lintEpisode(markup, updated)), musicReuse: production.musicReuse(updated.id)};
         }
         const missing = (['requestKey', 'showId', 'title', 'script'] as const).filter(k => v[k] === undefined);
         if (missing.length)
@@ -1244,7 +1286,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         const episode = production.prepare(v, acceptMarkup ? mergeAccept(acceptMarkup) : undefined);
         // delete_episode lets an agent delete only episodes its own connection created.
         if (!c.owner && c.principal) production.recordCreator(episode.id, c.principal);
-        return withMarkup(episode, lintEpisode(markup, episode));
+        return {...withMarkup(episode, lintEpisode(markup, episode)), musicReuse: production.musicReuse(episode.id)};
       },
     }),
     defineTool({
@@ -1280,12 +1322,74 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       },
     }),
     defineTool({
+      name: 'list_music_usage',
+      access: 'read',
+      scope: v => (v.showId === undefined ? [] : {show: v.showId}),
+      description:
+        'Recently used music history (R6): for each music library track, the episodes whose scripts cite it ([MUSIC: …] bed start, sting, intro or outro, plus structured cues), with the show, the episode’s created time and the cue role, oldest first. Derived from the stored scripts on every read, so every episode is covered. Tracks resolve as prepare resolves them (library id, catalog id, then a unique title; an episode that started generating uses its frozen references); a cue that does not resolve is listed under its raw name with trackId null and resolved false. Only live episodes count (deleted episodes and deleted shows are left out, as in list_episodes); superseded marks an older version of an episode re-prepared under the same title. Filters: trackId (library id), query (title, case-insensitive), showId (that show only; default every show you can read). Items are ordered most recently used first; follow nextCursor. summary {episodes, tracks} counts the episodes scanned and the tracks they use (before trackId/query). A credential limited to specific shows sees only their episodes. See save_show musicReuseWindow and musicReuse in prepare_episode. Spends nothing.',
+      annotations: readOnly,
+      input: z
+        .object({
+          trackId: z.string().max(200).optional().describe('A music library id (list_music_library).'),
+          query: z.string().max(160).optional().describe('Filter by track title (case-insensitive substring).'),
+          showId: uuid().optional().describe('Only this show’s episodes.'),
+          cursor: cursorArg().optional(),
+          limit: pageSize(50, 200),
+        })
+        .strict(),
+      output: out({
+        items: z.array(
+          out({
+            trackId: z.string().nullable(),
+            title: z.string(),
+            resolved: z.boolean(),
+            uses: z.array(
+              out({
+                showId: id(),
+                showTitle: z.string(),
+                episodeId: id(),
+                episodeTitle: z.string(),
+                created: timestamp(),
+                role: musicRole,
+                superseded: z.boolean(),
+              }),
+            ),
+          }),
+        ),
+        summary: out({episodes: z.number().int(), tracks: z.number().int()}),
+        nextCursor: nextCursor(),
+      }),
+      handler: (v, c) => {
+        const scope = callerScope(c),
+          {items: all, summary} = production.musicUsage.history({
+            showId: v.showId,
+            trackId: v.trackId,
+            query: v.query,
+            ...(scope ? {allow: (e: {showId: string; id: string}) => allowsEpisode(scope, e.showId, e.id)} : {}),
+          }),
+          key = (i: {trackId: string | null; title: string}) => i.trackId ?? 'ref:' + i.title.toLocaleLowerCase(),
+          after = v.cursor === undefined ? undefined : decodeCursor('list_music_usage', v.cursor, z.string());
+        const start = after === undefined ? 0 : all.findIndex(i => key(i) === after) + 1;
+        if (start === 0 && after !== undefined)
+          throw new Invalid('This cursor no longer matches a track. Omit cursor to start from the first page.', {
+            code: 'invalid_cursor',
+          });
+        const items = all.slice(start, start + v.limit);
+        return {
+          items,
+          summary,
+          nextCursor: start + items.length < all.length ? encodeCursor('list_music_usage', key(items.at(-1)!)) : null,
+        };
+      },
+    }),
+    defineTool({
       name: 'get_episode',
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
         'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback (each note’s lineId and empty, for a bare tap with no comment; feedbackCounts and feedbackEmptyClusters summarize them; commentedOnly lists only the notes with a comment), speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.' +
-        MARKUP_NOTE,
+        MARKUP_NOTE +
+        MUSIC_REUSE_NOTE,
       annotations: readOnly,
       input: z
         .object({
@@ -1307,6 +1411,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         markupFindings,
         markupSummary,
         acceptMarkup: storedAcceptMarkup,
+        musicReuse,
         creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
         showCreditLimit: z
           .number()
@@ -1551,7 +1656,11 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           .measureLoudness(v.episodeId, {waitMs: READ_MEASURE_WAIT_MS})
           .catch(() => ({pending: 0}));
         const episode = production.agentEpisode(v.episodeId, {commentedOnly: v.commentedOnly});
-        return {...withMarkup(episode, lintEpisode(markup, episode)), loudnessPending: measured.pending};
+        return {
+          ...withMarkup(episode, lintEpisode(markup, episode)),
+          musicReuse: production.musicReuse(v.episodeId),
+          loudnessPending: measured.pending,
+        };
       },
     }),
     defineTool({
@@ -1560,7 +1669,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       scope: v => ({episode: v.episodeId}),
       description:
         'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send; identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. ' +
-        MARKUP_NOTE,
+        MARKUP_NOTE +
+        MUSIC_REUSE_NOTE,
       annotations: {...readOnly, ...idempotent},
       input: z
         .object({
@@ -1603,6 +1713,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         markupFindings,
         markupSummary,
         acceptMarkup: storedAcceptMarkup,
+        musicReuse,
       }),
       handler: async v => {
         const quote = await quoteEpisode(production, v.episodeId, {
@@ -1610,7 +1721,10 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           reuseTakes: v.reuseTakes,
           refresh: v.refresh,
         });
-        return withMarkup(quote, lintEpisode(markup, production.episode(v.episodeId)));
+        return {
+          ...withMarkup(quote, lintEpisode(markup, production.episode(v.episodeId))),
+          musicReuse: production.musicReuse(v.episodeId),
+        };
       },
     }),
     defineTool({
@@ -1623,13 +1737,22 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             ? {show: v.showId}
             : [],
       description:
-        'Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you. Words joined by a dash (em, en or hyphen: Creeds—so) are judged one by one for names; hand respellings and dashed_unknown keep hyphenated tokens whole. With episodeId, the episode’s show is used and its stored acceptMarkup (acceptMarkup in the reply) is applied: accepted findings are marked accepted: true, and summary.blocking counts only the rest.',
+        'Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you. Words joined by a dash (em, en or hyphen: Creeds—so) are judged one by one for names; hand respellings and dashed_unknown keep hyphenated tokens whole. With episodeId, the episode’s show is used and its stored acceptMarkup (acceptMarkup in the reply) is applied: accepted findings are marked accepted: true, and summary.blocking counts only the rest.' +
+        MUSIC_REUSE_NOTE +
+        ' Here musicReuse checks the script sent: with episodeId, against the episodes before that one (its own versions excluded); otherwise against the show’s latest episodes, excluding versions of title when you pass it. musicReuse is never a finding and is not counted in summary.',
       annotations: readOnly,
       input: z
         .object({
           showId: uuid().optional().describe('The show to lint against; optional with episodeId (must match it).'),
           episodeId: uuid().optional().describe('Lint against this episode’s show and apply its stored acceptMarkup.'),
           script: z.string().min(1).max(1000000),
+          title: z
+            .string()
+            .max(160)
+            .optional()
+            .describe(
+              'The episode title this script is for: earlier versions of it (same title, any trailing version marker) are not counted as previous episodes by musicReuse.',
+            ),
         })
         .strict(),
       output: out({
@@ -1640,6 +1763,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           out({id: z.string(), speaker: z.string(), text: z.string(), suggestedText: z.string().nullable()}),
         ),
         issues: z.array(z.string()).describe('Script parse issues (as prepare_episode reports them).'),
+        musicReuse,
       }),
       handler: v => {
         if (v.episodeId === undefined && v.showId === undefined) throw new Invalid('Pass showId or episodeId.');
@@ -1666,6 +1790,12 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           acceptMarkup: lint.acceptMarkup,
           lines: plan.lines.map(l => ({...l, suggestedText: lint.suggestedText.get(l.id) ?? null})),
           issues: plan.issues,
+          musicReuse: production.musicUsage.reuse({
+            showId: show.id,
+            script: v.script,
+            ...(episode ? {episodeId: episode.id} : {}),
+            ...(v.title === undefined ? {} : {title: v.title}),
+          }),
         };
       },
     }),

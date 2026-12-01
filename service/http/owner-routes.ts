@@ -233,7 +233,7 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       }),
     ),
     route('owner', 'POST', '/v1/shows', async ({req}) => json(production.saveShow(await readJson(req)))),
-    // R3: show settings without resending the cast (adPolicy, agentsMaySelectPronunciations).
+    // R3: show settings without resending the cast (adPolicy, agentsMaySelectPronunciations, musicReuseWindow).
     route('owner', 'POST', pattern(`/v1/shows/${ID}/settings`), async ({req, params: [id]}) => {
       requireShow(id);
       return json(production.saveShowSettings(id, await readJson(req)));

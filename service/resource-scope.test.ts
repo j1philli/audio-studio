@@ -183,6 +183,7 @@ const table: Record<string, 'global' | 'filtered' | ((w: World) => Record<string
   list_music_library: 'global',
   list_shows: 'filtered',
   list_episodes: 'filtered',
+  list_music_usage: w => ({showId: w.show}),
   queue_recording_transcription: w => ({
     contextId: w.context,
     provider: 'openai',
