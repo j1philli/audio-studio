@@ -261,6 +261,7 @@ const table: Record<string, 'global' | 'filtered' | ((w: World) => Record<string
   }),
   get_show_pronunciations: w => ({showId: w.show}),
   lint_script_markup: w => ({showId: w.show, script: 'Narrator: Hello.'}),
+  set_episode_markup_overrides: w => ({episodeId: w.episode, acceptMarkup: {terms: ['Hello']}}),
   save_pronunciation_evidence: w => ({
     showId: w.show,
     expectedRevision: 0,

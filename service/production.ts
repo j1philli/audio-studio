@@ -237,6 +237,12 @@ export type Episode = {
 };
 const noteSeqKey = (episode: string) => `episode-notes-seq:${episode}`;
 const listeningKey = (episode: string) => `episode-listening:${episode}`;
+/**
+ * R6 follow-up: an episode's stored acceptMarkup {lines, terms} for the markup lint. Kept beside the episode,
+ * not in its JSON, so no payload the app reads ever carries it.
+ */
+const acceptMarkupKey = (episode: string) => `episode-accept-markup:${episode}`;
+export type MarkupOverrides = {lines: string[]; terms: string[]};
 export const listeningInput = z
   .object({
     clientId: z.string().min(1).max(160),
@@ -711,7 +717,11 @@ export class Production {
       });
     })();
   }
-  prepare(raw: unknown): ReturnType<Production['episode']> {
+  /**
+   * `overrides` (MCP prepare_episode's acceptMarkup) is stored with a new episode only; a repeated prepare
+   * returns the episode as it is.
+   */
+  prepare(raw: unknown, overrides?: MarkupOverrides): ReturnType<Production['episode']> {
     const input = episodeInput.parse(raw);
     const previous = this.store.db.query('SELECT data FROM episodes WHERE request_key=?').get(input.requestKey) as {
       data: string;
@@ -754,7 +764,10 @@ export class Production {
       ...(input.musicLevel === undefined ? {} : {musicLevel: input.musicLevel}),
       loopLayout: LOOP_LAYOUT,
     };
-    this.store.db.query('INSERT INTO episodes VALUES (?,?,?)').run(ep.id, ep.requestKey, JSON.stringify(ep));
+    this.store.db.transaction(() => {
+      this.store.db.query('INSERT INTO episodes VALUES (?,?,?)').run(ep.id, ep.requestKey, JSON.stringify(ep));
+      if (overrides) this.writeMarkupOverrides(ep.id, overrides);
+    })();
     this.store.event(ep.id, 'episode_prepared');
     return this.episode(ep.id);
   }
@@ -868,6 +881,21 @@ export class Production {
         return live;
       })
       .immediate();
+  }
+  /** The episode's stored acceptMarkup (empty when none). */
+  markupOverrides(id: string): MarkupOverrides {
+    return this.store.get<MarkupOverrides>(acceptMarkupKey(id)) ?? {lines: [], terms: []};
+  }
+  /** Replaces the episode's stored acceptMarkup (draft or generated; a deleted episode is refused). */
+  setMarkupOverrides(id: string, overrides: MarkupOverrides): MarkupOverrides {
+    this.stored(id);
+    this.writeMarkupOverrides(id, overrides);
+    return this.markupOverrides(id);
+  }
+  private writeMarkupOverrides(id: string, overrides: MarkupOverrides) {
+    if (overrides.lines.length || overrides.terms.length)
+      this.store.set(acceptMarkupKey(id), {lines: overrides.lines, terms: overrides.terms});
+    else this.store.remove(acceptMarkupKey(id));
   }
   private stored(id: string): Episode {
     const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string} | null;

@@ -336,11 +336,56 @@ function sentText(text: string, p: Prepared) {
 const overlaps = (a: {start: number; end: number}, b: {start: number; end: number}) =>
   a.start < b.end && b.start < a.end;
 
+/** A piece of a spoken token without surrounding punctuation, with offsets into the line. */
+type Piece = {start: number; end: number; core: string};
+type NamePiece = Piece & {initial: boolean};
 type LineScan = {
   line: MarkupLine;
   spoken: string;
-  words: (Word & {core: string; initial: boolean})[];
+  words: (Word & {
+    /** Split at em and en dashes only: hyphenated respellings (`OO-gin`, `KAH-ree`) stay whole. */
+    chunks: Piece[];
+    /** Split at every dash (`Creeds—so`, `Rig-the`) for the name check; joined capitalized parts stay one name. */
+    names: NamePiece[];
+  })[];
 };
+/** `text` (found at `at`) cut at `separator`, each piece trimmed of surrounding punctuation; empty pieces dropped. */
+function pieces(text: string, at: number, separator: RegExp): Piece[] {
+  const out: Piece[] = [];
+  let from = 0;
+  const push = (to: number) => {
+    const piece = text.slice(from, to),
+      c = core(piece),
+      start = at + from + /^[^\p{L}\p{N}]*/u.exec(piece)![0].length;
+    if (c) out.push({start, end: start + c.length, core: c});
+  };
+  for (const m of text.matchAll(separator)) {
+    push(m.index!);
+    from = m.index! + m[0].length;
+  }
+  push(text.length);
+  return out;
+}
+const EM_EN = /[—–]/g;
+const capital = (p: Piece) => /^\p{Lu}/u.test(p.core);
+/** Name candidates in one token: every dash splits, then hyphen-joined capitalized parts (`Jean-Luc`) rejoin. */
+function nameParts(chunks: Piece[], initial: boolean, spoken: string): NamePiece[] {
+  const out: NamePiece[] = [];
+  for (const chunk of chunks) {
+    let last: NamePiece | undefined;
+    for (const part of pieces(chunk.core, chunk.start, /-/g)) {
+      if (last && capital(last) && capital(part) && spoken.slice(last.end, part.start) === '-') {
+        last.end = part.end;
+        last.core = spoken.slice(last.start, last.end);
+      } else {
+        last = {...part, initial: false};
+        out.push(last);
+      }
+    }
+  }
+  if (out.length) out[0].initial = initial;
+  return out;
+}
 /** Spoken words with sentence-initial flags (line start, after . ! ? … or :, or after an opening quote). */
 function scan(line: MarkupLine): LineScan {
   const spoken = spokenOf(line.text),
@@ -348,11 +393,11 @@ function scan(line: MarkupLine): LineScan {
   return {
     line,
     spoken,
-    words: list.map((w, i) => ({
-      ...w,
-      core: core(w.text),
-      initial: i === 0 || /[.!?…:]["'”’)\]]*$/.test(list[i - 1].text) || /^["“'‘(]/.test(w.text),
-    })),
+    words: list.map((w, i) => {
+      const chunks = pieces(w.text, w.start, EM_EN),
+        initial = i === 0 || /[.!?…:]["'”’)\]]*$/.test(list[i - 1].text) || /^["“'‘(]/.test(w.text);
+      return {...w, chunks, names: nameParts(chunks, initial, spoken)};
+    }),
   };
 }
 
@@ -485,44 +530,47 @@ function lintLine(scanned: LineScan, p: Prepared, script: {lowerWords: Set<strin
         key: `name_unpicked:${start}`,
       });
     }
-  // Name-like tokens with no show entry, and unknown dashed respellings.
-  for (const w of scanned.words) {
-    const name = unPossessive(w.core);
-    const start = w.start + w.text.indexOf(w.core),
-      end = start + w.core.length;
-    if (!name || claimed.some(c => overlaps(c, {start, end}))) continue;
-    if (name.includes('-') && /\p{Lu}{2,}/u.test(name) && !p.terms.has(lower(name)))
-      findings.push({
-        lineId: line.id,
-        rule: 'dashed_unknown',
-        level: 'warn',
-        start,
-        end,
-        text: w.core,
-        term: name,
-        source: 'authored',
-        fixable: false,
-        message: `“${w.core}” looks like a hand respelling that is not one of the show’s renderings.`,
-        fix: 'Write the canonical spelling and add the name to Audio Studio; audition the joined form, never guess.',
-        key: `dashed_unknown:${start}`,
-      });
+  // Unknown dashed respellings (whole hyphenated tokens; em and en dashes split them).
+  const free = (piece: Piece) => !claimed.some(c => overlaps(c, piece));
+  for (const chunk of scanned.words.flatMap(w => w.chunks)) {
+    const name = unPossessive(chunk.core);
+    if (!free(chunk) || !name.includes('-') || !/\p{Lu}{2,}/u.test(name) || p.terms.has(lower(name))) continue;
+    findings.push({
+      lineId: line.id,
+      rule: 'dashed_unknown',
+      level: 'warn',
+      start: chunk.start,
+      end: chunk.end,
+      text: chunk.core,
+      term: name,
+      source: 'authored',
+      fixable: false,
+      message: `“${chunk.core}” looks like a hand respelling that is not one of the show’s renderings.`,
+      fix: 'Write the canonical spelling and add the name to Audio Studio; audition the joined form, never guess.',
+      key: `dashed_unknown:${chunk.start}`,
+    });
+  }
+  // Name-like words with no show entry, each word of a dash-joined token (`Creeds—so`) judged on its own.
+  for (const part of scanned.words.flatMap(w => w.names)) {
+    const name = unPossessive(part.core);
+    if (!name || !free(part)) continue;
     if (!/^\p{Lu}/u.test(name) || name.length < 2 || /\d/.test(name) || /^I['’](?:m|ll|ve|d)$/i.test(name)) continue;
     const k = lower(name);
     if (COMMON_CAPITALIZED.has(k.replace(/\.$/, '')) || script.lowerWords.has(k)) continue;
-    if (w.initial && !script.midCaps.has(k)) continue;
+    if (part.initial && !script.midCaps.has(k)) continue;
     findings.push({
       lineId: line.id,
       rule: 'name_unpicked',
       level: 'block',
-      start,
-      end,
-      text: w.core,
+      start: part.start,
+      end: part.end,
+      text: part.core,
       term: name,
       source: 'authored',
       fixable: false,
       message: `“${name}” looks like a name with no pronunciation pick for this show.`,
       fix: `For “${name}”: ${UNPICKED_FIX}.`,
-      key: `name_unpicked:${start}`,
+      key: `name_unpicked:${part.start}`,
     });
   }
   // De-duplicate (same rule over the same range).
@@ -536,7 +584,7 @@ function scriptFacts(scans: LineScan[]) {
   const lowerWords = new Set<string>(),
     midCaps = new Set<string>();
   for (const s of scans)
-    for (const w of s.words) {
+    for (const w of s.words.flatMap(w => w.names)) {
       const name = unPossessive(w.core);
       if (!name) continue;
       if (/^\p{Ll}/u.test(name)) lowerWords.add(lower(name));
@@ -621,17 +669,16 @@ export function lintSpeechMarkup(
   return {findings, summary, suggestions, suggestedText};
 }
 export type AcceptMarkup = {lines?: string[]; terms?: string[]};
-/** Blocking findings on `lineIds` that `accept` does not let through (by line id, or by term or its text). */
-export function blockingMarkup(findings: MarkupFinding[], lineIds: Iterable<string>, accept?: AcceptMarkup) {
-  const ids = new Set(lineIds),
-    lines = new Set(accept?.lines ?? []),
+/** Whether `accept` lets a blocking finding through: by line id, or by its term or text (case-insensitive). */
+export function markupAccepter(accept?: AcceptMarkup | null) {
+  const lines = new Set(accept?.lines ?? []),
     terms = new Set((accept?.terms ?? []).map(t => lower(t.trim())));
-  return findings.filter(
-    f =>
-      f.level === 'block' &&
-      ids.has(f.lineId) &&
-      !lines.has(f.lineId) &&
-      !terms.has(lower(f.term)) &&
-      !terms.has(lower(f.text)),
-  );
+  return (f: MarkupFinding) =>
+    f.level === 'block' && (lines.has(f.lineId) || terms.has(lower(f.term)) || terms.has(lower(f.text)));
+}
+/** Blocking findings on `lineIds` that `accept` does not let through (by line id, or by term or its text). */
+export function blockingMarkup(findings: MarkupFinding[], lineIds: Iterable<string>, accept?: AcceptMarkup | null) {
+  const ids = new Set(lineIds),
+    accepts = markupAccepter(accept);
+  return findings.filter(f => f.level === 'block' && ids.has(f.lineId) && !accepts(f));
 }

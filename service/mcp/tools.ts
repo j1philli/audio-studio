@@ -10,7 +10,7 @@ import type {ReviewNotes} from '../review-notes';
 import {fishCreditView} from '../fish-credits';
 import {READ_MEASURE_WAIT_MS} from '../loudness';
 import {quoteEpisode} from '../credit-plan';
-import {acceptMarkupInput, assertMarkup, lintEpisode, lintLines, withMarkup} from '../markup-gate';
+import {acceptMarkupInput, assertMarkup, lintEpisode, lintLines, mergeAccept, withMarkup} from '../markup-gate';
 import {parseScript} from '../../studio/script';
 import {GAIN_LIMIT} from '../../studio/mix-controls';
 import {resolveLaneOperations} from '../../studio/proposals';
@@ -173,9 +173,10 @@ const markupSummary = out({
   handRespellings: z.number().int(),
   unpicked: z.number().int(),
   blocking: z.number().int(),
+  accepted: z.number().int(),
   warnings: z.number().int(),
 }).describe(
-  'Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings, warnings.',
+  'Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings not accepted, blocking findings accepted by acceptMarkup, warnings.',
 );
 const markupFindings = z
   .array(
@@ -191,16 +192,26 @@ const markupFindings = z
       fixable: z.boolean(),
       message: z.string(),
       fix: z.string(),
+      accepted: z
+        .literal(true)
+        .optional()
+        .describe('A blocking finding the acceptMarkup applied lets through: reported, never blocks.'),
     }),
   )
   .describe('Markup lint findings (R6), offsets into the authored line text; see lint_script_markup.');
+const storedAcceptMarkup = out({lines: z.array(z.string()), terms: z.array(z.string())}).describe(
+  'The episode’s stored acceptMarkup (empty lists when none): blocking findings on these line ids, or with these terms (case-insensitive), are accepted.',
+);
 /** R6 #1: how the markup lint is described on every tool that reports it. */
 const MARKUP_NOTE =
-  'Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents.';
+  'Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block.';
 
 export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
   const {production, agents, worker, voices, transcriptions, tasks, trial, kick} = d;
-  const markup = {entries: (show: string) => production.showPronunciations(show)};
+  const markup = {
+    entries: (show: string) => production.showPronunciations(show),
+    overrides: (episode: string) => production.markupOverrides(episode),
+  };
   /** Agents are gated by the markup lint; the owner never is. */
   const gated = (c: {owner: boolean}) => !c.owner;
   const credits = out({
@@ -751,7 +762,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       name: 'request_line_retake',
       access: 'generate',
       scope: v => ({episode: v.episodeId}),
-      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through. Next: poll list_line_takes.`,
+      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes.`,
       annotations: idempotent,
       input: z
         .object({
@@ -808,7 +819,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           retake,
           gated(c)
             ? (episode, lineId, text) =>
-                assertMarkup(lintEpisode(markup, episode, {lineId, text}).findings, [lineId], acceptMarkup)
+                assertMarkup(lintEpisode(markup, episode, {lineId, text}, acceptMarkup), [lineId])
             : undefined,
         );
         kick();
@@ -1201,15 +1212,22 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             .describe(
               'This episode’s default music level (else the show’s): beds without gain or level, and "level auto", sit belowSpeechLU under the speech average; musicUpLU sets automatic beds in un-ducked [GAP]s. null clears it when updating.',
             ),
+          acceptMarkup: acceptMarkupInput
+            .nullable()
+            .optional()
+            .describe(
+              'Store a markup-lint acceptMarkup {lines, terms} on the episode (R6): generate_episode and request_line_retake let the findings it accepts through, with any per-call acceptMarkup. On an update it replaces the stored set without changing the revision; omit it to keep, null clears it. A repeated create keeps the stored set; change it later with set_episode_markup_overrides.',
+            ),
         })
         .strict(),
-      handler: (v, c) => {
+      handler: ({acceptMarkup, ...v}, c) => {
         if (v.episodeId !== undefined) {
           if (v.expectedRevision === undefined)
             throw new Invalid(
               'expectedRevision is required to update a draft (its current revision from get_episode).',
             );
           const updated = production.updateDraft(v);
+          if (acceptMarkup !== undefined) production.setMarkupOverrides(updated.id, mergeAccept(acceptMarkup));
           return withMarkup(updated, lintEpisode(markup, updated));
         }
         const missing = (['requestKey', 'showId', 'title', 'script'] as const).filter(k => v[k] === undefined);
@@ -1218,9 +1236,12 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} required to prepare a new episode.`,
           );
         if (v.expectedRevision !== undefined) throw new Invalid('expectedRevision applies only with episodeId.');
-        const nulls = (['adBreakGap', 'cues', 'duck', 'musicLevel'] as const).filter(k => v[k] === null);
+        const nulls = [
+          ...(['adBreakGap', 'cues', 'duck', 'musicLevel'] as const).filter(k => v[k] === null),
+          ...(acceptMarkup === null ? ['acceptMarkup'] : []),
+        ];
         if (nulls.length) throw new Invalid(`null clears ${nulls.join(', ')} only when updating a draft (episodeId).`);
-        const episode = production.prepare(v);
+        const episode = production.prepare(v, acceptMarkup ? mergeAccept(acceptMarkup) : undefined);
         // delete_episode lets an agent delete only episodes its own connection created.
         if (!c.owner && c.principal) production.recordCreator(episode.id, c.principal);
         return withMarkup(episode, lintEpisode(markup, episode));
@@ -1285,6 +1306,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         audioRevision: z.number().int(),
         markupFindings,
         markupSummary,
+        acceptMarkup: storedAcceptMarkup,
         creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
         showCreditLimit: z
           .number()
@@ -1580,6 +1602,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         estimateBasis: out({creditsPerByte: z.number(), source: z.string(), settledJobs: z.number().int()}),
         markupFindings,
         markupSummary,
+        acceptMarkup: storedAcceptMarkup,
       }),
       handler: async v => {
         const quote = await quoteEpisode(production, v.episodeId, {
@@ -1593,40 +1616,84 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'lint_script_markup',
       access: 'read',
-      scope: v => ({show: v.showId}),
+      scope: v =>
+        v.episodeId !== undefined
+          ? [{episode: v.episodeId}, ...(v.showId === undefined ? [] : [{show: v.showId}])]
+          : v.showId !== undefined
+            ? {show: v.showId}
+            : [],
       description:
-        'Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you.',
+        'Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you. Words joined by a dash (em, en or hyphen: Creeds—so) are judged one by one for names; hand respellings and dashed_unknown keep hyphenated tokens whole. With episodeId, the episode’s show is used and its stored acceptMarkup (acceptMarkup in the reply) is applied: accepted findings are marked accepted: true, and summary.blocking counts only the rest.',
       annotations: readOnly,
-      input: z.object({showId: uuid(), script: z.string().min(1).max(1000000)}).strict(),
+      input: z
+        .object({
+          showId: uuid().optional().describe('The show to lint against; optional with episodeId (must match it).'),
+          episodeId: uuid().optional().describe('Lint against this episode’s show and apply its stored acceptMarkup.'),
+          script: z.string().min(1).max(1000000),
+        })
+        .strict(),
       output: out({
         findings: markupFindings,
         summary: markupSummary,
+        acceptMarkup: storedAcceptMarkup,
         lines: z.array(
           out({id: z.string(), speaker: z.string(), text: z.string(), suggestedText: z.string().nullable()}),
         ),
         issues: z.array(z.string()).describe('Script parse issues (as prepare_episode reports them).'),
       }),
       handler: v => {
-        const show = production.show(v.showId),
+        if (v.episodeId === undefined && v.showId === undefined) throw new Invalid('Pass showId or episodeId.');
+        const episode = v.episodeId === undefined ? undefined : production.episode(v.episodeId);
+        if (episode && v.showId !== undefined && v.showId !== episode.show.id)
+          throw new Invalid('showId does not match the episode’s show. Omit it to use the episode’s.', {
+            code: 'show_mismatch',
+          });
+        const show = production.show(episode?.show.id ?? v.showId!),
           plan = parseScript(v.script),
           lines = plan.lines.map(l => ({
             ...l,
             provider: show.cast.find(c => c.name === l.speaker)?.provider ?? 'fish',
           })),
-          lint = lintLines(lines, markup.entries(show.id), show.renderWrapper);
+          lint = lintLines(
+            lines,
+            markup.entries(show.id),
+            show.renderWrapper,
+            episode ? markup.overrides(episode.id) : null,
+          );
         return {
           findings: lint.findings,
           summary: lint.summary,
+          acceptMarkup: lint.acceptMarkup,
           lines: plan.lines.map(l => ({...l, suggestedText: lint.suggestedText.get(l.id) ?? null})),
           issues: plan.issues,
         };
       },
     }),
     defineTool({
+      name: 'set_episode_markup_overrides',
+      access: 'generate',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Store an episode’s markup-lint acceptMarkup {lines, terms} (R6), replacing the stored set; repeating the call changes nothing. Works on drafts and generated episodes. generate_episode and request_line_retake then let the blocking findings it accepts (on those line ids, or whose term or text matches a term, case-insensitive) through for agents, together with any per-call acceptMarkup; lint_script_markup (with episodeId), prepare_episode, get_episode and quote_episode report them with accepted: true. An empty set clears it. Spends nothing. Returns the stored acceptMarkup and the episode’s markup lint with it applied.',
+      annotations: idempotent,
+      input: z.object({episodeId: uuid(), acceptMarkup: acceptMarkupInput}).strict(),
+      output: out({
+        episodeId: id(),
+        acceptMarkup: storedAcceptMarkup,
+        markupFindings,
+        markupSummary,
+      }),
+      handler: v => {
+        const acceptMarkup = production.setMarkupOverrides(v.episodeId, mergeAccept(v.acceptMarkup)),
+          lint = lintEpisode(markup, production.episode(v.episodeId));
+        return {episodeId: v.episodeId, acceptMarkup, markupFindings: lint.findings, markupSummary: lint.summary};
+      },
+    }),
+    defineTool({
       name: 'generate_episode',
       access: 'generate',
       scope: v => ({episode: v.episodeId}),
-      description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).`,
+      description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception; the episode's stored set (prepare_episode acceptMarkup, set_episode_markup_overrides) applies too, unioned with the call's. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).`,
       annotations: idempotent,
       input: z
         .object({
@@ -1656,9 +1723,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           gate: gated(c)
             ? (ep, lines) =>
                 assertMarkup(
-                  lintEpisode(markup, ep).findings,
+                  lintEpisode(markup, ep, undefined, v.acceptMarkup),
                   lines.map(l => l.id),
-                  v.acceptMarkup,
                 )
             : undefined,
         });

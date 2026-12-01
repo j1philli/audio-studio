@@ -201,11 +201,64 @@ test('blockingMarkup: accepted lines and terms pass; warnings never block', () =
   expect(blockingMarkup(r.findings, ['1', '2', '3']).map(f => [f.lineId, f.rule])).toEqual([
     ['1', 'name_unpicked'],
     ['2', 'lift_leading'],
-    // An unknown dashed token is also a name without a pick; the dashed_unknown warning itself never blocks.
+    // An unknown dashed token's capitalized word is also a name without a pick; the dashed_unknown warning
+    // itself never blocks.
     ['3', 'name_unpicked'],
   ]);
   expect(r.findings.filter(f => f.rule === 'dashed_unknown')).toHaveLength(1);
-  expect(blockingMarkup(r.findings, ['1', '2', '3'], {lines: ['2'], terms: ['teferi', 'KAH-ree']})).toEqual([]);
+  expect(blockingMarkup(r.findings, ['1', '2', '3'], {lines: ['2'], terms: ['teferi', 'KAH']})).toEqual([]);
   expect(blockingMarkup(r.findings, ['2'], {terms: ['Vraska']})).toEqual([]);
   expect(blockingMarkup(r.findings, ['1'], {lines: ['2']})).toHaveLength(1);
+});
+
+test('dash-joined words are split before the name check: each word is judged on its own', () => {
+  const names = (texts: string[], c: Parameters<typeof lintSpeechMarkup>[1] = ctx) =>
+    lint(texts, c)
+      .findings.filter(f => f.rule === 'name_unpicked')
+      .map(f => [f.lineId, f.text, f.term]);
+  const text = 'We kept the Creeds—so the night went on.';
+  const r = lint([text, 'We saw the Rig—the old one.', 'A word–word join.', 'We saw the Rig - the old one.']);
+  expect(r.findings.map(f => [f.lineId, f.rule, f.text, f.term])).toEqual([
+    ['1', 'name_unpicked', 'Creeds', 'Creeds'],
+    ['2', 'name_unpicked', 'Rig', 'Rig'],
+    ['4', 'name_unpicked', 'Rig', 'Rig'],
+  ]);
+  const creeds = r.findings[0];
+  expect(text.slice(creeds.start, creeds.end)).toBe('Creeds');
+  expect(r.summary.unpicked).toBe(2);
+  // The word after the dash is not a sentence start; a lowercase occurrence elsewhere still exempts a word.
+  expect(names(['It rained—Rig waited.', 'The rig was old.'])).toEqual([]);
+  expect(names(['They argued—so Creeds left.'])).toEqual([['1', 'Creeds', 'Creeds']]);
+  // A hyphen joins words too; a hyphenated name stays one name.
+  expect(names(['We kept the Creeds-so the night went on.'])).toEqual([['1', 'Creeds', 'Creeds']]);
+  expect(names(['Then Jean-Luc came.'])).toEqual([['1', 'Jean-Luc', 'Jean-Luc']]);
+  // A show term next to a dash is matched by itself: picked, so nothing; no pick, so flagged.
+  expect(names(['We waited for her—Vraska never came.'])).toEqual([]);
+  expect(names(['The plan—Niv-Mizzet again.'])).toEqual([['1', 'Niv-Mizzet', 'Niv-Mizzet']]);
+});
+
+test('a real name next to an em dash is still flagged without a pick', () => {
+  const r = lint(['We waited for her —Vraska never came.', 'We waited for her—Vraska never came.'], {entries: []});
+  expect(r.findings.map(f => [f.lineId, f.rule, f.text])).toEqual([
+    ['1', 'name_unpicked', 'Vraska'],
+    ['2', 'name_unpicked', 'Vraska'],
+  ]);
+  expect(r.findings[1].start).toBe('We waited for her—'.length);
+});
+
+test('hand respellings and dashed_unknown keep whole hyphenated tokens; em/en dashes split them', () => {
+  const r = lint(['We met OO-gin at dawn.', 'Then—OO-gin left.', "Outside Bell-er-in's house.", 'It was–KAH-ree.']);
+  expect(r.findings.map(f => [f.lineId, f.rule, f.text])).toEqual([
+    ['1', 'hand_respelling', 'OO-gin'],
+    ['2', 'hand_respelling', 'OO-gin'],
+    ['3', 'hand_respelling', "Bell-er-in's"],
+    ['4', 'dashed_unknown', 'KAH-ree'],
+    ['4', 'name_unpicked', 'KAH'],
+  ]);
+  expect(r.suggestions.map(s => s.suggestedText)).toEqual([
+    'We met Ugin at dawn.',
+    'Then—Ugin left.',
+    "Outside Beleren's house.",
+  ]);
+  expect(lint(['It was a well-known thing—a day-to-day one–really.']).findings).toEqual([]);
 });

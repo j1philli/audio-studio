@@ -1426,7 +1426,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).",
+    "description": "Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception; the episode's stored set (prepare_episode acceptMarkup, set_episode_markup_overrides) applies too, unioned with the call's. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1731,7 +1731,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (\`reserved\`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback (each note’s lineId and empty, for a bare tap with no comment; feedbackCounts and feedbackEmptyClusters summarize them; commentedOnly lists only the notes with a comment), speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents.",
+    "description": "Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (\`reserved\`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback (each note’s lineId and empty, for a bare tap with no comment; feedbackCounts and feedbackEmptyClusters summarize them; commentedOnly lists only the notes with a comment), speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1754,6 +1754,28 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "anyOf": [
         {
           "properties": {
+            "acceptMarkup": {
+              "description": "The episode’s stored acceptMarkup (empty lists when none): blocking findings on these line ids, or with these terms (case-insensitive), are accepted.",
+              "properties": {
+                "lines": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+                "terms": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              },
+              "required": [
+                "lines",
+                "terms",
+              ],
+              "type": "object",
+            },
             "adBreaks": {
               "description": "Ad breaks as point markers (seconds), for mid-roll timestamps; at is null until every line has audio. They are not chapters.",
               "items": {
@@ -2141,6 +2163,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "description": "Markup lint findings (R6), offsets into the authored line text; see lint_script_markup.",
               "items": {
                 "properties": {
+                  "accepted": {
+                    "const": true,
+                    "description": "A blocking finding the acceptMarkup applied lets through: reported, never blocks.",
+                    "type": "boolean",
+                  },
                   "end": {
                     "type": "integer",
                   },
@@ -2201,8 +2228,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "array",
             },
             "markupSummary": {
-              "description": "Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings, warnings.",
+              "description": "Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings not accepted, blocking findings accepted by acceptMarkup, warnings.",
               "properties": {
+                "accepted": {
+                  "type": "integer",
+                },
                 "blocking": {
                   "type": "integer",
                 },
@@ -2240,6 +2270,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 "handRespellings",
                 "unpicked",
                 "blocking",
+                "accepted",
                 "warnings",
               ],
               "type": "object",
@@ -2763,6 +2794,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "audioRevision",
             "markupFindings",
             "markupSummary",
+            "acceptMarkup",
             "creditLimit",
             "showCreditLimit",
             "remaining",
@@ -4637,22 +4669,27 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you.",
+    "description": "Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you. Words joined by a dash (em, en or hyphen: Creeds—so) are judged one by one for names; hand respellings and dashed_unknown keep hyphenated tokens whole. With episodeId, the episode’s show is used and its stored acceptMarkup (acceptMarkup in the reply) is applied: accepted findings are marked accepted: true, and summary.blocking counts only the rest.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "episodeId": {
+          "description": "Lint against this episode’s show and apply its stored acceptMarkup.",
+          "format": "uuid",
+          "type": "string",
+        },
         "script": {
           "maxLength": 1000000,
           "minLength": 1,
           "type": "string",
         },
         "showId": {
+          "description": "The show to lint against; optional with episodeId (must match it).",
           "format": "uuid",
           "type": "string",
         },
       },
       "required": [
-        "showId",
         "script",
       ],
       "type": "object",
@@ -4662,10 +4699,37 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "anyOf": [
         {
           "properties": {
+            "acceptMarkup": {
+              "description": "The episode’s stored acceptMarkup (empty lists when none): blocking findings on these line ids, or with these terms (case-insensitive), are accepted.",
+              "properties": {
+                "lines": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+                "terms": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              },
+              "required": [
+                "lines",
+                "terms",
+              ],
+              "type": "object",
+            },
             "findings": {
               "description": "Markup lint findings (R6), offsets into the authored line text; see lint_script_markup.",
               "items": {
                 "properties": {
+                  "accepted": {
+                    "const": true,
+                    "description": "A blocking finding the acceptMarkup applied lets through: reported, never blocks.",
+                    "type": "boolean",
+                  },
                   "end": {
                     "type": "integer",
                   },
@@ -4766,8 +4830,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "array",
             },
             "summary": {
-              "description": "Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings, warnings.",
+              "description": "Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings not accepted, blocking findings accepted by acceptMarkup, warnings.",
               "properties": {
+                "accepted": {
+                  "type": "integer",
+                },
                 "blocking": {
                   "type": "integer",
                 },
@@ -4805,6 +4872,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 "handRespellings",
                 "unpicked",
                 "blocking",
+                "accepted",
                 "warnings",
               ],
               "type": "object",
@@ -4813,6 +4881,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           "required": [
             "findings",
             "summary",
+            "acceptMarkup",
             "lines",
             "issues",
           ],
@@ -6720,10 +6789,43 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "name": "match_music_levels",
   },
   {
-    "description": "Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); episodes prepared since round 6 (loopLayout 2; earlier episodes keep their layout) crossfade a loop region of 16 s or more over min(4, region/3) s instead, and move each seam up to min(15 s, 15% of the region) earlier so the crossfade’s middle falls in a gap of at least 0.4 s between lines ([GAP]s first; with none, the seam stays and keeps the longer crossfade), reported in get_episode musicLevels[].loop.joins; "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (\`reserved\`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings; every later quote, generation and retake uses the show’s current picks and refreshes this copy. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. Next: fix issues, then generate_episode with the returned id and revision.",
+    "description": "Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); episodes prepared since round 6 (loopLayout 2; earlier episodes keep their layout) crossfade a loop region of 16 s or more over min(4, region/3) s instead, and move each seam up to min(15 s, 15% of the region) earlier so the crossfade’s middle falls in a gap of at least 0.4 s between lines ([GAP]s first; with none, the seam stays and keeps the longer crossfade), reported in get_episode musicLevels[].loop.joins; "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (\`reserved\`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings; every later quote, generation and retake uses the show’s current picks and refreshes this copy. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block. Next: fix issues, then generate_episode with the returned id and revision.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "acceptMarkup": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "description": "Let a deliberate markup exception through the markup_lint refusal, by line id or by term. Findings stay reported.",
+              "properties": {
+                "lines": {
+                  "description": "Line ids whose blocking findings to accept.",
+                  "items": {
+                    "maxLength": 20,
+                    "type": "string",
+                  },
+                  "maxItems": 2000,
+                  "type": "array",
+                },
+                "terms": {
+                  "description": "Terms (a finding’s term or text, case-insensitive) whose blocking findings to accept.",
+                  "items": {
+                    "maxLength": 160,
+                    "type": "string",
+                  },
+                  "maxItems": 500,
+                  "type": "array",
+                },
+              },
+              "type": "object",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "Store a markup-lint acceptMarkup {lines, terms} on the episode (R6): generate_episode and request_line_retake let the findings it accepts through, with any per-call acceptMarkup. On an update it replaces the stored set without changing the revision; omit it to keep, null clears it. A repeated create keeps the stored set; change it later with set_episode_markup_overrides.",
+        },
         "adBreakGap": {
           "anyOf": [
             {
@@ -7864,7 +7966,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "idempotentHint": true,
       "readOnlyHint": true,
     },
-    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send; identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents.",
+    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send; identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7912,6 +8014,28 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "anyOf": [
         {
           "properties": {
+            "acceptMarkup": {
+              "description": "The episode’s stored acceptMarkup (empty lists when none): blocking findings on these line ids, or with these terms (case-insensitive), are accepted.",
+              "properties": {
+                "lines": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+                "terms": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              },
+              "required": [
+                "lines",
+                "terms",
+              ],
+              "type": "object",
+            },
             "alreadyGenerated": {
               "description": "Lines already queued or generated (not quoted).",
               "type": "integer",
@@ -8008,6 +8132,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "description": "Markup lint findings (R6), offsets into the authored line text; see lint_script_markup.",
               "items": {
                 "properties": {
+                  "accepted": {
+                    "const": true,
+                    "description": "A blocking finding the acceptMarkup applied lets through: reported, never blocks.",
+                    "type": "boolean",
+                  },
                   "end": {
                     "type": "integer",
                   },
@@ -8068,8 +8197,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "array",
             },
             "markupSummary": {
-              "description": "Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings, warnings.",
+              "description": "Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings not accepted, blocking findings accepted by acceptMarkup, warnings.",
               "properties": {
+                "accepted": {
+                  "type": "integer",
+                },
                 "blocking": {
                   "type": "integer",
                 },
@@ -8107,6 +8239,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 "handRespellings",
                 "unpicked",
                 "blocking",
+                "accepted",
                 "warnings",
               ],
               "type": "object",
@@ -8184,6 +8317,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "estimateBasis",
             "markupFindings",
             "markupSummary",
+            "acceptMarkup",
           ],
           "type": "object",
         },
@@ -8753,7 +8887,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through. Next: poll list_line_takes.",
+    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -9986,6 +10120,224 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
   },
   {
     "annotations": {
+      "idempotentHint": true,
+    },
+    "description": "Store an episode’s markup-lint acceptMarkup {lines, terms} (R6), replacing the stored set; repeating the call changes nothing. Works on drafts and generated episodes. generate_episode and request_line_retake then let the blocking findings it accepts (on those line ids, or whose term or text matches a term, case-insensitive) through for agents, together with any per-call acceptMarkup; lint_script_markup (with episodeId), prepare_episode, get_episode and quote_episode report them with accepted: true. An empty set clears it. Spends nothing. Returns the stored acceptMarkup and the episode’s markup lint with it applied.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptMarkup": {
+          "additionalProperties": false,
+          "description": "Let a deliberate markup exception through the markup_lint refusal, by line id or by term. Findings stay reported.",
+          "properties": {
+            "lines": {
+              "description": "Line ids whose blocking findings to accept.",
+              "items": {
+                "maxLength": 20,
+                "type": "string",
+              },
+              "maxItems": 2000,
+              "type": "array",
+            },
+            "terms": {
+              "description": "Terms (a finding’s term or text, case-insensitive) whose blocking findings to accept.",
+              "items": {
+                "maxLength": 160,
+                "type": "string",
+              },
+              "maxItems": 500,
+              "type": "array",
+            },
+          },
+          "type": "object",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+        "acceptMarkup",
+      ],
+      "type": "object",
+    },
+    "name": "set_episode_markup_overrides",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "acceptMarkup": {
+              "description": "The episode’s stored acceptMarkup (empty lists when none): blocking findings on these line ids, or with these terms (case-insensitive), are accepted.",
+              "properties": {
+                "lines": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+                "terms": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              },
+              "required": [
+                "lines",
+                "terms",
+              ],
+              "type": "object",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "markupFindings": {
+              "description": "Markup lint findings (R6), offsets into the authored line text; see lint_script_markup.",
+              "items": {
+                "properties": {
+                  "accepted": {
+                    "const": true,
+                    "description": "A blocking finding the acceptMarkup applied lets through: reported, never blocks.",
+                    "type": "boolean",
+                  },
+                  "end": {
+                    "type": "integer",
+                  },
+                  "fix": {
+                    "type": "string",
+                  },
+                  "fixable": {
+                    "type": "boolean",
+                  },
+                  "level": {
+                    "enum": [
+                      "block",
+                      "warn",
+                    ],
+                    "type": "string",
+                  },
+                  "lineId": {
+                    "type": "string",
+                  },
+                  "message": {
+                    "type": "string",
+                  },
+                  "rule": {
+                    "type": "string",
+                  },
+                  "source": {
+                    "enum": [
+                      "authored",
+                      "sent",
+                    ],
+                    "type": "string",
+                  },
+                  "start": {
+                    "type": "integer",
+                  },
+                  "term": {
+                    "type": "string",
+                  },
+                  "text": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "lineId",
+                  "rule",
+                  "level",
+                  "start",
+                  "end",
+                  "text",
+                  "term",
+                  "source",
+                  "fixable",
+                  "message",
+                  "fix",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "markupSummary": {
+              "description": "Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings not accepted, blocking findings accepted by acceptMarkup, warnings.",
+              "properties": {
+                "accepted": {
+                  "type": "integer",
+                },
+                "blocking": {
+                  "type": "integer",
+                },
+                "handRespellings": {
+                  "type": "integer",
+                },
+                "leading": {
+                  "type": "integer",
+                },
+                "liftTokens": {
+                  "type": "integer",
+                },
+                "lines": {
+                  "type": "integer",
+                },
+                "tagged": {
+                  "type": "integer",
+                },
+                "unpicked": {
+                  "type": "integer",
+                },
+                "warnings": {
+                  "type": "integer",
+                },
+                "withLifts": {
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "lines",
+                "tagged",
+                "withLifts",
+                "liftTokens",
+                "leading",
+                "handRespellings",
+                "unpicked",
+                "blocking",
+                "accepted",
+                "warnings",
+              ],
+              "type": "object",
+            },
+          },
+          "required": [
+            "episodeId",
+            "acceptMarkup",
+            "markupFindings",
+            "markupSummary",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
       "readOnlyHint": true,
     },
     "description": "Owner-only legacy tool: direct Fish speech jobs and the owner’s Fish credit limit (budget).",
@@ -10053,6 +10405,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_show",
     "search_fish_voices",
     "select_show_pronunciation",
+    "set_episode_markup_overrides",
   ],
   "owner": [
     "add_review_note",
@@ -10126,6 +10479,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_show",
     "search_fish_voices",
     "select_show_pronunciation",
+    "set_episode_markup_overrides",
     "trial_status",
   ],
   "propose": [
@@ -10237,6 +10591,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_show",
     "search_fish_voices",
     "select_show_pronunciation",
+    "set_episode_markup_overrides",
   ],
   "read": [
     "audit_episode_audio",
@@ -10327,6 +10682,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_show",
     "search_fish_voices",
     "select_show_pronunciation",
+    "set_episode_markup_overrides",
   ],
   "read+propose": [
     "add_review_note",
@@ -10437,6 +10793,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_show",
     "search_fish_voices",
     "select_show_pronunciation",
+    "set_episode_markup_overrides",
   ],
 }
 `;
@@ -10514,6 +10871,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "save_show": "generate",
   "search_fish_voices": "read",
   "select_show_pronunciation": "generate",
+  "set_episode_markup_overrides": "generate",
   "trial_status": "owner",
 }
 `;
