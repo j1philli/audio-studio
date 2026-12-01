@@ -2630,6 +2630,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   },
                   "type": "array",
                 },
+                "unavailable": {
+                  "description": "Set when the guard could not be computed this time; the call itself still succeeds.",
+                  "type": "string",
+                },
                 "warnings": {
                   "items": {
                     "properties": {
@@ -4992,6 +4996,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                     "type": "object",
                   },
                   "type": "array",
+                },
+                "unavailable": {
+                  "description": "Set when the guard could not be computed this time; the call itself still succeeds.",
+                  "type": "string",
                 },
                 "warnings": {
                   "items": {
@@ -8715,6 +8723,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                     "type": "object",
                   },
                   "type": "array",
+                },
+                "unavailable": {
+                  "description": "Set when the guard could not be computed this time; the call itself still succeeds.",
+                  "type": "string",
                 },
                 "warnings": {
                   "items": {

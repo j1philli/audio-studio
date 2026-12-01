@@ -423,7 +423,12 @@ export class Production {
    * show's last musicReuseWindow other episodes. Reported, never blocking.
    */
   musicReuse(episodeId: string, script?: string): MusicReuse {
-    const episode = this.stored(episodeId);
+    let episode: Episode;
+    try {
+      episode = this.stored(episodeId);
+    } catch (error) {
+      return {window: 0, warnings: [], previous: [], unavailable: (error as Error).message};
+    }
     return this.musicUsage.reuse({
       showId: episode.show.id,
       episodeId,

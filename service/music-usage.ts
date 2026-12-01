@@ -92,6 +92,8 @@ export type MusicReuse = {
   warnings: MusicReuseWarning[];
   /** The previous episodes checked (each version group's latest record), oldest first. */
   previous: {episodeId: string; title: string; created: number}[];
+  /** Set when the guard could not be computed (it never blocks). */
+  unavailable?: string;
 };
 export type MusicUse = {
   showId: string;
@@ -163,7 +165,24 @@ export class MusicUsage {
    * back from its own place in show order and skips its own group; a new script looks at every episode, skipping
    * the group of `title` when one is given. Never throws for music it cannot resolve.
    */
+  /**
+   * Never throws: the guard only ever warns, so a failure to compute it (an unreadable row, a library error)
+   * reports `unavailable` instead of failing the prepare, lint or read that asked.
+   */
   reuse(input: {showId: string; script?: string; cues?: unknown[]; episodeId?: string; title?: string}): MusicReuse {
+    try {
+      return this.reuseUnchecked(input);
+    } catch (error) {
+      return {window: 0, warnings: [], previous: [], unavailable: (error as Error)?.message ?? 'unavailable'};
+    }
+  }
+  private reuseUnchecked(input: {
+    showId: string;
+    script?: string;
+    cues?: unknown[];
+    episodeId?: string;
+    title?: string;
+  }): MusicReuse {
     const window = this.windowOf(input.showId);
     if (window <= 0) return {window: 0, warnings: [], previous: []};
     // The library is read once per call (its rows carry peaks and envelopes).

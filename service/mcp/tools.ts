@@ -230,6 +230,10 @@ const musicReuse = out({
   previous: z
     .array(out({episodeId: id(), title: z.string(), created: timestamp()}))
     .describe('The previous episodes checked, oldest first (each re-prepared title once, as its latest record).'),
+  unavailable: z
+    .string()
+    .optional()
+    .describe('Set when the guard could not be computed this time; the call itself still succeeds.'),
 }).describe(
   'Recently used music (R6), never blocking: tracks in this script used in the show’s last musicReuseWindow other episodes.',
 );

@@ -569,3 +569,17 @@ function memory() {
   } as unknown as Store;
   return {files, storage, store};
 }
+
+test('the guard never fails the call that asked: an error reports unavailable instead', () => {
+  const {MusicUsage} = require('./music-usage');
+  const usage = Object.create(MusicUsage.prototype);
+  usage.reuseUnchecked = () => {
+    throw new Error('boom');
+  };
+  expect(usage.reuse({showId: '00000000-0000-4000-8000-000000000001', script: 'A: hi'})).toEqual({
+    window: 0,
+    warnings: [],
+    previous: [],
+    unavailable: 'boom',
+  });
+});
