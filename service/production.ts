@@ -12,7 +12,9 @@ import {type Fish, unpack} from './fish';
 import {
   cueLevel,
   episodeProject,
+  LOOP_LAYOUT,
   type CueLevel,
+  type LoopJoin,
   type MusicCueReport,
   type MusicUpReport,
   type PeakReport,
@@ -227,6 +229,11 @@ export type Episode = {
   musicRefs?: Record<string, string>;
   /** This episode's default music level (else the show's). */
   musicLevel?: MusicLevelDefaults;
+  /**
+   * Round 6: the loop layout this episode was prepared with. 2 crossfades long loop seams in line gaps;
+   * absent (every earlier episode) keeps the old layout, so retake carry-over never meets a re-laid bed.
+   */
+  loopLayout?: number;
 };
 const noteSeqKey = (episode: string) => `episode-notes-seq:${episode}`;
 const listeningKey = (episode: string) => `episode-listening:${episode}`;
@@ -745,6 +752,7 @@ export class Production {
       ...(input.cues === undefined ? {} : {cues: input.cues}),
       ...(input.duck === undefined ? {} : {duck: defaultDuck(input.duck)}),
       ...(input.musicLevel === undefined ? {} : {musicLevel: input.musicLevel}),
+      loopLayout: LOOP_LAYOUT,
     };
     this.store.db.query('INSERT INTO episodes VALUES (?,?,?)').run(ep.id, ep.requestKey, JSON.stringify(ep));
     this.store.event(ep.id, 'episode_prepared');
@@ -800,6 +808,7 @@ export class Production {
           musicRefs: _m,
           id: _i,
           requestKey: _k,
+          loopLayout: _l,
           ...was
         } = stored;
         const same = stableJSON(content) === stableJSON(was);
@@ -831,6 +840,7 @@ export class Production {
           ...(content.cues === undefined ? {} : {cues: content.cues}),
           ...(content.duck === undefined ? {} : {duck: content.duck}),
           ...(content.musicLevel === undefined ? {} : {musicLevel: content.musicLevel}),
+          ...(stored.loopLayout === undefined ? {} : {loopLayout: stored.loopLayout}),
         };
         this.store.db.query('UPDATE episodes SET data=? WHERE id=?').run(JSON.stringify(next), next.id);
         this.store.event(next.id, 'episode_updated');
@@ -1075,7 +1085,7 @@ export class Production {
     ref: string;
     action: string;
     trackId: string | null;
-    loop: LoopChoice | null;
+    loop: (LoopChoice & {joins?: LoopJoin[]}) | null;
     musicUps: MusicUpReport[];
     peak: PeakReport | null;
   } & CueLevel)[] {

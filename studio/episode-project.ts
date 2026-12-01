@@ -136,6 +136,8 @@ const manifest = z
       .min(1)
       .max(2000),
     adBreakGap: z.number().min(0).max(30).nullish(),
+    /** Round 6: 2 (episodes prepared since) lays loop seams out in line gaps; absent or 1 keeps the old layout. */
+    loopLayout: z.number().int().min(1).nullish(),
     cues: z.array(cue).max(2000).optional(),
     music: z.array(musicItem).max(200).optional(),
   })
@@ -143,6 +145,11 @@ const manifest = z
 /**
  * Default levels for cued music: beds sit under speech; one-shots play near full scale. A looping bed splices
  * each loop seam with a `loopCrossfade`-second equal-power crossfade.
+ *
+ * Round 6, new layouts only (`loopLayout` 2): a loop region of `longLoopRegion` s or more crossfades over
+ * min(`longLoopCrossfade`, region / 3) s, and each seam moves up to min(`seamWindow` s, `seamWindowShare` of the
+ * region) earlier, to the latest point where the crossfade's middle is in a gap of at least `seamGap` s between
+ * voice clips (a [GAP] first). An explicit `loop xfade` sets the crossfade either way.
  */
 export const CUE_MUSIC_DEFAULTS = {
   bedGain: 0.3,
@@ -151,6 +158,26 @@ export const CUE_MUSIC_DEFAULTS = {
   bedFadeOut: 3,
   trimmedFadeOut: 1,
   loopCrossfade: 0.25,
+  longLoopRegion: 16,
+  longLoopCrossfade: 4,
+  seamWindow: 15,
+  seamWindowShare: 0.15,
+  seamGap: 0.4,
+};
+/** The loop layout `prepare_episode` records on new episodes (round 6). Episodes without one keep layout 1. */
+export const LOOP_LAYOUT = 2;
+/** One loop seam of a placed bed (round 6): clip `from` crossfades into clip `to` from `at` (episode seconds). */
+export type LoopJoin = {
+  from: string;
+  to: string;
+  at: number;
+  crossfade: number;
+  /** The crossfade's middle sits in a line gap by the layout's choice (new layouts); false: the arithmetic seam. */
+  snapped: boolean;
+  /** Seconds the seam moved earlier to reach that gap (0 when it was already in one, or kept). */
+  moved: number;
+  /** The spoken line playing at the crossfade's middle, or null. */
+  underLine: string | null;
 };
 type MusicCueFields = NonNullable<z.infer<typeof cue>['music']>;
 /** What decides one music cue's gain: a fixed gain, or a level from measured loudness. */
@@ -240,7 +267,8 @@ export type PeakReport = {
 /** What the layout decided for one music cue (round 4), by the cue's index in the manifest's cues. */
 export type MusicCueReport = {
   level: CueLevel;
-  loop: LoopChoice | null;
+  /** A bed's loop region and (round 6) its placed seams. */
+  loop: (LoopChoice & {joins?: LoopJoin[]}) | null;
   musicUps: MusicUpReport[];
   peak: PeakReport | null;
 };
@@ -297,6 +325,53 @@ function sourceRegion(m: {inPoint?: number; outPoint?: number; ref: string}, dur
   return {inPoint, available: outPoint - inPoint};
 }
 /**
+ * Round 6: the clock offset of each loop piece of a new layout. Each seam starts at its arithmetic place (the
+ * previous piece's end minus the crossfade) and moves up to the window earlier, to the latest point whose
+ * crossfade middle falls in a [GAP] (`marked`) or, failing that, in another gap of at least `seamGap` s between
+ * voice clips (`voice`, merged, on the bed's clock), at least `seamGap / 2` from the gap's edges. With no gap in
+ * the window the seam keeps its place.
+ */
+function seamPlan(
+  span: number,
+  available: number,
+  seam: number,
+  voice: [number, number][],
+  marked: [number, number][],
+): {offset: number; snapped: boolean; moved: number}[] {
+  const {seamWindow, seamWindowShare, seamGap} = CUE_MUSIC_DEFAULTS,
+    window = Math.min(seamWindow, seamWindowShare * available),
+    wide = (list: [number, number][]) => list.filter(([a, b]) => b - a >= seamGap - 1e-9),
+    open: [number, number][] = [];
+  let free = 0;
+  for (const [a, b] of voice) {
+    if (a > free) open.push([free, a]);
+    free = Math.max(free, b);
+  }
+  if (free < span) open.push([free, span]);
+  const gaps = [wide(marked), wide(open)],
+    plan = [{offset: 0, snapped: false, moved: 0}];
+  for (let offset = 0; offset + available < span - 1e-9; ) {
+    const nominal = offset + available - seam,
+      hi = nominal + seam / 2,
+      lo = hi - window,
+      // The middle stays half the minimum gap inside it (the centre of a gap that is only that long).
+      latest = (list: [number, number][]) => {
+        let best: number | null = null;
+        for (const [a, b] of list) {
+          const margin = Math.min(seamGap / 2, (b - a) / 2),
+            middle = Math.min(b - margin, hi);
+          if (middle >= Math.max(a + margin, lo) - 1e-9 && (best === null || middle > best)) best = middle;
+        }
+        return best;
+      },
+      middle = latest(gaps[0]) ?? latest(gaps[1]),
+      next = middle === null ? nominal : Math.min(nominal, middle - seam / 2);
+    plan.push({offset: next, snapped: middle !== null, moved: ROUND(nominal - next)});
+    offset = next;
+  }
+  return plan;
+}
+/**
  * Lays an episode out: each spoken line, the pause between lines, and the script's cues. A [PAUSE n] cue
  * replaces the episode pause at its seam; a [GAP n] inserts n seconds of true silence (nothing is placed
  * there; a playing bed continues un-ducked) and marks its start. A seam with an ad break uses the break's
@@ -348,6 +423,20 @@ export function episodeProject(value: unknown, owner?: string, report?: MusicCue
         h.open.moves.push({at: ROUND(Math.max(h.from, time - h.open.start)), gainDb: 0, ramp: h.back});
     }
   };
+  /** Round 6: the spoken clips laid out so far over episode [from, to], merged, on that span's clock. */
+  const voiceSpans = (from: number, to: number) => {
+    const spans: [number, number][] = [];
+    for (const s of segments
+      .filter(s => (s.role === undefined || s.role === 'speech') && s.gain > 0 && s.end > from && s.start < to)
+      .sort((a, b) => a.start - b.start)) {
+      const a = s.start - from,
+        b = s.end - from,
+        last = spans.at(-1);
+      if (last && a <= last[1] + 1e-9) last[1] = Math.max(last[1], b);
+      else spans.push([a, b]);
+    }
+    return spans;
+  };
   /**
    * Round 4 music-ups: through each un-ducked [GAP] a bed plays, a volume move that puts the part of the track
    * heard there at the bed's music-up level (LU against the speech average). It ramps up from the gap's start and
@@ -366,22 +455,32 @@ export function episodeProject(value: unknown, owner?: string, report?: MusicCue
       available: number;
       gain: number;
       track: {envelope?: z.infer<typeof trackEnvelope> | null};
+      /** New layouts (round 6): each piece's clock offset, which a snapped seam makes uneven. */
+      offsets?: number[];
     },
   ): {points: AutomationPoint[]; report: MusicUpReport}[] => {
     const targetLU = musicUpLevel(m, true, levelDefaults),
       gaps = bedGaps.get(m) ?? [];
     if (targetLU === undefined || !gaps.length) return [];
-    const {span, step, pieces, inPoint, available, gain, track} = placement,
+    const {span, step, pieces, inPoint, available, gain, track, offsets} = placement,
       speech = ep.speechLoudness ?? null,
       gainDb = gain > 0 ? 20 * Math.log10(gain) : null,
       // The source spans a stretch of the bed's clock plays (each loop piece maps clock to source).
       sources = (from: number, to: number) => {
         const spans: [number, number][] = [];
-        for (let i = Math.max(0, Math.floor(from / step)); i < pieces && i * step < to; i++) {
-          const a = Math.max(from, i * step),
-            b = Math.min(to, i * step + (i === pieces - 1 ? available : step));
-          if (b > a) spans.push([inPoint + a - i * step, inPoint + b - i * step]);
-        }
+        // Each piece is heard from its clock offset until the next one starts (the last, to its end).
+        if (offsets)
+          for (const [i, o] of offsets.entries()) {
+            const a = Math.max(from, o),
+              b = Math.min(to, i === offsets.length - 1 ? o + available : offsets[i + 1]);
+            if (b > a) spans.push([inPoint + a - o, inPoint + b - o]);
+          }
+        else
+          for (let i = Math.max(0, Math.floor(from / step)); i < pieces && i * step < to; i++) {
+            const a = Math.max(from, i * step),
+              b = Math.min(to, i * step + (i === pieces - 1 ? available : step));
+            if (b > a) spans.push([inPoint + a - i * step, inPoint + b - i * step]);
+          }
         return spans;
       };
     return gaps.flatMap(g => {
@@ -468,13 +567,32 @@ export function episodeProject(value: unknown, owner?: string, report?: MusicCue
         m.fadeOut ??
         (bed ? CUE_MUSIC_DEFAULTS.bedFadeOut : trimmed ? CUE_MUSIC_DEFAULTS.trimmedFadeOut : 0),
       ducking = m.duck === undefined ? (bed ? {...bedDuck} : undefined) : (m.duck ?? undefined),
+      looping = bed && span > available + 1e-9,
+      // Round 6: episodes prepared since record loopLayout 2; every earlier episode keeps the layout it had.
+      newLayout = (ep.loopLayout ?? 1) >= LOOP_LAYOUT,
       // Loop seams: each piece after the first starts `seam` seconds before the previous one ends.
-      seam =
-        bed && span > available + 1e-9
-          ? Math.min(m.loopCrossfade ?? CUE_MUSIC_DEFAULTS.loopCrossfade, available / 2)
-          : 0,
+      seam = looping
+        ? Math.min(
+            m.loopCrossfade ??
+              (newLayout && available >= CUE_MUSIC_DEFAULTS.longLoopRegion
+                ? Math.min(CUE_MUSIC_DEFAULTS.longLoopCrossfade, available / 3)
+                : CUE_MUSIC_DEFAULTS.loopCrossfade),
+            available / 2,
+          )
+        : 0,
       step = available - seam,
-      pieces = span > available + 1e-9 ? 1 + Math.ceil((span - available) / step - 1e-9) : 1,
+      // New layouts move each seam back into a line gap, so the pieces' offsets come from the lines under the bed.
+      plan =
+        looping && newLayout
+          ? seamPlan(
+              span,
+              available,
+              seam,
+              voiceSpans(start, end),
+              (bedGaps.get(m) ?? []).map(g => [g.at, g.at + g.seconds] as [number, number]),
+            )
+          : null,
+      pieces = plan ? plan.length : looping ? 1 + Math.ceil((span - available) / step - 1e-9) : 1,
       byTime = (list: AutomationPoint[]) =>
         list
           .map((p, i) => [p, i] as const)
@@ -482,14 +600,25 @@ export function episodeProject(value: unknown, owner?: string, report?: MusicCue
           .map(([p]) => p),
       // The cue's own automation, then the swells and dips cued while it played (stable by time).
       cued = byTime([...(m.automation ?? []), ...moves]),
-      ups = bed ? musicUps(m, cued, {span, step, pieces, inPoint, available, gain, track}) : [],
+      ups = bed
+        ? musicUps(m, cued, {
+            span,
+            step,
+            pieces,
+            inPoint,
+            available,
+            gain,
+            track,
+            ...(plan ? {offsets: plan.map(p => p.offset)} : {}),
+          })
+        : [],
       automation = byTime([...cued, ...ups.flatMap(u => u.points)])
         .filter(p => p.at < span)
         .slice(0, MAX_AUTOMATION_POINTS),
       placed: Segment[] = [];
     for (let i = 0; i < pieces; i++) {
-      const offset = i * step,
-        length = Math.min(available, span - offset);
+      const offset = plan ? plan[i].offset : i * step,
+        length = Math.min(available, (plan && i < pieces - 1 ? plan[i + 1].offset + seam : span) - offset);
       if (length < 0.05) break;
       const mix: ClipMix = {
         fadeIn: Math.min(fadeIn, span),
@@ -530,7 +659,27 @@ export function episodeProject(value: unknown, owner?: string, report?: MusicCue
     if (report && index !== undefined)
       report[index] = {
         level,
-        loop,
+        // Round 6: each seam as placed, and the line (if any) playing at its crossfade's middle.
+        loop: loop
+          ? {
+              ...loop,
+              joins: placed.slice(1).map((piece, i) => {
+                const middle = piece.start + seam / 2;
+                return {
+                  from: placed[i].id,
+                  to: piece.id,
+                  at: piece.start,
+                  crossfade: ROUND(seam),
+                  snapped: plan?.[i + 1].snapped ?? false,
+                  moved: plan?.[i + 1].moved ?? 0,
+                  underLine:
+                    segments.find(
+                      s => (s.role === undefined || s.role === 'speech') && s.start < middle && s.end > middle,
+                    )?.id ?? null,
+                };
+              }),
+            }
+          : loop,
         musicUps: ups.map(u => ({...u.report, at: ROUND(start + u.report.at)})),
         peak: placedPeak(placed, track, automation),
       };

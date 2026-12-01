@@ -886,6 +886,19 @@ export class Renders {
     const artifacts = row.result ? ((JSON.parse(row.result) as Result).artifacts ?? []) : [];
     return artifacts.every(a => existsSync(join(this.assetDir(row), a.name)));
   }
+  /**
+   * The project a render's source laid out (round 6 audit findings): the cloud version, else the generated
+   * audio's layout. Null when it can no longer be read.
+   */
+  sourceProject(episode: string, version: string | null): Project | null {
+    try {
+      if (version) return currentProject(openDocument(this.deps.sync.versions.get(version).snapshot.document));
+      const ep = this.deps.production.episode(episode);
+      return ep.status === 'ready_for_review' ? episodeProject(ep) : null;
+    } catch {
+      return null;
+    }
+  }
   /** The finished file and frozen plan of a render (W12 audio audits), or null when unknown. */
   info(id: string) {
     const row = this.row(id);

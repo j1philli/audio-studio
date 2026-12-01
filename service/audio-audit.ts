@@ -12,7 +12,8 @@
 import {open} from 'node:fs/promises';
 import type {Store} from './store';
 import type {RenderCaller, Renders} from './renders';
-import type {RenderPlan} from '../studio/mix-controls';
+import {MAX_SPLICE, type RenderPlan} from '../studio/mix-controls';
+import type {Project} from '../studio/model';
 import {Conflict, Invalid} from './errors';
 import {log} from './log';
 import {defineTool, out, sha256, uuid as uuidArg, z, type ToolDefinition} from './mcp/registry';
@@ -50,7 +51,15 @@ export const AUDIT_SETTINGS = {
 } as const;
 
 export type AuditFinding = {
-  kind: 'duplicate' | 'click' | 'crackle' | 'clipping' | 'dropout' | 'silence_gap' | 'edge_silence';
+  kind:
+    | 'duplicate'
+    | 'click'
+    | 'crackle'
+    | 'clipping'
+    | 'dropout'
+    | 'silence_gap'
+    | 'edge_silence'
+    | 'loop_seam_under_speech';
   severity: 'low' | 'medium' | 'high';
   start: number;
   end: number;
@@ -58,7 +67,59 @@ export type AuditFinding = {
   repeatAt?: number;
   count?: number;
   label: string;
+  /** loop_seam_under_speech: the ready propose_sync_edits operation that smooths it (null when none fits). */
+  op?: {kind: 'crossfade'; from: string; to: string; seconds: number} | null;
 };
+/** Round 6: a loop seam spliced over less than this (seconds) under a line is heard as the bed restarting. */
+export const SHORT_LOOP_SPLICE = 1;
+/** The crossfade a loop_seam_under_speech finding suggests (Pod Bot's L72/L79 fix). */
+export const LOOP_SEAM_CROSSFADE = 6;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+/**
+ * Round 6: music loop joins spliced over under 1 s while a voice clip plays across them (the bed audibly restarts
+ * mid-line), from the audited source's own layout. Each carries a `crossfade` operation of 6 s for
+ * propose_sync_edits (shorter when a piece is too short or its source has too little audio past the join).
+ */
+export function loopSeamFindings(project: Project): AuditFinding[] {
+  const speech = project.segments.filter(
+      s => (s.role === undefined || s.role === 'speech') && s.gain > 0 && !project.muted.includes(s.speaker),
+    ),
+    music = project.segments.filter(s => s.role === 'music').sort((a, b) => a.start - b.start),
+    findings: AuditFinding[] = [];
+  for (const a of music) {
+    const out = a.mix?.splice?.out ?? 0;
+    if (!(out > 0)) continue;
+    // The next piece of the same bed starts inside this one's seam fade-out (an edit may restart its clock).
+    const b = music.find(
+      c =>
+        c !== a &&
+        c.assetId === a.assetId &&
+        c.start > a.start &&
+        c.start >= a.end - out - 1e-3 &&
+        c.start <= a.end + 1e-6 &&
+        (c.mix?.splice?.in ?? 0) > 0,
+    );
+    if (!b) continue;
+    const splice = Math.max(out, b.mix!.splice!.in);
+    if (splice >= SHORT_LOOP_SPLICE) continue;
+    const start = b.start,
+      end = Math.max(a.end, b.start + splice),
+      line = speech.find(s => s.start < end && s.end > start);
+    if (!line) continue;
+    const asset = project.assets.find(x => x.id === a.assetId),
+      room = asset ? asset.duration - a.sourceStart - (b.start - a.start) : 0,
+      seconds = Math.floor(Math.min(LOOP_SEAM_CROSSFADE, MAX_SPLICE, b.end - b.start, room) * 100) / 100;
+    findings.push({
+      kind: 'loop_seam_under_speech',
+      severity: 'medium',
+      start: round2(start),
+      end: round2(end),
+      label: `Music loop seam under line ${line.id}: ${a.text} restarts with a ${round2(splice)} s splice (clips ${a.id} → ${b.id})`,
+      op: seconds >= SHORT_LOOP_SPLICE ? {kind: 'crossfade', from: a.id, to: b.id, seconds} : null,
+    });
+  }
+  return findings;
+}
 export type AuditResult = {
   duration: number;
   findings: AuditFinding[];
@@ -394,7 +455,16 @@ export class AudioAuditor {
         });
     }
     findings.push(...this.duplicates());
-    const counts = {duplicate: 0, click: 0, crackle: 0, clipping: 0, dropout: 0, silence_gap: 0, edge_silence: 0};
+    const counts = {
+      duplicate: 0,
+      click: 0,
+      crackle: 0,
+      clipping: 0,
+      dropout: 0,
+      silence_gap: 0,
+      edge_silence: 0,
+      loop_seam_under_speech: 0,
+    };
     for (const f of findings) counts[f.kind]++;
     const rank = {high: 0, medium: 1, low: 2};
     const kept = findings
@@ -532,8 +602,22 @@ export class AudioAudits {
   private view(key: string, renderId: string) {
     const row = this.row(key),
       info = this.deps.renders.info(renderId),
-      result = row?.result ? (JSON.parse(row.result) as AuditResult) : null;
+      stored = row?.result ? (JSON.parse(row.result) as AuditResult) : null;
     const status = row ? row.status : info?.path ? 'queued' : 'rendering';
+    // Round 6: loop seams under speech come from the audited source's layout, so audits checked before
+    // round 6 report them too.
+    const source =
+        status === 'checked' && stored && row
+          ? this.deps.renders.sourceProject?.(row.episode, row.version ?? null)
+          : null,
+      seams = source ? loopSeamFindings(source) : [],
+      result = stored
+        ? {
+            ...stored,
+            findings: [...stored.findings, ...seams],
+            counts: {...stored.counts, loop_seam_under_speech: seams.length},
+          }
+        : null;
     return {
       status,
       renderId,
@@ -548,7 +632,7 @@ export class AudioAudits {
       next:
         status === 'checked'
           ? (result?.findings.length ?? 0)
-            ? 'Listen at each finding’s start time (mix seconds). Duplicates and dropouts are usually edits to fix; clicks may be in the source recording.'
+            ? `Listen at each finding’s start time (mix seconds). Duplicates and dropouts are usually edits to fix; clicks may be in the source recording.${seams.some(f => f.op) ? ' A loop_seam_under_speech finding carries op, a ready crossfade to send with propose_sync_edits.' : ''}`
             : 'No duplicates, clicks, clipping or digital-silence problems were found. Still listen through.'
           : status === 'failed'
             ? 'Call audit_episode_audio again to retry.'
@@ -609,11 +693,21 @@ export class AudioAudits {
 }
 
 const auditFinding = out({
-  kind: z.string().describe('duplicate, click, crackle, clipping, dropout, silence_gap or edge_silence.'),
+  kind: z
+    .string()
+    .describe(
+      'duplicate, click, crackle, clipping, dropout, silence_gap, edge_silence or loop_seam_under_speech (a music loop join spliced over under 1 s while a line plays: the bed restarts mid-line).',
+    ),
   severity: z.string().describe('low, medium or high.'),
   start: z.number().describe('Seconds into the mix.'),
   end: z.number(),
   label: z.string(),
+  op: out({kind: z.literal('crossfade'), from: z.string(), to: z.string(), seconds: z.number()})
+    .nullable()
+    .optional()
+    .describe(
+      'loop_seam_under_speech: a ready propose_sync_edits operation (a 6 s equal-power crossfade of the two loop pieces); null when the pieces are too short for one.',
+    ),
 });
 export function auditTools(audits: AudioAudits): ToolDefinition[] {
   return [
@@ -628,7 +722,7 @@ export function auditTools(audits: AudioAudits): ToolDefinition[] {
         return targets;
       },
       description:
-        'Audit an episode’s mix for audio defects, with timestamps (mix seconds) and severity: duplicated speech (the same ≥ 0.5 s heard twice within 8 s, e.g. a copied clip or stutter), clicks and crackle (sudden sample jumps), hard clipping, and digital-silence dropouts or long gaps. Source as in render_episode_mix: versionId, else the published head, else the generated audio. Runs locally on the rendered WAV (it starts or reuses that render; no provider, no credits). Call again with the same arguments until status is checked. Results are shown to the owner in Review.',
+        'Audit an episode’s mix for audio defects, with timestamps (mix seconds) and severity: duplicated speech (the same ≥ 0.5 s heard twice within 8 s, e.g. a copied clip or stutter), clicks and crackle (sudden sample jumps), hard clipping, digital-silence dropouts or long gaps, and loop_seam_under_speech (a music bed’s loop join spliced over under 1 s while a line plays, with op: a ready {kind: "crossfade", from, to, seconds: 6} for propose_sync_edits). Source as in render_episode_mix: versionId, else the published head, else the generated audio. Runs locally on the rendered WAV (it starts or reuses that render; no provider, no credits). Call again with the same arguments until status is checked. Results are shown to the owner in Review.',
       annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true},
       input: z
         .object({
