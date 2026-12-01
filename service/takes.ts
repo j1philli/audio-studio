@@ -509,7 +509,9 @@ export class Takes {
       return this.list(id, input.lineId, 0);
     }
     this.assertUnfenced(key);
-    const ep = this.production.episode(id),
+    // Round 6: a new retake sends the show's live picks (a replayed key returned the original take above).
+    const picks = this.production.livePronunciations(id),
+      ep = this.production.episode(id),
       line = ep.lines.find(l => l.id === input.lineId);
     if (!line || !['succeeded', 'failed', 'needs_review'].includes(line.status))
       throw new Error('Wait for the original line to finish before requesting a retake.');
@@ -550,7 +552,7 @@ export class Takes {
             input.text,
             member,
             input.direction,
-            ep.pronunciations || [],
+            picks,
           );
           this.record(id, input.lineId, job.id, input.text, input.direction, input.options);
           store.event(id, 'retake_queued');
@@ -560,13 +562,7 @@ export class Takes {
     }
     const tool = (await this.production.fish.tools()).find(t => t.name === 'text_to_speech');
     if (!tool) throw new Error('Fish speech generation is unavailable.');
-    const args = speechArguments(
-      input.text,
-      member,
-      tool.inputSchema,
-      ep.pronunciations || [],
-      ep.show.renderWrapper ?? null,
-    );
+    const args = speechArguments(input.text, member, tool.inputSchema, picks, ep.show.renderWrapper ?? null);
     if (input.direction) {
       const properties = (tool.inputSchema as any).properties || {};
       if (properties.instructions?.type === 'string')

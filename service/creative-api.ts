@@ -112,6 +112,15 @@ export class CreativeApi {
     this.music = new MusicLibrary(store, audio, transport, download);
     this.reference = new PronunciationAudio(store, this.resources, audio, download);
   }
+  /** Round 6: lines with audio that still carry another rendering of these entries (set by the server). */
+  affected: (
+    show: string,
+    entries: string[],
+  ) => {
+    episodes: number;
+    lines: number;
+    byEpisode: {episodeId: string; lineIds: string[]}[];
+  } = () => ({episodes: 0, lines: 0, byEpisode: []});
   /** Whether agent connections may choose this show's pronunciations (owner setting; default true). */
   agentsMaySelect(show: string) {
     return this.production.show(show).agentsMaySelectPronunciations !== false;
@@ -285,7 +294,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
       access: 'read',
       scope: v => ({show: v.showId}),
       description:
-        'Read a show’s recurring pronunciation memory: terms, sourced alternatives, the owner’s chosen rendering and each entry’s status (pending, researched, chosen). Pass status to list only those entries; revision is always the whole memory’s. Evidence is cited research, not a model confidence score. Read this before saving to get the current revision. Chosen renderings (by the owner, or by an agent with select_show_pronunciation) are captured by prepare_episode and applied at generation (see prepare_episode): write the script with normal spellings, since a respelling already in the script matches no term.',
+        'Read a show’s recurring pronunciation memory: terms, sourced alternatives, the owner’s chosen rendering and each entry’s status (pending, researched, chosen). Pass status to list only those entries; revision is always the whole memory’s. Evidence is cited research, not a model confidence score. Read this before saving to get the current revision. Chosen renderings (by the owner, or by an agent with select_show_pronunciation) are applied at every generation, quote and retake, always the show’s current pick (see prepare_episode): write the script with normal spellings, since a respelling already in the script matches no term (list_stale_pronunciations finds written-in respellings and audio made before a pick changed).',
       annotations: readOnly,
       input: z.object({showId: uuid(), status: statusSchema.optional()}).strict(),
       deprecated: {aliases: {show: 'showId'}},
@@ -297,7 +306,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
       access: 'propose',
       scope: v => ({show: v.showId}),
       description:
-        'Append sourced pronunciation alternatives to show memory, using expectedRevision from get_show_pronunciations. This tool never selects a rendering (new entries have chosen:null); to choose one, an agent with the generate scope calls select_show_pronunciation afterwards. Agents cannot replace prior evidence or rewrite the owner’s term/meaning. Evidence without a public page uses kind owner, speaker or internal with no url (put its location in reference). Save a term with no alternatives, or status pending, to record that it still needs research. For many terms use save_pronunciation_evidence_bulk.' +
+        'Append sourced pronunciation alternatives to show memory, using expectedRevision from get_show_pronunciations. Agents may research names themselves from official or reputable audio (an official trailer, the speaker, a dictionary recording) and add new names and alternatives without the owner. This tool never selects a rendering (new entries have chosen:null); to choose one, an agent with the generate scope calls select_show_pronunciation (which can also add the entry and its pick in one call). Agents cannot replace prior evidence or rewrite the owner’s term/meaning. Evidence without a public page uses kind owner, speaker or internal with no url (put its location in reference). Save a term with no alternatives, or status pending, to record that it still needs research. For many terms use save_pronunciation_evidence_bulk.' +
         replayNote,
       annotations: idempotent,
       input: toolSave,
@@ -326,12 +335,16 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
       access: 'generate',
       scope: v => ({show: v.showId}),
       description:
-        'Choose the show’s rendering for a pronunciation entry: send the entry from get_show_pronunciations (with expectedRevision) with chosen set to one of its alternative ids. The owner may edit anything. An agent credential needs the generate scope and a show in its scope, and the show’s owner setting agentsMaySelectPronunciations must be on (the default; the owner can turn it off in the app or with save_show): an agent may choose or re-choose an alternative and append sourced alternatives, but cannot change the term, locale, meaning or existing evidence, cannot clear a choice and cannot replace a choice the owner made (code owner_choice); the owner can override any agent choice at any time. The service records who chose (chosenBy: {kind: "owner"} or {kind: "agent", connection, label}) and when (chosenAt); the owner’s app shows “Chosen by <label>”. Choosing a spelling does not fabricate provider support or regenerate audio; episodes prepared afterwards capture it and apply it at generation (see prepare_episode).' +
+        'Choose the show’s rendering for a pronunciation entry: send the entry from get_show_pronunciations (with expectedRevision) with chosen set to one of its alternative ids. The owner may edit anything. An agent credential needs the generate scope and a show in its scope, and the show’s owner setting agentsMaySelectPronunciations must be on (the default; the owner can turn it off in the app or with save_show): an agent may choose or re-choose an alternative and append sourced alternatives, but cannot change the term, locale, meaning or existing evidence, cannot clear a choice and cannot replace a choice the owner made (code owner_choice); the owner can override any agent choice at any time. The service records who chose (chosenBy: {kind: "owner"} or {kind: "agent", connection, label}) and when (chosenAt); the owner’s app shows “Chosen by <label>”. An agent may also add a brand-new name and choose its pick in one call (a new entry with chosen set), after researching it from official or reputable audio; every pick change is recorded with who made it. Choosing a spelling does not fabricate provider support or regenerate audio: every later quote, generation and retake of any episode of the show uses the new pick. The reply adds affected {episodes, lines, byEpisode: [{episodeId, lineIds}]}: the lines with audio that still carry another rendering of this entry (list_stale_pronunciations has the details); nothing is queued.' +
         replayNote,
       annotations: idempotent,
       input: toolSave,
       deprecated: {aliases: {show: 'showId'}},
-      handler: ({showId, ...rest}, c) => creative.select({...rest, show: showId}, c),
+      // MCP-only: the owner's HTTP route keeps its reply, which the app parses strictly.
+      handler: ({showId, ...rest}, c) => ({
+        ...creative.select({...rest, show: showId}, c),
+        affected: creative.affected(showId, [rest.entry.id]),
+      }),
     }),
     defineTool({
       name: 'find_music_sources',

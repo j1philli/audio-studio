@@ -12,6 +12,7 @@ import {LineChecks, lineCheckTools, recognizerFrom, type Recognizer} from './lin
 import {AudioAudits, auditTools} from './audio-audit';
 import {qaRoutes} from './qa-routes';
 import {NameClips, nameClipRoutes, nameClipTools} from './name-clips';
+import {StaleAudit, staleTools} from './stale-pronunciations';
 import {Approval} from './approval';
 import {providerRuntime} from './providers/runtime';
 import {BackgroundEngine, fishJobLane, providerLane, voiceLane} from './providers/engine';
@@ -160,6 +161,9 @@ export function createService(options: ServiceOptions = {}) {
           ]
         : [];
     });
+  // Round 6: stale renderings after a pick change, and the `affected` count select_show_pronunciation returns.
+  const staleAudit = new StaleAudit(production, creative.resources);
+  creative.affected = (show, entries) => staleAudit.affected(show, entries);
   const approval = new Approval(store, agents, id => production.episode(id).show.id);
   agents.verifyAutomatic = (id, meta) => approval.authorize(id, meta);
   agents.readAuthorization = id => approval.authorization(id);
@@ -252,6 +256,7 @@ export function createService(options: ServiceOptions = {}) {
       ...renderTools(renders),
       ...lineCheckTools(lineChecks),
       ...nameClipTools(nameClips),
+      ...staleTools(staleAudit),
       ...auditTools(audits),
       ...creativeTools(creative),
       ...serviceTools({
@@ -329,6 +334,7 @@ export function createService(options: ServiceOptions = {}) {
     renders,
     lineChecks,
     nameClips,
+    staleAudit,
     audits,
     creative,
     transcriptions,

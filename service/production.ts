@@ -832,6 +832,27 @@ export class Production {
       })
       .immediate();
   }
+  /**
+   * Round 6: every quote, generation and retake uses the show's current picks, never the copy taken at
+   * prepare. This replaces the episode's stored copy with the live picks (when they differ) so get_episode
+   * previews (sentText, appliedPronunciations) match what is sent. The revision is unchanged: it guards the
+   * draft's content, and the picks belong to the show. Returns the live picks.
+   */
+  livePronunciations(id: string): PronunciationRule[] {
+    return this.store.db
+      .transaction(() => {
+        const stored = this.stored(id),
+          live = this.pronunciationSnapshot(stored.show.id);
+        if (JSON.stringify(live) !== JSON.stringify(stored.pronunciations ?? [])) {
+          const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string};
+          this.store.db
+            .query('UPDATE episodes SET data=? WHERE id=?')
+            .run(JSON.stringify({...(JSON.parse(row.data) as Episode), pronunciations: live}), id);
+        }
+        return live;
+      })
+      .immediate();
+  }
   private stored(id: string): Episode {
     const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string} | null;
     if (!row) throw new Error('Episode not found.');
@@ -1453,6 +1474,7 @@ export class Production {
     revision: number,
     options: {reuseTakes?: boolean; lines?: LineRange; maxCredits?: number} = {},
   ) {
+    this.livePronunciations(id);
     const episode = this.episode(id),
       reuseTakes = options.reuseTakes !== false;
     if (episode.revision !== revision) throw new Error('Episode revision changed. Review the latest draft.');

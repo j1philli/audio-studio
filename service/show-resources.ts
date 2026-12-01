@@ -1,7 +1,8 @@
 /**
  * Optimistic show memory: agents append research; the owner chooses a pronunciation, and (R3) an agent
  * connection with the generate scope may choose one too, unless the owner already chose that entry or
- * turned agent choices off for the show. Every choice records who made it (`chosenBy`) and when.
+ * turned agent choices off for the show. Every choice records who made it (`chosenBy`) and when, and
+ * (round 6) every pick change also appends a row to `show_pronunciation_choices` in the same transaction.
  */
 import {Database} from 'bun:sqlite';
 import {z} from 'zod';
@@ -14,6 +15,7 @@ import {
 } from '../studio/creative-resources';
 import {stableJSON} from '../studio/stable-json';
 import {Conflict, Forbidden, Invalid} from './errors';
+import {addPronunciationChoiceTables} from './migrations';
 /** An agent connection choosing a pronunciation (select_show_pronunciation with the generate scope). */
 export type AgentChooser = {connection: string; label: string};
 /** Most terms one bulk save may carry. */
@@ -38,6 +40,22 @@ const bulkInput = z
   .strict();
 export type ShowMemory = {show: string; revision: number; pronunciations: PronunciationEntry[]};
 export type BulkItemError = {index: number; id: string; term: string; message: string};
+/** One recorded pick change (show_pronunciation_choices). `alternativeId` null = the owner cleared it. */
+export type PronunciationChoice = {
+  show: string;
+  entryId: string;
+  term: string;
+  alternativeId: string | null;
+  rendering: string | null;
+  notation: string | null;
+  previousAlternativeId: string | null;
+  previousRendering: string | null;
+  chosenBy: {kind: 'owner'} | {kind: 'agent'; connection: string; label: string} | null;
+  chosenAt: number;
+  memoryRevision: number;
+};
+/** A pick change found while applying an entry, written when the save commits. */
+type ChoiceChange = {before: PronunciationEntry | undefined; after: PronunciationEntry};
 /**
  * The idempotency fingerprint names the evidence, not the moment it was sent: expectedRevision,
  * the entry's own revision counter and every source's `retrieved` timestamp are left out, so a
@@ -67,6 +85,33 @@ export class ShowResources {
     db.exec(
       'CREATE TABLE IF NOT EXISTS show_resources(show TEXT PRIMARY KEY,revision INTEGER NOT NULL,data TEXT NOT NULL);CREATE TABLE IF NOT EXISTS show_resource_requests(show TEXT NOT NULL,key TEXT NOT NULL,payload TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(show,key));',
     );
+    addPronunciationChoiceTables(db);
+  }
+  /** The show's recorded pick changes, oldest first (optionally one entry's). */
+  choices(show: string, entry?: string): PronunciationChoice[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM show_pronunciation_choices WHERE show=?${entry === undefined ? '' : ' AND entry=?'} ORDER BY sequence`,
+      )
+      .all(...(entry === undefined ? [show] : [show, entry])) as Record<string, any>[];
+    return rows.map(r => ({
+      show: r.show,
+      entryId: r.entry,
+      term: r.term,
+      alternativeId: r.alternative,
+      rendering: r.rendering,
+      notation: r.notation,
+      previousAlternativeId: r.previous_alternative,
+      previousRendering: r.previous_rendering,
+      chosenBy:
+        r.chosen_by_kind === 'agent'
+          ? {kind: 'agent', connection: r.chosen_by_connection, label: r.chosen_by_label}
+          : r.chosen_by_kind === 'owner'
+            ? {kind: 'owner'}
+            : null,
+      chosenAt: r.created,
+      memoryRevision: r.memory_revision,
+    }));
   }
   /** Show memory; every entry carries its status. `status` filters entries; revision stays the whole memory's. */
   read(show: string, filter?: {status?: PronunciationStatus}): ShowMemory {
@@ -109,7 +154,7 @@ export class ShowResources {
         const next = this.apply(current.pronunciations, v.entry, owner, chooser);
         const result = {show: v.show, revision: current.revision + 1, pronunciations: next.entries};
         this.limit(next.entries);
-        this.commit(v.show, v.requestKey, payload, result.revision, next.entries, result);
+        this.commit(v.show, v.requestKey, payload, result.revision, next.entries, result, [next.change]);
         return result;
       })
       .immediate();
@@ -131,7 +176,8 @@ export class ShowResources {
         this.checkRevision(current.revision, v.expectedRevision);
         const errors: BulkItemError[] = [],
           seen = new Set<string>(),
-          saved: PronunciationEntry[] = [];
+          saved: PronunciationEntry[] = [],
+          changes: (ChoiceChange | null)[] = [];
         let entries = current.pronunciations;
         v.entries.forEach((raw, index) => {
           const r = raw as {id?: unknown; term?: unknown},
@@ -157,6 +203,7 @@ export class ShowResources {
             const next = this.apply(entries, parsed.data, owner);
             entries = next.entries;
             saved.push(next.entry);
+            changes.push(next.change);
           } catch (e) {
             errors.push({index, id, term, message: (e as Error).message});
           }
@@ -172,7 +219,7 @@ export class ShowResources {
           );
         this.limit(entries);
         const result = this.bulkResult(v.show, current.revision + 1, saved);
-        this.commit(v.show, v.requestKey, payload, result.revision, entries, result);
+        this.commit(v.show, v.requestKey, payload, result.revision, entries, result, changes);
         return result;
       })
       .immediate();
@@ -215,9 +262,35 @@ export class ShowResources {
     revision: number,
     entries: PronunciationEntry[],
     result: unknown,
+    changes: (ChoiceChange | null)[],
   ) {
     this.db.query('INSERT OR REPLACE INTO show_resources VALUES(?,?,?)').run(show, revision, JSON.stringify(entries));
     this.db.query('INSERT INTO show_resource_requests VALUES(?,?,?,?)').run(show, key, payload, JSON.stringify(result));
+    const insert = this.db.query(
+      'INSERT INTO show_pronunciation_choices(show,entry,term,alternative,rendering,notation,previous_alternative,previous_rendering,chosen_by_kind,chosen_by_connection,chosen_by_label,created,memory_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    );
+    for (const change of changes) {
+      if (!change) continue;
+      const {before, after} = change,
+        chosen = after.alternatives.find(a => a.id === after.chosen),
+        previous = before?.alternatives.find(a => a.id === before.chosen),
+        by = after.chosenBy ?? (after.chosen === null ? undefined : {kind: 'owner' as const});
+      insert.run(
+        show,
+        after.id,
+        after.term,
+        chosen?.id ?? null,
+        chosen?.rendering ?? null,
+        chosen?.notation ?? null,
+        before?.chosen ?? null,
+        previous?.rendering ?? null,
+        after.chosen === null ? 'owner' : (by?.kind ?? null),
+        by?.kind === 'agent' ? by.connection : null,
+        by?.kind === 'agent' ? by.label : null,
+        after.chosenAt ?? this.now(),
+        revision,
+      );
+    }
   }
   /**
    * Applies one entry's change under the agent/owner rules; returns the new list and the stored entry.
@@ -285,6 +358,7 @@ export class ShowResources {
       ...(chosenAt !== undefined ? {chosenAt} : {}),
       revision: (before?.revision ?? 0) + 1,
     };
-    return {entries: [...current.filter(p => p.id !== entry.id), stored], entry: stored};
+    const change: ChoiceChange | null = (before?.chosen ?? null) !== stored.chosen ? {before, after: stored} : null;
+    return {entries: [...current.filter(p => p.id !== entry.id), stored], entry: stored, change};
   }
 }

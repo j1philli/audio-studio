@@ -1394,7 +1394,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. Captured show pronunciations are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Next: poll get_episode until ready_for_review (or partial).",
+    "description": "Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Next: poll get_episode until ready_for_review (or partial).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1674,7 +1674,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (\`reserved\`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the pronunciations captured at prepare with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback, speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.",
+    "description": "Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (\`reserved\`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback, speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3643,7 +3643,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "Read a show’s recurring pronunciation memory: terms, sourced alternatives, the owner’s chosen rendering and each entry’s status (pending, researched, chosen). Pass status to list only those entries; revision is always the whole memory’s. Evidence is cited research, not a model confidence score. Read this before saving to get the current revision. Chosen renderings (by the owner, or by an agent with select_show_pronunciation) are captured by prepare_episode and applied at generation (see prepare_episode): write the script with normal spellings, since a respelling already in the script matches no term. Deprecated but still accepted: \`show\` → use \`showId\`.",
+    "description": "Read a show’s recurring pronunciation memory: terms, sourced alternatives, the owner’s chosen rendering and each entry’s status (pending, researched, chosen). Pass status to list only those entries; revision is always the whole memory’s. Evidence is cited research, not a model confidence score. Read this before saving to get the current revision. Chosen renderings (by the owner, or by an agent with select_show_pronunciation) are applied at every generation, quote and retake, always the show’s current pick (see prepare_episode): write the script with normal spellings, since a respelling already in the script matches no term (list_stale_pronunciations finds written-in respellings and audio made before a pick changed). Deprecated but still accepted: \`show\` → use \`showId\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5536,6 +5536,335 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
+    "description": "Find renderings that outlived a pronunciation pick, in every live episode of a show (or one episodeId), so they can be fixed and retaken. A free SQL and text scan: no audio, provider call or credits, and nothing is queued. Generation, quotes and retakes always send the show’s current picks; this finds what was written or sent before a pick changed. Matching is exact on whole words: the dash counts (OO-gin ≠ OOgin), case is ignored and a possessive ’s still matches. where: "line-text" = the adopted take’s text (or the draft line) holds any rendering, even the current pick (scripts keep canonical spellings; suggestedText is the line with the term written back, e.g. OO-gin → Ugin); "sent-text" = the text the adopted take sent (jobs.args.text) holds a non-chosen alternative or a rendering chosen earlier (choice history, even if its alternative was since removed); "episode-snapshot" = the episode’s stored copy of the picks is not current (lineId null; it refreshes on the next quote, generation or retake). retakeSet lists, per episode, the lines with audio that have a line-text or sent-text item: fix the text first where suggestedText is given, then request_line_retake each (this tool never queues one). unusedTakes lists unadopted alternate takes with stale forms separately; they add no retakes. summary counts items by where and term. terms limits the scan to some entries (term or entry id, case-insensitive). Items page by cursor; retakeSet, unusedTakes and summary are totals on every page.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque nextCursor from the previous page of this tool. Omit for the first page.",
+          "maxLength": 400,
+          "minLength": 1,
+          "type": "string",
+        },
+        "episodeId": {
+          "description": "Scan only this episode of the show.",
+          "format": "uuid",
+          "type": "string",
+        },
+        "showId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "terms": {
+          "description": "Entry terms or ids (case-insensitive). Default: every entry.",
+          "items": {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string",
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "type": "array",
+        },
+      },
+      "required": [
+        "showId",
+      ],
+      "type": "object",
+    },
+    "name": "list_stale_pronunciations",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "hasMore": {
+              "type": "boolean",
+            },
+            "items": {
+              "items": {
+                "properties": {
+                  "chosen": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "entryId": {
+                    "type": "string",
+                  },
+                  "episodeId": {
+                    "type": "string",
+                  },
+                  "episodeTitle": {
+                    "type": "string",
+                  },
+                  "found": {
+                    "type": "string",
+                  },
+                  "jobId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "lineId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "speaker": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "suggestedText": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "term": {
+                    "type": "string",
+                  },
+                  "where": {
+                    "enum": [
+                      "line-text",
+                      "sent-text",
+                      "episode-snapshot",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "episodeId",
+                  "episodeTitle",
+                  "lineId",
+                  "speaker",
+                  "jobId",
+                  "term",
+                  "entryId",
+                  "chosen",
+                  "found",
+                  "where",
+                  "suggestedText",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "nextCursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Pass as cursor to fetch the next page; null when there are no more.",
+            },
+            "retakeSet": {
+              "items": {
+                "properties": {
+                  "episodeId": {
+                    "type": "string",
+                  },
+                  "lineIds": {
+                    "items": {
+                      "type": "string",
+                    },
+                    "type": "array",
+                  },
+                },
+                "required": [
+                  "episodeId",
+                  "lineIds",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "showId": {
+              "type": "string",
+            },
+            "summary": {
+              "properties": {
+                "episodes": {
+                  "type": "integer",
+                },
+                "items": {
+                  "type": "integer",
+                },
+                "lines": {
+                  "type": "integer",
+                },
+                "unusedTakes": {
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "items",
+                "episodes",
+                "lines",
+                "unusedTakes",
+              ],
+              "type": "object",
+            },
+            "total": {
+              "type": "integer",
+            },
+            "unusedTakes": {
+              "items": {
+                "properties": {
+                  "chosen": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "entryId": {
+                    "type": "string",
+                  },
+                  "episodeId": {
+                    "type": "string",
+                  },
+                  "episodeTitle": {
+                    "type": "string",
+                  },
+                  "found": {
+                    "type": "string",
+                  },
+                  "jobId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "lineId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "speaker": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "suggestedText": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "term": {
+                    "type": "string",
+                  },
+                  "where": {
+                    "enum": [
+                      "line-text",
+                      "sent-text",
+                      "episode-snapshot",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "episodeId",
+                  "episodeTitle",
+                  "lineId",
+                  "speaker",
+                  "jobId",
+                  "term",
+                  "entryId",
+                  "chosen",
+                  "found",
+                  "where",
+                  "suggestedText",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+          },
+          "required": [
+            "showId",
+            "items",
+            "retakeSet",
+            "unusedTakes",
+            "summary",
+            "total",
+            "hasMore",
+            "nextCursor",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true,
+    },
     "description": "List an episode’s cloud versions, newest first (100 per page). head is the current version every device follows. Each item has author {kind: agent|owner|server, name}, state (applied: in the head, appliedAs is the version that carried it; waiting: the owner has not applied it, e.g. it overlaps newer edits; replaced: an older attempt superseded by a newer one from the same author; reverted: applied, then reverted by the owner; dismissed: declined; null: neither, e.g. a generation not in use) and inHead. Build new edits on head. Next: read one with get_sync_version. Follow nextCursor for older versions. Deprecated but still accepted: \`episode\` → use \`episodeId\`; \`before\` → use \`cursor\`.",
     "inputSchema": {
       "additionalProperties": false,
@@ -5776,7 +6105,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "name": "match_music_levels",
   },
   {
-    "description": "Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (\`reserved\`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s owner-chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. Next: fix issues, then generate_episode with the returned id and revision.",
+    "description": "Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (\`reserved\`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings; every later quote, generation and retake uses the show’s current picks and refreshes this copy. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. Next: fix issues, then generate_episode with the returned id and revision.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7607,7 +7936,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. A retake always calls Fish; it never reuses an earlier take. The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Next: poll list_line_takes.",
+    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Next: poll list_line_takes.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7820,7 +8149,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Append sourced pronunciation alternatives to show memory, using expectedRevision from get_show_pronunciations. This tool never selects a rendering (new entries have chosen:null); to choose one, an agent with the generate scope calls select_show_pronunciation afterwards. Agents cannot replace prior evidence or rewrite the owner’s term/meaning. Evidence without a public page uses kind owner, speaker or internal with no url (put its location in reference). Save a term with no alternatives, or status pending, to record that it still needs research. For many terms use save_pronunciation_evidence_bulk. Idempotent: resend the same evidence with the same requestKey after a lost reply and the original result is returned, even if expectedRevision has since moved; the fingerprint ignores expectedRevision, entry revision and source \`retrieved\` times. Different evidence under a used requestKey is refused. Deprecated but still accepted: \`show\` → use \`showId\`.",
+    "description": "Append sourced pronunciation alternatives to show memory, using expectedRevision from get_show_pronunciations. Agents may research names themselves from official or reputable audio (an official trailer, the speaker, a dictionary recording) and add new names and alternatives without the owner. This tool never selects a rendering (new entries have chosen:null); to choose one, an agent with the generate scope calls select_show_pronunciation (which can also add the entry and its pick in one call). Agents cannot replace prior evidence or rewrite the owner’s term/meaning. Evidence without a public page uses kind owner, speaker or internal with no url (put its location in reference). Save a term with no alternatives, or status pending, to record that it still needs research. For many terms use save_pronunciation_evidence_bulk. Idempotent: resend the same evidence with the same requestKey after a lost reply and the original result is returned, even if expectedRevision has since moved; the fingerprint ignores expectedRevision, entry revision and source \`retrieved\` times. Different evidence under a used requestKey is refused. Deprecated but still accepted: \`show\` → use \`showId\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8582,7 +8911,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Choose the show’s rendering for a pronunciation entry: send the entry from get_show_pronunciations (with expectedRevision) with chosen set to one of its alternative ids. The owner may edit anything. An agent credential needs the generate scope and a show in its scope, and the show’s owner setting agentsMaySelectPronunciations must be on (the default; the owner can turn it off in the app or with save_show): an agent may choose or re-choose an alternative and append sourced alternatives, but cannot change the term, locale, meaning or existing evidence, cannot clear a choice and cannot replace a choice the owner made (code owner_choice); the owner can override any agent choice at any time. The service records who chose (chosenBy: {kind: "owner"} or {kind: "agent", connection, label}) and when (chosenAt); the owner’s app shows “Chosen by <label>”. Choosing a spelling does not fabricate provider support or regenerate audio; episodes prepared afterwards capture it and apply it at generation (see prepare_episode). Idempotent: resend the same evidence with the same requestKey after a lost reply and the original result is returned, even if expectedRevision has since moved; the fingerprint ignores expectedRevision, entry revision and source \`retrieved\` times. Different evidence under a used requestKey is refused. Deprecated but still accepted: \`show\` → use \`showId\`.",
+    "description": "Choose the show’s rendering for a pronunciation entry: send the entry from get_show_pronunciations (with expectedRevision) with chosen set to one of its alternative ids. The owner may edit anything. An agent credential needs the generate scope and a show in its scope, and the show’s owner setting agentsMaySelectPronunciations must be on (the default; the owner can turn it off in the app or with save_show): an agent may choose or re-choose an alternative and append sourced alternatives, but cannot change the term, locale, meaning or existing evidence, cannot clear a choice and cannot replace a choice the owner made (code owner_choice); the owner can override any agent choice at any time. The service records who chose (chosenBy: {kind: "owner"} or {kind: "agent", connection, label}) and when (chosenAt); the owner’s app shows “Chosen by <label>”. An agent may also add a brand-new name and choose its pick in one call (a new entry with chosen set), after researching it from official or reputable audio; every pick change is recorded with who made it. Choosing a spelling does not fabricate provider support or regenerate audio: every later quote, generation and retake of any episode of the show uses the new pick. The reply adds affected {episodes, lines, byEpisode: [{episodeId, lineIds}]}: the lines with audio that still carry another rendering of this entry (list_stale_pronunciations has the details); nothing is queued. Idempotent: resend the same evidence with the same requestKey after a lost reply and the original result is returned, even if expectedRevision has since moved; the fingerprint ignores expectedRevision, entry revision and source \`retrieved\` times. Different evidence under a used requestKey is refused. Deprecated but still accepted: \`show\` → use \`showId\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8860,6 +9189,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "prepare_fish_voice_reference",
     "queue_provider_task",
@@ -8921,6 +9251,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_pending_sync_edits",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "match_music_levels",
     "prepare_episode",
@@ -8978,6 +9309,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "match_music_levels",
     "prepare_episode",
@@ -9030,6 +9362,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "match_music_levels",
     "prepare_episode",
@@ -9082,6 +9415,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "quote_episode",
     "render_episode_mix",
@@ -9124,6 +9458,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "prepare_fish_voice_reference",
     "queue_provider_task",
@@ -9170,6 +9505,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "match_music_levels",
     "prepare_episode",
@@ -9222,6 +9558,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_provider_tasks",
     "list_shows",
+    "list_stale_pronunciations",
     "list_sync_versions",
     "match_music_levels",
     "prepare_episode",
@@ -9295,6 +9632,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "list_pending_sync_edits": "owner",
   "list_provider_tasks": "read",
   "list_shows": "read",
+  "list_stale_pronunciations": "read",
   "list_sync_versions": "read",
   "match_music_levels": "propose",
   "prepare_episode": "propose",

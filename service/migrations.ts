@@ -224,6 +224,26 @@ export function addAgentConnectionAutoApply(db: Database) {
 }
 // ---- end v11 --------------------------------------------------------------------------------------
 
+// ---- v12 (round 6 #2, pronunciation choice history) -------------------------------------------------
+/**
+ * `show_pronunciation_choices`: one row per change of a show pronunciation pick, written in the same
+ * transaction as the memory save (`show-resources.ts`): the entry and term, the new alternative
+ * (`alternative`, `rendering`, `notation`; all NULL when the owner cleared the pick), the one it
+ * replaced (`previous_*`, NULL for a first pick), who chose (`chosen_by_kind` owner | agent, the agent
+ * connection and label), when, and the memory revision the save produced. Kept service-side: the app
+ * parses pronunciation entries strictly, so the history never rides on them. `list_stale_pronunciations`
+ * reads it to recognize renderings chosen earlier, even after their alternative was removed.
+ */
+export const pronunciationChoiceTables: readonly string[] = [
+  'CREATE TABLE IF NOT EXISTS show_pronunciation_choices(sequence INTEGER PRIMARY KEY,show TEXT NOT NULL,entry TEXT NOT NULL,term TEXT NOT NULL,alternative TEXT,rendering TEXT,notation TEXT,previous_alternative TEXT,previous_rendering TEXT,chosen_by_kind TEXT,chosen_by_connection TEXT,chosen_by_label TEXT,created INTEGER NOT NULL,memory_revision INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS show_pronunciation_choices_show ON show_pronunciation_choices(show,entry,sequence)',
+];
+/** Idempotent, so `ShowResources` can call it on an unmigrated database (unit tests). */
+export function addPronunciationChoiceTables(db: Database) {
+  for (const sql of pronunciationChoiceTables) db.exec(sql);
+}
+// ---- end v12 --------------------------------------------------------------------------------------
+
 export const migrations: readonly Migration[] = [
   {
     version: 1,
@@ -311,6 +331,12 @@ export const migrations: readonly Migration[] = [
       addAgentEditTables(db);
       addAgentConnectionAutoApply(db);
     },
+  },
+  // v12: round 6 pronunciation choice history (see pronunciationChoiceTables above).
+  {
+    version: 12,
+    description: 'Show pronunciation choice history (show_pronunciation_choices).',
+    up: addPronunciationChoiceTables,
   },
 ];
 

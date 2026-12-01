@@ -241,6 +241,7 @@ const table: Record<string, 'global' | 'filtered' | ((w: World) => Record<string
   get_render: w => ({renderId: w.render}),
   check_episode_lines: w => ({episodeId: w.episode}),
   list_name_occurrences: w => ({episodeId: w.episode}),
+  list_stale_pronunciations: w => ({showId: w.show, episodeId: w.episode}),
   audit_episode_audio: w => ({episodeId: w.episode}),
   get_sync_review_note: w => ({version: w.version, entity: 'n'}),
   create_episode_context: w => ({episodeId: w.episode, version: w.version}),

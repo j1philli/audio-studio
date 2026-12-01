@@ -299,6 +299,8 @@ export async function quoteEpisode(
   options: {lines?: LineRange; reuseTakes?: boolean; refresh?: boolean} = {},
 ) {
   assertRange(options.lines);
+  // Round 6: quote with the show's live picks (and refresh the episode's copy to them).
+  production.livePronunciations(id);
   const episode = production.episode(id),
     store = production.store,
     reuseTakes = options.reuseTakes !== false;
