@@ -139,7 +139,12 @@ const show = out({
     .optional()
     .describe('Render-time wrapper applied to the text sent to Fish (see save_show).'),
   checkLines: z.boolean().optional().describe('Automatic line checks after each Fish line succeeds.'),
-  adPolicy: out({maxSegmentMinutes: z.number(), minSegmentMinutes: z.number(), minTailMinutes: z.number()})
+  adPolicy: out({
+    maxSegmentMinutes: z.number(),
+    minSegmentMinutes: z.number(),
+    minTailMinutes: z.number(),
+    targetSegmentMinutes: z.number().optional(),
+  })
     .optional()
     .describe('Ad-break spacing policy; absent means the defaults (12, 4, 3 minutes).'),
   agentsMaySelectPronunciations: z
@@ -844,7 +849,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'generate',
       scope: v => (v.showId === undefined ? {newShow: true} : {show: v.showId, whole: true}),
       description:
-        'Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. Returns the saved show.',
+        'Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. Returns the saved show.',
       input: z
         .object({
           showId: z.string().optional(),
@@ -955,6 +960,14 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
                 .max(60)
                 .optional()
                 .describe('Shortest final segment after the last break (default 3).'),
+              targetSegmentMinutes: z
+                .number()
+                .min(1)
+                .max(120)
+                .optional()
+                .describe(
+                  'The segment length suggested moves and planned breaks aim at (default 10, kept within min and max).',
+                ),
             })
             .strict()
             .nullable()

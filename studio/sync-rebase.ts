@@ -102,6 +102,19 @@ export function rebaseGeneration(parent: Project, generation: Project, head: Pro
   }
   // Episode fields the head never changed follow the generation (its markers moved with the lines).
   const episode = <K extends keyof Project>(key: K) => (same(head[key], parent[key]) ? generation[key] : head[key]);
+  // Markers move with the lines as clips do: one the head never changed takes the generation's time (laid out
+  // after the new recordings); one the head moved or added keeps its place and moves by what the retakes before
+  // it gained.
+  const parentMarkers = new Map((parent.markers ?? []).map(m => [m.id, m])),
+    generationMarkers = new Map((generation.markers ?? []).map(m => [m.id, m])),
+    markers = same(head.markers, parent.markers)
+      ? generation.markers
+      : head.markers?.map(m => {
+          const next = generationMarkers.get(m.id);
+          if (next && same(m, parentMarkers.get(m.id))) return next;
+          const by = shift(m.at);
+          return by ? {...m, at: roundTime(Math.min(7200, Math.max(0, m.at + by)))} : m;
+        });
   const used = new Set(segments.map(s => s.assetId)),
     rebased: Project = {
       ...head,
@@ -109,11 +122,7 @@ export function rebaseGeneration(parent: Project, generation: Project, head: Pro
       episode: episode('episode'),
       provenance: episode('provenance'),
       muted: episode('muted'),
-      ...(same(head.markers, parent.markers)
-        ? generation.markers === undefined
-          ? {}
-          : {markers: generation.markers}
-        : {}),
+      ...(markers === undefined ? {} : {markers: markers.slice().sort((a, b) => a.at - b.at)}),
       assets: [...assets.values()].filter(a => used.has(a.id) || head.assets.some(h => h.id === a.id)),
       segments,
       duration: Math.max(
@@ -122,7 +131,7 @@ export function rebaseGeneration(parent: Project, generation: Project, head: Pro
         ...segments.map(s => s.end),
       ),
     };
-  if (same(head.markers, parent.markers) && generation.markers === undefined) delete rebased.markers;
+  if (markers === undefined) delete rebased.markers;
   return valid(rebased) ? rebased : null;
 }
 

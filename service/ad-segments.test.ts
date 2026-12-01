@@ -6,7 +6,16 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createService} from './server';
 import {runMedia} from './media';
-import {AD_POLICY_DEFAULTS, adPolicy, adSegments, adWarnings, mergeAdPolicy, naturalSeams} from './ad-segments';
+import {
+  AD_POLICY_DEFAULTS,
+  adPolicy,
+  adSegments,
+  adWarnings,
+  mergeAdPolicy,
+  naturalSeams,
+  versionAdSpacing,
+} from './ad-segments';
+import type {Project} from '../studio/model';
 
 const seams = (every: number, end: number) =>
   Array.from({length: Math.floor(end / every) - 1}, (_, i) => ({at: (i + 1) * every, afterLine: i + 1}));
@@ -43,9 +52,15 @@ test('a 14:41 first segment is flagged with a balancing break; short segments an
   const middle = adWarnings(1300, [600, 700], policy, seams(30, 1300), false);
   expect(middle.map(w => [w.kind, w.segment])).toEqual([['ad_segment_too_short', 1]]);
   expect(middle[0].suggestion).toMatchObject({action: 'move', breakIndex: 1, at: 960});
-  // A 25-minute segment needs two breaks; no breaks at all means no warnings.
+  // A 25-minute segment needs two breaks.
   expect(adWarnings(2400, [1500], policy, seams(30, 2400), false)[0].message).toContain('it needs 2 breaks in all');
-  expect(adWarnings(3000, [], policy, seams(30, 3000), false)).toEqual([]);
+  // Round 6: no breaks at all is fine under the maximum; over it, a planned set (five 10-minute segments).
+  expect(adWarnings(700, [], policy, seams(30, 700), false)).toEqual([]);
+  const planned = adWarnings(3000, [], policy, seams(30, 3000), false);
+  expect(planned.map(w => [w.kind, w.segment])).toEqual([['ad_segment_too_long', 0]]);
+  expect(planned[0].suggestion).toMatchObject({action: 'add', at: 600, afterLine: 20, minutes: [10, 10, 10, 10, 10]});
+  expect(planned[0].suggestion!.plan!.map(p => p.at)).toEqual([600, 1200, 1800, 2400]);
+  expect(planned[0].message).toContain('The episode runs 50:00 with no ad break');
   // Policy saves merge over the stored values and stay consistent.
   expect(mergeAdPolicy(undefined, {maxSegmentMinutes: 15})).toEqual({...AD_POLICY_DEFAULTS, maxSegmentMinutes: 15});
   expect(() => mergeAdPolicy({...AD_POLICY_DEFAULTS}, {maxSegmentMinutes: 3})).toThrow('minSegmentMinutes');
@@ -137,7 +152,9 @@ test('prepare estimates segments; get_episode and get_render report exact ones w
       ['ad_segment_too_long', true],
       ['ad_tail_too_short', true],
     ]);
-    expect(prepared.warnings[0].suggestion).toMatchObject({action: 'add', afterLine: 2});
+    // Round 6: moving the break earlier fixes the long segment without a new break (and the short tail).
+    expect(prepared.warnings[0].suggestion).toMatchObject({action: 'move', breakIndex: 0, afterLine: 2});
+    expect(prepared.warnings[1].suggestion).toMatchObject({action: 'move', breakIndex: 0});
     expect(prepared.warnings[0].message).toContain('runs about 2:01');
 
     // Generate; the voice reads faster than estimated (20 s per long line, 5 s per short one).
@@ -288,3 +305,101 @@ test('R4: suggestions prefer natural seams near the balanced point and say why (
     rmSync(dir, {recursive: true, force: true});
   }
 }, 30000);
+
+// Round 6 #5: Jace 3 as it ships, 54:51.441 with breaks at 12:35.815, 23:03.471, 32:36.905, 40:56.478, 48:24.180.
+const JACE3 = {duration: 3291.441, breaks: [755.815, 1383.471, 1956.905, 2456.478, 2904.18]};
+/** Line seams about every 26 s, as Jace 3's lines run, and one chapter 11:40 in. */
+const jaceSeams = () =>
+  Array.from({length: Math.floor(JACE3.duration / 26.3)}, (_, i) => ({at: (i + 1) * 26.3, afterLine: i + 1})).map(s =>
+    s.afterLine === 26 ? {...s, kind: 'chapter' as const, label: 'The Plan'} : s,
+  );
+
+test('an over-long segment first gets a move of a neighbouring break (Jace 3: break 1 into 11:03.5–12:00)', () => {
+  const policy = adPolicy(),
+    warnings = adWarnings(JACE3.duration, JACE3.breaks, policy, jaceSeams(), false);
+  expect(warnings.map(w => [w.kind, w.segment])).toEqual([['ad_segment_too_long', 0]]);
+  const s = warnings[0].suggestion!;
+  expect(s.action).toBe('move');
+  expect(s.breakIndex).toBe(0);
+  expect(s.at).toBeGreaterThanOrEqual(663.471);
+  expect(s.at).toBeLessThanOrEqual(720);
+  // Both segments it bounds stay inside [4, 12] minutes, nearest 10 each: 26.3 × 26 = 11:23.8 (the chapter).
+  expect(s.at).toBe(683.8);
+  expect(s.seam).toBe('chapter');
+  expect(s.minutes.every(m => m >= 4 && m <= 12)).toBe(true);
+  expect(warnings[0].message).toContain('Moving ad break 1 after line 26');
+  // Among equally balanced seams the stronger one wins; with plain seams the closest to 10 + 10 wins.
+  const plain = adWarnings(
+    JACE3.duration,
+    JACE3.breaks,
+    policy,
+    jaceSeams().map(({at, afterLine}) => ({at, afterLine})),
+    false,
+  );
+  expect(plain[0].suggestion!.at).toBe(683.8);
+  // No legal move (the next break too far): a break to add, never inside the last 3 minutes.
+  const stretched = adWarnings(JACE3.duration, [755.815], policy, jaceSeams(), false);
+  expect(stretched[0].suggestion!.action).toBe('add');
+  for (const w of stretched) if (w.suggestion) expect(w.suggestion.at).toBeLessThanOrEqual(JACE3.duration - 180);
+  expect(mergeAdPolicy(undefined, {targetSegmentMinutes: 11}).targetSegmentMinutes).toBe(11);
+  expect(() => mergeAdPolicy(undefined, {targetSegmentMinutes: 13})).toThrow('targetSegmentMinutes');
+});
+
+test('the tail guard: a break added to a long last segment leaves at least minTail after it', () => {
+  const policy = adPolicy(),
+    // 26 minutes after the only break at 4:00; the only seams are late ones.
+    late = [
+      {at: 1500, afterLine: 50},
+      {at: 1700, afterLine: 55},
+      {at: 1790, afterLine: 58},
+    ],
+    [w] = adWarnings(1800, [240], policy, late, false).filter(x => x.kind === 'ad_segment_too_long');
+  expect(w.suggestion!.at).toBeLessThanOrEqual(1800 - 180);
+  // Jace 3: no break after 51:51.
+  const none = adWarnings(JACE3.duration, [], policy, jaceSeams(), false);
+  expect(none[0].suggestion!.plan!.length).toBe(4);
+  for (const p of none[0].suggestion!.plan!) expect(p.at).toBeLessThanOrEqual(JACE3.duration - 180);
+});
+
+test('adSpacing on a cloud version measures its own markers and gives ready-to-send marker operations', () => {
+  const lines = Array.from({length: 125}, (_, i) => ({
+    id: String(i + 1),
+    speaker: 'Narrator',
+    text: 'Line ' + (i + 1),
+    start: i * 26.3,
+    end: i * 26.3 + 25.95,
+    gain: 1,
+    assetId: 'a' + i,
+    sourceStart: 0,
+    sourceEnd: 25.95,
+  }));
+  const project = {
+    showId: 's',
+    title: 'MTG Lore',
+    episode: 'Jace 3',
+    provenance: '',
+    duration: JACE3.duration,
+    src: 'episode:00000000-0000-4000-8000-000000000003',
+    revision: 1,
+    segments: lines,
+    bins: [],
+    assets: lines.map(l => ({id: l.assetId, src: 'app:/data/x.wav', duration: 25.95, bins: []})),
+    muted: [],
+    markers: [
+      ...JACE3.breaks.map((at, i) => ({id: `ad-${i + 1}`, kind: 'ad_break' as const, at, label: 'Mid-roll'})),
+      {id: 'chapter-4', kind: 'chapter' as const, at: 26 * 26.3, label: 'The Plan'},
+    ],
+  } satisfies Project;
+  const view = versionAdSpacing(project, adPolicy());
+  expect(view.markers.map(m => m.id)).toEqual(['ad-1', 'ad-2', 'ad-3', 'ad-4', 'ad-5', 'chapter-4']);
+  expect(view.adSpacing.adSegments.map(s => s.minutes)).toEqual([12.6, 10.46, 9.56, 8.33, 7.46, 6.45]);
+  expect(view.adSpacing.warnings).toHaveLength(1);
+  // The chapter at line 27's start makes the end of line 26 a natural seam.
+  expect(view.adSpacing.warnings[0].suggestion).toMatchObject({
+    action: 'move',
+    breakIndex: 0,
+    afterLine: 26,
+    seam: 'chapter',
+    operation: {kind: 'marker', id: 'ad-1', afterLine: 26},
+  });
+});

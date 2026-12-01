@@ -192,6 +192,8 @@ function sameProject(a: Project, b: Project) {
     a.muted.length === b.muted.length &&
     a.muted.every((m, i) => m === b.muted[i]) &&
     (a.master?.gainDb ?? 0) === (b.master?.gainDb ?? 0) &&
+    // Round 6: a marker edit (an ad break moved) is a change, so a markers-only version is taken, not dropped.
+    (a.markers === b.markers || JSON.stringify(a.markers ?? []) === JSON.stringify(b.markers ?? [])) &&
     a.segments.length === b.segments.length &&
     a.segments.every((c, i) => sameSegment(c, b.segments[i]))
   );

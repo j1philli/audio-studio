@@ -8,11 +8,12 @@ import {runMedia} from './media';
 import type {Store} from './store';
 import {type Production, showInput} from './production';
 import type {Agents} from './agents';
-import {openDocument, currentProject} from '../studio/model';
+import {openDocument, currentProject, type Project} from '../studio/model';
 import {packDocument} from '../studio/document-codec';
 import {episodeProject} from '../studio/episode-project';
 import {DEFAULT_BELOW_SPEECH_LU, levelGain, speechAverage} from '../studio/music-levels';
 import {contextProject} from '../studio/proposals';
+import {applyMarkerOperation, isMarkerOperation, type MarkerOperation} from '../studio/markers';
 import {emptyReview} from '../studio/review';
 import {heardDocument} from '../studio/sync-history';
 import {referencePlan} from '../studio/audition';
@@ -22,6 +23,7 @@ import type {AgentPrincipal} from './agent-tokens';
 import {assets} from './env';
 import {Conflict, DomainError, Forbidden, Invalid, NotFound} from './errors';
 import {incompleteEpisode} from './credit-plan';
+import {adPolicy, versionAdSpacing} from './ad-segments';
 import {newRequestId} from './log';
 import {errorResponse, readJson} from './http/respond';
 import {
@@ -148,7 +150,53 @@ export class SyncApi {
       device = (value as {device?: unknown})?.device;
     if (deviceName && typeof device === 'string') this.store.set('sync.device-name:' + device, deviceName);
     this.edits.recordPublication(result.version, result.published);
+    if (result.published) this.keepMarkers(result.version);
     return this.withContext(result);
+  }
+  /**
+   * Round 6: app builds before round 6 take a markers-only change (an ad break moved through propose_sync_edits)
+   * into their history but not into the episode they edit, so their next publication carries the markers from
+   * before it. A device version whose markers are exactly an earlier version's, under a head that changed them
+   * since, is that stale copy: the service publishes the version again with the head's markers on top of it.
+   * Devices follow it like any server version. Markers a device changed itself (a new layout) match no earlier
+   * version and stay.
+   */
+  private keepMarkers(version: string) {
+    const v = this.versions.get(version);
+    if (!v.base || v.device === this.device) return;
+    const project = (id: string) => currentProject(openDocument(this.versions.get(id).snapshot.document)),
+      mine = project(version),
+      head = project(v.base),
+      print = (p: Project) => JSON.stringify(p.markers ?? []);
+    if (print(mine) === print(head)) return;
+    let older: string | null = this.versions.get(v.base).base;
+    for (let depth = 0; older && depth < 50; depth++) {
+      if (print(project(older)) === print(mine)) break;
+      older = this.versions.get(older).base;
+    }
+    if (!older) return;
+    const doc = openDocument(v.snapshot.document),
+      {markers: _, ...rest} = mine,
+      kept = commit(
+        doc,
+        {...rest, ...(head.markers ? {markers: head.markers} : {})},
+        'Ad breaks and chapters kept',
+        true,
+      );
+    if (kept === doc) return;
+    const result = this.versions.publish(
+      {
+        episode: v.episode,
+        device: this.device,
+        requestKey: `server-sync:markers:${version}`,
+        base: version,
+        label: 'Ad breaks and chapters kept',
+        snapshot: {...v.snapshot, document: packDocument(kept)},
+      },
+      true,
+      true,
+    );
+    this.edits.recordPublication(result.version, result.published);
   }
   choose(value: unknown) {
     const expected = (value as {expectedHead?: string | null})?.expectedHead ?? null,
@@ -253,6 +301,25 @@ export class SyncApi {
     this.edits.recordPublication(result.version, result.published);
     return {...result, seed: result.version, ready: true, context: this.context(result.version)};
   }
+  /** Round 6: a version's markers and its ad-break spacing, measured on that version (the head that ships). */
+  private adSpacingOn(episode: string, project: Project) {
+    let policy;
+    try {
+      policy = this.production.adPolicyFor(episode);
+    } catch {
+      policy = adPolicy();
+    }
+    return versionAdSpacing(project, policy);
+  }
+  /** prepare_sync_episode (MCP): `prepare` with the markers and ad spacing of the version to build on. */
+  async prepareForAgent(episode: string, owner: boolean) {
+    const result = await this.prepare(episode, owner);
+    if (!result.seed) return result;
+    return {
+      ...result,
+      ...this.adSpacingOn(episode, currentProject(openDocument(this.versions.get(result.seed).snapshot.document))),
+    };
+  }
   /** Versions with their author (agent connection label, paired device name, or the service) and edit state. */
   listVersions(episode: string, before?: number) {
     const page = this.versions.list(episode, before);
@@ -280,6 +347,7 @@ export class SyncApi {
         muted: p.muted,
         masterGainDb: p.master?.gainDb ?? 0,
       },
+      ...this.adSpacingOn(branch.episode, p),
       clips,
       assets: p.assets
         .filter(a => assets.has(a.id))
@@ -345,16 +413,7 @@ export class SyncApi {
       p = currentProject(doc),
       device = principal?.id ?? v.device;
     if (!device) throw new Invalid('Owner MCP clients must persist and provide a device UUID.');
-    const plan = proposalPlan(p, {
-        id: crypto.randomUUID(),
-        source: p.src,
-        revision: p.revision,
-        base: projectIdentity(p),
-        label: v.label,
-        explanation: 'Cloud branch proposed through MCP.',
-        operations: Array.isArray(v.operations) ? resolveLaneOperations(p, v.operations) : v.operations,
-      }),
-      after = commit(doc, plan.after, v.label);
+    const after = commit(doc, this.applyOperations(p, v.label, v.operations), v.label);
     if (after === doc) throw new Invalid('These operations make no change.', {status: 422, code: 'no_change'});
     const published = this.versions.publish(
         {
@@ -377,6 +436,40 @@ export class SyncApi {
       ...edit,
       message: proposalMessage(edit.state, principal ? principal.autoApply !== false : null, 'reason' in edit),
     });
+  }
+  /**
+   * The operations of one proposal, in order: clip edits through the app's proposal kernel, marker edits
+   * (round 6: move, add or remove an ad break or chapter) on the service. Marker operations never reach an app:
+   * the saved version holds only the markers they leave.
+   */
+  private applyOperations(project: Project, label: string, operations: unknown): Project {
+    const list = Array.isArray(operations) ? operations : [operations];
+    let current = project;
+    for (let i = 0; i < list.length; ) {
+      if (isMarkerOperation(list[i])) {
+        try {
+          current = applyMarkerOperation(current, list[i] as MarkerOperation);
+        } catch (error) {
+          throw new Invalid((error as Error).message, {status: 422, code: 'invalid_marker'});
+        }
+        i++;
+        continue;
+      }
+      let end = i;
+      while (end < list.length && !isMarkerOperation(list[end])) end++;
+      const run = list.slice(i, end);
+      current = proposalPlan(current, {
+        id: crypto.randomUUID(),
+        source: current.src,
+        revision: current.revision,
+        base: projectIdentity(current),
+        label,
+        explanation: 'Cloud branch proposed through MCP.',
+        operations: resolveLaneOperations(current, run),
+      }).after;
+      i = end;
+    }
+    return current;
   }
   /**
    * Round 3: matches already-placed music to the voices on a cloud branch. Measures every audible clip's source
@@ -718,7 +811,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       access: 'read',
       scope: v => ({version: v.version}),
       description:
-        'Read one immutable cloud branch as an ordinary timeline: project (masterGainDb: the master gain, 0 = none), clips with their audio assets, and review notes. A clip’s stored mix.automation is on its mix.clock: subtract mix.clock.offset for times from the clip’s start (what automation operations take). Clips and notes are paged together (limit each); follow nextCursor until null. Asset url/fileURL need your bearer credential. Use the returned context as contextId for proposals or provider work. Deprecated side effect: if this branch has no context yet, reading records one; call create_episode_context with the version instead.',
+        'Read one immutable cloud branch as an ordinary timeline: project (masterGainDb: the master gain, 0 = none), clips with their audio assets, and review notes. A clip’s stored mix.automation is on its mix.clock: subtract mix.clock.offset for times from the clip’s start (what automation operations take). Clips and notes are paged together (limit each); follow nextCursor until null. Asset url/fileURL need your bearer credential. Use the returned context as contextId for proposals or provider work. markers lists the version’s ad breaks, chapters and gaps ({id, kind, at, label}); adSpacing {adPolicy, adSegments, warnings} measures ad-break spacing on this version, each warning’s suggestion carrying the ready-to-send propose_sync_edits operation (moving a break is the owner’s call). Deprecated side effect: if this branch has no context yet, reading records one; call create_episode_context with the version instead.',
       annotations: readOnly,
       input: zv4
         .object({
@@ -815,18 +908,18 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       access: 'propose',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Register an episode’s completed generated recordings as verified cloud audio, without generating anything. Returns the version to build your next edit on, and its context: the current head with the newest re-recorded lines carried onto it (each retake moves what follows, as adopting a take does), so your earlier applied edits are already in it and an edit on it applies like any other; generation names the bare generation. With no head yet it is the generation, which only an owner can make the head. Neither replaces the head by itself: propose your edits (e.g. your levels) on version and they are applied like any edit. Later generations never overwrite edited versions.',
+        'Register an episode’s completed generated recordings as verified cloud audio, without generating anything. Returns the version to build your next edit on, and its context: the current head with the newest re-recorded lines carried onto it (each retake moves what follows, as adopting a take does), so your earlier applied edits are already in it and an edit on it applies like any other; generation names the bare generation. With no head yet it is the generation, which only an owner can make the head. Neither replaces the head by itself: propose your edits (e.g. your levels) on version and they are applied like any edit. Later generations never overwrite edited versions; markers on the head move with the retakes as its clips do. Returns markers and adSpacing measured on version (as get_sync_version).',
       annotations: idempotent,
       input: zv4.object({episodeId: uuidArg()}).strict(),
       deprecated: {aliases: {episode: 'episodeId'}},
-      handler: (v, c) => sync.prepare(v.episodeId, c.owner),
+      handler: (v, c) => sync.prepareForAgent(v.episodeId, c.owner),
     }),
     defineTool({
       name: 'propose_sync_edits',
       access: 'propose',
       scope: v => ({version: v.baseVersion}),
       description:
-        'Edit an episode: creates a cloud version from baseVersion (use the head from list_sync_versions) with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. When the owner lets your connection apply edits automatically (the default), the edit takes effect at once, like a collaborator in a shared file: it becomes the head, or is merged over edits made after your base, and every owner device follows; the owner can revert it. The reply’s state says what happened: applied (appliedAs is the version now carrying it), or waiting (it overlaps newer edits, listed in overlaps, or the owner applies edits by hand). A newer proposal marks your own older waiting attempts replaced; versions are complete snapshots, so a restart replaces, never stacks. Spends no credits. Persist requestKey before calling and reuse it after a lost reply.',
+        'Edit an episode: creates a cloud version from baseVersion (use the head from list_sync_versions) with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. When the owner lets your connection apply edits automatically (the default), the edit takes effect at once, like a collaborator in a shared file: it becomes the head, or is merged over edits made after your base, and every owner device follows; the owner can revert it. The reply’s state says what happened: applied (appliedAs is the version now carrying it), or waiting (it overlaps newer edits, listed in overlaps, or the owner applies edits by hand). A newer proposal marks your own older waiting attempts replaced; versions are complete snapshots, so a restart replaces, never stacks. Spends no credits. Persist requestKey before calling and reuse it after a lost reply.',
       annotations: idempotent,
       input: zv4
         .object({

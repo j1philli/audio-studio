@@ -5,15 +5,26 @@
  * where a break would balance the segments, snapped to a line seam. Pure.
  */
 import {z} from 'zod';
+import type {Project} from '../studio/model';
+import {spokenLines} from '../studio/markers';
 
 export const AD_POLICY_DEFAULTS = {maxSegmentMinutes: 12, minSegmentMinutes: 4, minTailMinutes: 3} as const;
-export type AdPolicy = {maxSegmentMinutes: number; minSegmentMinutes: number; minTailMinutes: number};
+/** Round 6: the segment length suggestions aim for (clamped into [min, max]) when no policy names one. */
+export const DEFAULT_TARGET_SEGMENT_MINUTES = 10;
+export type AdPolicy = {
+  maxSegmentMinutes: number;
+  minSegmentMinutes: number;
+  minTailMinutes: number;
+  /** Round 6: what a suggested move or plan aims each segment at; absent = 10 (clamped into [min, max]). */
+  targetSegmentMinutes?: number;
+};
 /** save_show's `adPolicy`: any subset; omitted fields keep the saved (or default) values. */
 export const adPolicyInput = z
   .object({
     maxSegmentMinutes: z.number().min(1).max(120).optional(),
     minSegmentMinutes: z.number().min(0).max(60).optional(),
     minTailMinutes: z.number().min(0).max(60).optional(),
+    targetSegmentMinutes: z.number().min(1).max(120).optional(),
   })
   .strict();
 /** The effective policy: stored values over the defaults. */
@@ -27,6 +38,11 @@ export function mergeAdPolicy(stored: Partial<AdPolicy> | undefined, input: z.in
     throw new Error('adPolicy: minSegmentMinutes cannot exceed maxSegmentMinutes.');
   if (next.minTailMinutes > next.maxSegmentMinutes)
     throw new Error('adPolicy: minTailMinutes cannot exceed maxSegmentMinutes.');
+  if (
+    next.targetSegmentMinutes !== undefined &&
+    (next.targetSegmentMinutes < next.minSegmentMinutes || next.targetSegmentMinutes > next.maxSegmentMinutes)
+  )
+    throw new Error('adPolicy: targetSegmentMinutes must be between minSegmentMinutes and maxSegmentMinutes.');
   return next;
 }
 
@@ -97,6 +113,10 @@ export type AdWarning = {
     seam: SeamKind | 'none';
     /** The chapter title or music track of a natural seam. */
     seamLabel?: string;
+    /** Round 6: every break of a planned set, for an episode over the maximum with none. */
+    plan?: {at: number; afterLine?: number; seam: SeamKind | 'none'; seamLabel?: string}[];
+    /** Round 6, on a cloud version: the ready-to-send propose_sync_edits operation for this suggestion. */
+    operation?: Record<string, unknown>;
   } | null;
   message: string;
 };
@@ -160,9 +180,83 @@ const where = (s: Seam) =>
     : s.kind
       ? `, at a ${s.kind}${s.label ? ` (${s.label})` : ''}`
       : '');
+/** Round 6: the segment length a move or plan aims at, in minutes, inside the policy's bounds. */
+export const targetMinutes = (policy: AdPolicy) =>
+  Math.min(
+    policy.maxSegmentMinutes,
+    Math.max(policy.minSegmentMinutes, policy.targetSegmentMinutes ?? DEFAULT_TARGET_SEGMENT_MINUTES),
+  );
+/** Stronger natural seams first; a plain line end last. */
+const seamRank = (s: Seam) => (s.kind ? SEAM_KINDS.indexOf(s.kind) : SEAM_KINDS.length);
+type Move = {breakIndex: number; seam: Seam; lo: number; hi: number; score: number};
 /**
- * Spacing warnings for an episode with at least one ad break (an episode without breaks gets none).
- * `seams` are where a break may go; suggestions snap to them.
+ * Round 6: the best move of a break next to the over-long segment `i` to a seam, leaving both segments it bounds
+ * within [min, max] (the one after the last break at least minTail). Ranked by squared distance of the two
+ * lengths from the target, then by seam (a chapter before a plain line end), then earlier. Null when none fits.
+ */
+function bestMove(
+  segments: readonly AdSegment[],
+  points: readonly number[],
+  i: number,
+  policy: AdPolicy,
+  seams: readonly Seam[],
+): Move | null {
+  const last = segments.length - 1,
+    target = targetMinutes(policy),
+    moves: Move[] = [];
+  for (const b of [i - 1, i]) {
+    if (b < 0 || b >= points.length) continue;
+    const lo = segments[b].start,
+      hi = segments[b + 1].end,
+      floor = b + 1 === last ? policy.minTailMinutes : policy.minSegmentMinutes;
+    for (const s of seams) {
+      if (s.at <= lo + 1 || s.at >= hi - 1 || Math.abs(s.at - points[b]) <= 1) continue;
+      const before = (s.at - lo) / 60,
+        after = (hi - s.at) / 60;
+      if (before < policy.minSegmentMinutes || before > policy.maxSegmentMinutes) continue;
+      if (after < floor || after > policy.maxSegmentMinutes) continue;
+      moves.push({breakIndex: b, seam: s, lo, hi, score: round((before - target) ** 2 + (after - target) ** 2, 2)});
+    }
+  }
+  moves.sort((x, y) => x.score - y.score || seamRank(x.seam) - seamRank(y.seam) || x.seam.at - y.seam.at);
+  return moves[0] ?? null;
+}
+/**
+ * Round 6: breaks for an episode over the maximum that has none: as many segments as the target length gives
+ * (at least enough for the maximum), each break at a seam that keeps every segment within [min, max] and the
+ * last at least minTail, preferring a natural seam near the even split. Null when the seams cannot do it.
+ */
+export function planBreaks(duration: number, policy: AdPolicy, seams: readonly Seam[]): Seam[] | null {
+  const max = policy.maxSegmentMinutes * 60,
+    min = policy.minSegmentMinutes * 60,
+    tail = policy.minTailMinutes * 60;
+  let parts = Math.max(Math.ceil(duration / max), Math.round(duration / (targetMinutes(policy) * 60)));
+  while (parts > 2 && duration / parts < min) parts--;
+  if (parts < 2) return null;
+  const plan: Seam[] = [];
+  let previous = 0;
+  for (let k = 1; k < parts; k++) {
+    const left = parts - k,
+      lo = Math.max(previous + min, duration - left * max),
+      hi = Math.min(previous + max, duration - (left - 1) * min - tail),
+      ideal = previous + (duration - previous) / (left + 1),
+      fits = seams.filter(s => s.at >= lo && s.at <= hi);
+    if (!fits.length) return null;
+    const seam =
+      naturalSeam(fits, ideal, lo - 2, hi + 2, seamWindow((duration - previous) / (left + 1)), {
+        before: 0,
+        after: 0,
+        most: Number.POSITIVE_INFINITY,
+      }) ?? fits.reduce((a, b) => (Math.abs(b.at - ideal) < Math.abs(a.at - ideal) ? b : a));
+    plan.push(seam);
+    previous = seam.at;
+  }
+  return plan;
+}
+/**
+ * Spacing warnings. `seams` are where a break may go; suggestions snap to them. An over-long segment first gets
+ * a move of a neighbouring break (round 6), else a break to add; a short segment a move. An episode over the
+ * maximum with no break gets one warning with a planned set (`suggestion.plan`).
  */
 export function adWarnings(
   duration: number,
@@ -171,26 +265,84 @@ export function adWarnings(
   seams: readonly Seam[],
   estimated: boolean,
 ): AdWarning[] {
-  const points = [...breaks].filter(b => b > 0 && b < duration).sort((a, b) => a - b);
-  if (!points.length) return [];
+  const points = [...breaks].filter(b => b > 0 && b < duration).sort((a, b) => a - b),
+    about = estimated ? 'about ' : '';
+  if (!points.length) {
+    if (duration <= policy.maxSegmentMinutes * 60) return [];
+    const plan = planBreaks(duration, policy, seams),
+      edges = [0, ...(plan ?? []).map(p => p.at), duration],
+      lengths = edges.slice(1).map((e, i) => e - edges[i]);
+    return [
+      {
+        kind: 'ad_segment_too_long',
+        segment: 0,
+        start: 0,
+        end: round(duration),
+        minutes: round(duration / 60, 2),
+        limitMinutes: policy.maxSegmentMinutes,
+        estimated,
+        suggestion: plan
+          ? {
+              action: 'add',
+              at: round(plan[0].at),
+              ...(plan[0].afterLine !== undefined ? {afterLine: plan[0].afterLine} : {}),
+              minutes: lengths.map(l => round(l / 60, 2)),
+              ...why(plan[0]),
+              plan: plan.map(p => ({
+                at: round(p.at),
+                ...(p.afterLine !== undefined ? {afterLine: p.afterLine} : {}),
+                ...why(p),
+              })),
+            }
+          : null,
+        message:
+          `The episode runs ${about}${clock(duration)} with no ad break, over the show’s ${policy.maxSegmentMinutes}-minute maximum.` +
+          (plan
+            ? ` ${plan.length} [AD BREAK]s (${plan.map(where).join('; ')}) would give segments of ${lengths.map(clock).join(', ')}.`
+            : ' No set of line seams can keep every segment inside the policy.'),
+      },
+    ];
+  }
   const segments = adSegments(duration, points),
     warnings: AdWarning[] = [],
-    about = estimated ? 'about ' : '',
     last = segments.length - 1;
   segments.forEach((seg, i) => {
     const len = seg.end - seg.start,
       base = {segment: i, start: seg.start, end: seg.end, minutes: seg.minutes, estimated},
       name = i === 0 ? 'The first segment' : i === last ? 'The last segment' : `Segment ${i + 1}`;
     if (len > policy.maxSegmentMinutes * 60) {
-      // Add a break: split into equal parts no longer than the maximum; suggest the first split point.
+      const over = `${name} runs ${about}${clock(len)} (${clock(seg.start)}–${clock(seg.end)}), over the show’s ${policy.maxSegmentMinutes}-minute maximum.`;
+      // Round 6: moving a neighbouring break to a seam, when that keeps both of its segments inside the policy.
+      const move = bestMove(segments, points, i, policy, seams);
+      if (move) {
+        const s = move.seam;
+        warnings.push({
+          kind: 'ad_segment_too_long',
+          ...base,
+          limitMinutes: policy.maxSegmentMinutes,
+          suggestion: {
+            action: 'move',
+            breakIndex: move.breakIndex,
+            at: round(s.at),
+            ...(s.afterLine !== undefined ? {afterLine: s.afterLine} : {}),
+            minutes: [round((s.at - move.lo) / 60, 2), round((move.hi - s.at) / 60, 2)],
+            ...why(s),
+          },
+          message: `${over} Moving ad break ${move.breakIndex + 1} ${where(s)} would give ${clock(s.at - move.lo)} and ${clock(move.hi - s.at)}.`,
+        });
+        return;
+      }
+      // Add a break: split into equal parts no longer than the maximum; suggest the first split point, never
+      // closer to the end than the tail minimum allows.
       const parts = Math.ceil(len / (policy.maxSegmentMinutes * 60)),
         target = seg.start + len / parts,
+        after = (i === last ? policy.minTailMinutes : policy.minSegmentMinutes) * 60,
         seam =
           naturalSeam(seams, target, seg.start, seg.end, seamWindow(len / parts), {
             before: policy.minSegmentMinutes * 60,
-            after: (i === last ? policy.minTailMinutes : policy.minSegmentMinutes) * 60,
+            after,
             most: policy.maxSegmentMinutes * 60,
-          }) ?? nearestSeam(seams, target, seg.start, seg.end);
+          }) ?? nearestSeam(seams, target, seg.start, i === last ? seg.end - after + 1 : seg.end);
       warnings.push({
         kind: 'ad_segment_too_long',
         ...base,
@@ -205,7 +357,7 @@ export function adWarnings(
             }
           : null,
         message:
-          `${name} runs ${about}${clock(len)} (${clock(seg.start)}–${clock(seg.end)}), over the show’s ${policy.maxSegmentMinutes}-minute maximum.` +
+          over +
           (seam
             ? ` An [AD BREAK] ${where(seam)} would split it into ${clock(seam.at - seg.start)} and ${clock(seg.end - seam.at)}${parts > 2 ? `; it needs ${parts - 1} breaks in all` : ''}.`
             : ' No line seam inside it can take a break.'),
@@ -250,4 +402,77 @@ export function adWarnings(
     });
   });
   return warnings;
+}
+
+/**
+ * Round 6: where a break can go on a cloud version, measured on its own clips: the end of each spoken line but
+ * the last (`afterLine` in playing order), with the natural seam there: a chapter marker in the pause, a music
+ * clip starting or stopping in it, a [GAP] marker (a music-up), or a pause of at least 1.5 s (a scene break).
+ */
+export function versionSeams(project: Project): Seam[] {
+  const lines = spokenLines(project),
+    music = project.segments.filter(s => s.role === 'music'),
+    markers = project.markers ?? [],
+    out: Seam[] = [];
+  let end = 0;
+  for (let i = 0; i + 1 < lines.length; i++) {
+    end = Math.max(end, lines[i].end);
+    const next = lines[i + 1].start,
+      inside = (t: number) => t >= end - 0.5 && t <= Math.max(end, next) + 0.5,
+      found: {kind: SeamKind; label?: string}[] = [];
+    for (const m of markers)
+      if (inside(m.at) && m.kind === 'chapter') found.push({kind: 'chapter', label: m.label});
+      else if (inside(m.at) && m.kind === 'gap') found.push({kind: 'music-up'});
+    for (const c of music)
+      if (inside(c.start) || inside(c.end)) found.push({kind: 'music change', ...(c.text ? {label: c.text} : {})});
+    if (next - end >= SCENE_PAUSE) found.push({kind: 'scene break'});
+    found.sort((a, b) => SEAM_KINDS.indexOf(a.kind) - SEAM_KINDS.indexOf(b.kind));
+    const best = found[0];
+    out.push({
+      at: round(end),
+      afterLine: i + 1,
+      ...(best ? {kind: best.kind, ...(best.label ? {label: best.label.slice(0, 160)} : {})} : {}),
+    });
+  }
+  return out;
+}
+/**
+ * Round 6: the markers of a cloud version and its ad-break spacing, measured on that version (the head that
+ * ships) rather than the generated layout. Each suggestion carries the propose_sync_edits operation that makes
+ * it, for the owner to choose: moving a break is an editorial call, never made automatically.
+ */
+export function versionAdSpacing(project: Project, policy: AdPolicy) {
+  const markers = (project.markers ?? []).map(m => ({...m})),
+    breaks = markers
+      .filter(m => m.kind === 'ad_break' && m.at > 0 && m.at < project.duration)
+      .sort((a, b) => a.at - b.at),
+    warnings = adWarnings(
+      project.duration,
+      breaks.map(b => b.at),
+      policy,
+      versionSeams(project),
+      false,
+    ).map(w => {
+      const s = w.suggestion;
+      if (!s) return w;
+      const place = s.afterLine !== undefined ? {afterLine: s.afterLine} : {at: s.at},
+        operation =
+          s.action === 'move' && s.breakIndex !== undefined
+            ? {kind: 'marker', id: breaks[s.breakIndex].id, ...place}
+            : {kind: 'add_marker', type: 'ad_break', label: 'Mid-roll', ...place};
+      return {...w, suggestion: {...s, operation}};
+    });
+  return {
+    markers,
+    adSpacing: {
+      adPolicy: policy,
+      adSegments: breaks.length
+        ? adSegments(
+            project.duration,
+            breaks.map(b => b.at),
+          )
+        : [],
+      warnings,
+    },
+  };
 }

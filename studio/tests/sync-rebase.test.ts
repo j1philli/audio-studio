@@ -153,3 +153,75 @@ test('clips added on the head move with what precedes them', () => {
   const rebased = rebaseGeneration(g88, g89, head)!;
   expect(rebased.segments.find(s => s.id === '900')).toMatchObject({start: 10.5, end: 11});
 });
+
+// Round 6 #5: markers move with the lines. g88's break sits in the pause after line 2, its chapter where line 3
+// starts; g89's layout moved both by the second line 1 gained.
+const marked = (p: Project, at: [number, number]): Project => ({
+  ...p,
+  markers: [
+    {id: 'ad-1', kind: 'ad_break', at: at[0], label: 'Mid-roll', gap: 0.5},
+    {id: 'chapter-1', kind: 'chapter', at: at[1], label: 'Part two'},
+  ],
+});
+const m88 = marked(g88, [4.75, 5]),
+  m89 = marked(g89, [5.75, 6]);
+
+test('a retake that grows before a break shifts the break and chapter after it', () => {
+  // The head never changed its markers: the generation's, laid out after the longer line.
+  const untouched = rebaseGeneration(m88, m89, marked(v5, [4.75, 5]))!;
+  expect(untouched.markers?.map(m => m.at)).toEqual([5.75, 6]);
+  // The head moved the break (an edit) and added a chapter: kept, and moved by what line 1 gained.
+  const head = {
+    ...v5,
+    markers: [
+      {id: 'ad-1', kind: 'ad_break' as const, at: 2.25, label: 'Mid-roll', gap: 0.5},
+      {id: 'chapter-1', kind: 'chapter' as const, at: 5, label: 'Part two'},
+      {id: 'chapter-9', kind: 'chapter' as const, at: 0, label: 'Cold open'},
+    ],
+  };
+  const rebased = rebaseGeneration(m88, m89, head)!;
+  expect(rebased.markers).toEqual([
+    {id: 'chapter-9', kind: 'chapter', at: 0, label: 'Cold open'},
+    {id: 'ad-1', kind: 'ad_break', at: 3.25, label: 'Mid-roll', gap: 0.5},
+    {id: 'chapter-1', kind: 'chapter', at: 6, label: 'Part two'},
+  ]);
+  // A marker edit on the head survives the rebase: its place relative to the lines is unchanged.
+  const line2 = rebased.segments.find(s => s.id === '2')!;
+  expect(rebased.markers![1].at).toBeLessThan(line2.start);
+});
+
+test('markers merge three ways by id, with conflicts like other episode fields', () => {
+  const base = m88,
+    moved = (p: Project, id: string, at: number): Project => ({
+      ...p,
+      markers: p.markers!.map(m => (m.id === id ? {...m, at} : m)),
+    });
+  // One side moved the break, the other changed a clip: both land.
+  const local = moved(base, 'ad-1', 2.25),
+    remote = {...base, segments: base.segments.map(s => (s.id === '3' ? {...s, gain: 0.5} : s))},
+    clean = mergeTimeline(base, local, remote);
+  expect(clean.ready).toBe(true);
+  expect(clean.project.markers!.find(m => m.id === 'ad-1')!.at).toBe(2.25);
+  expect(clean.project.segments.find(s => s.id === '3')!.gain).toBe(0.5);
+  // The remote's own marker move lands under the local header too.
+  expect(mergeTimeline(base, remote, local).project.markers!.find(m => m.id === 'ad-1')!.at).toBe(2.25);
+  // Added on one side, removed on the other.
+  const added = {
+      ...base,
+      markers: [...base.markers!, {id: 'ad-2', kind: 'ad_break' as const, at: 7, label: 'Late'}],
+    },
+    removed = {...base, markers: base.markers!.filter(m => m.id !== 'chapter-1')},
+    both = mergeTimeline(base, added, removed);
+  expect(both.ready).toBe(true);
+  expect(both.project.markers!.map(m => m.id)).toEqual(['ad-1', 'ad-2']);
+  // Both moved the same break differently: a conflict on that marker, resolved by choice.
+  const conflict = mergeTimeline(base, moved(base, 'ad-1', 2.25), moved(base, 'ad-1', 7));
+  expect(conflict.ready).toBe(false);
+  expect(conflict.unresolved.map(c => [c.id, c.group])).toEqual([['marker:ad-1', 'ad break ad-1']]);
+  expect(conflict.project.markers!.find(m => m.id === 'ad-1')!.at).toBe(4.75);
+  const chosen = mergeTimeline(base, moved(base, 'ad-1', 2.25), moved(base, 'ad-1', 7), {'marker:ad-1': 'remote'});
+  expect(chosen.ready).toBe(true);
+  expect(chosen.project.markers!.find(m => m.id === 'ad-1')!.at).toBe(7);
+  // Projects without markers keep none.
+  expect('markers' in mergeTimeline(g88, v5, g88).project).toBe(false);
+});

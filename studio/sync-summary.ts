@@ -1,5 +1,6 @@
 /** Plain-language summaries of what one version changes relative to another (no ids, no hashes). */
 import type {Project, Segment} from './model';
+import {markerChanges} from './markers';
 
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const db = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(Math.round(value * 10) / 10)} dB`;
@@ -50,6 +51,7 @@ export function changeSummary(before: Project, after: Project) {
   if (muted.length) parts.push('Muted ' + muted.join(', '));
   if (unmuted.length) parts.push('Unmuted ' + unmuted.join(', '));
   if (before.title !== after.title) parts.push('Renamed');
+  parts.push(...markerChanges(before, after));
   return parts.length ? parts.join(' · ') : 'No change to the timeline';
 }
 const timing = (c: Segment) => JSON.stringify([c.start, c.end, c.sourceStart, c.sourceEnd]);

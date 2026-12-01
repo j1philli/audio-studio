@@ -196,10 +196,51 @@ export const syncEditOperations = () =>
               ),
           })
           .strict(),
+        ...markerEditOperations(),
       ]),
     )
     .min(1)
     .max(100);
+
+/** Where a marker goes: a timeline second, or after a spoken line (1-based, as ad-spacing seams number them). */
+const markerPlace = {
+  at: z.number().min(0).max(7200).optional().describe('Timeline second.'),
+  afterLine: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe(
+      'Instead of at: after this spoken line (1-based, in playing order, as adSpacing suggestions number them). An ad break goes in the middle of the pause after the line, a chapter where the next line starts.',
+    ),
+};
+const onePlace = (v: {at?: number; afterLine?: number}) => (v.at === undefined) !== (v.afterLine === undefined);
+/**
+ * Round 6: ad breaks and chapters as edits on a cloud branch, undone (reverted) like any other. Applied on the
+ * service: only the moved markers reach the saved version, so every app build reads it.
+ */
+const markerEditOperations = () =>
+  [
+    z
+      .object({
+        kind: z.literal('marker'),
+        id: z.string().min(1).max(64).describe('The marker id (ad-1, chapter-2, …) from get_sync_version markers.'),
+        ...markerPlace,
+      })
+      .strict()
+      .refine(onePlace, 'Pass at or afterLine, not both.'),
+    z
+      .object({
+        kind: z.literal('add_marker'),
+        type: z.enum(['ad_break', 'chapter']),
+        label: z.string().max(160),
+        id: z.string().min(1).max(64).optional().describe('Default: the next free ad-N or chapter-N.'),
+        ...markerPlace,
+      })
+      .strict()
+      .refine(onePlace, 'Pass at or afterLine, not both.'),
+    z.object({kind: z.literal('remove_marker'), id: z.string().min(1).max(64)}).strict(),
+  ] as const;
 
 /** Uniform pagination (MCP-3): pass a previous `nextCursor` as `cursor`; `nextCursor` is null on the last page. */
 export const cursorArg = () =>

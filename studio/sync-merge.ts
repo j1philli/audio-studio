@@ -1,5 +1,5 @@
 /** Three-way audio merge. Unresolved choices never silently publish. */
-import {type Project, type Segment, MAX_CLIPS} from './model';
+import {type EpisodeMarker, type Project, type Segment, MAX_CLIPS} from './model';
 import {GAIN_LIMIT} from './mix-controls';
 export type Choice = 'local' | 'remote' | 'both';
 export type Conflict = {id: string; clip: string; group: string; local: unknown; remote: unknown; allowBoth: boolean};
@@ -94,6 +94,22 @@ export function mergeTimeline(base: Project, local: Project, remote: Project, ch
   const fields: Record<string, unknown> = {};
   for (const key of ['title', 'episode', 'provenance'] as const)
     fields[key] = pick('episode:' + key, '', key, base[key], local[key], remote[key]);
+  // Round 6: markers (ad breaks, chapters, gaps) merge three ways by id, like clips: a marker one side moved,
+  // added or removed takes that side's; both changing it differently is a conflict on that marker.
+  const markerIds = [
+      ...new Set([...(base.markers ?? []), ...(local.markers ?? []), ...(remote.markers ?? [])].map(m => m.id)),
+    ],
+    marker = (p: Project, id: string) => p.markers?.find(m => m.id === id) ?? null,
+    markers: EpisodeMarker[] = [];
+  for (const id of markerIds) {
+    const b = marker(base, id),
+      l = marker(local, id),
+      r = marker(remote, id),
+      kind = (l ?? r ?? b)!.kind === 'ad_break' ? 'ad break' : (l ?? r ?? b)!.kind;
+    const selected = pick('marker:' + id, '', `${kind} ${id}`, b, l, r) as EpisodeMarker | null;
+    if (selected) markers.push(selected);
+  }
+  markers.sort((a, b) => a.at - b.at);
   const speakers = new Set([...base.muted, ...local.muted, ...remote.muted]);
   const muted = [...speakers].filter(
     s =>
@@ -131,10 +147,11 @@ export function mergeTimeline(base: Project, local: Project, remote: Project, ch
     local.master ?? {gainDb: 0},
     remote.master ?? {gainDb: 0},
   ) as Project['master'];
-  const {master: _localMaster, ...header} = local;
+  const {master: _localMaster, markers: _localMarkers, ...header} = local;
   const project = {
     ...header,
     ...fields,
+    ...(markers.length ? {markers} : {}),
     ...(master?.gainDb ? {master} : {}),
     assets: [...assets.values()],
     segments: clips,
