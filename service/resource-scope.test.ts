@@ -260,6 +260,7 @@ const table: Record<string, 'global' | 'filtered' | ((w: World) => Record<string
     requestKey: 'pa',
   }),
   get_show_pronunciations: w => ({showId: w.show}),
+  lint_script_markup: w => ({showId: w.show, script: 'Narrator: Hello.'}),
   save_pronunciation_evidence: w => ({
     showId: w.show,
     expectedRevision: 0,

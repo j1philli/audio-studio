@@ -10,6 +10,8 @@ import type {ReviewNotes} from '../review-notes';
 import {fishCreditView} from '../fish-credits';
 import {READ_MEASURE_WAIT_MS} from '../loudness';
 import {quoteEpisode} from '../credit-plan';
+import {acceptMarkupInput, assertMarkup, lintEpisode, lintLines, withMarkup} from '../markup-gate';
+import {parseScript} from '../../studio/script';
 import {GAIN_LIMIT} from '../../studio/mix-controls';
 import {resolveLaneOperations} from '../../studio/proposals';
 import {Forbidden, Invalid, NotFound} from '../errors';
@@ -157,8 +159,45 @@ const episodeSummary = out({
   created: timestamp(),
 });
 
+const markupSummary = out({
+  lines: z.number().int(),
+  tagged: z.number().int(),
+  withLifts: z.number().int(),
+  liftTokens: z.number().int(),
+  leading: z.number().int(),
+  handRespellings: z.number().int(),
+  unpicked: z.number().int(),
+  blocking: z.number().int(),
+  warnings: z.number().int(),
+}).describe(
+  'Markup lint counts (R6): spoken lines, tagged lines, lines with lifts, mid-line lifts, leading lifts, hand respellings, distinct unpicked names, blocking findings, warnings.',
+);
+const markupFindings = z
+  .array(
+    out({
+      lineId: z.string(),
+      rule: z.string(),
+      level: z.enum(['block', 'warn']),
+      start: z.number().int(),
+      end: z.number().int(),
+      text: z.string(),
+      term: z.string(),
+      source: z.enum(['authored', 'sent']),
+      fixable: z.boolean(),
+      message: z.string(),
+      fix: z.string(),
+    }),
+  )
+  .describe('Markup lint findings (R6), offsets into the authored line text; see lint_script_markup.');
+/** R6 #1: how the markup lint is described on every tool that reports it. */
+const MARKUP_NOTE =
+  'Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents.';
+
 export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
   const {production, agents, worker, voices, transcriptions, tasks, trial, kick} = d;
+  const markup = {entries: (show: string) => production.showPronunciations(show)};
+  /** Agents are gated by the markup lint; the owner never is. */
+  const gated = (c: {owner: boolean}) => !c.owner;
   const credits = out({
     limit: z.number().int().describe('The owner’s Fish credit limit (owner-set; agents cannot change it).'),
     used: z.number().describe('Credits spent: reconciled charges plus older finished work at its reservation.'),
@@ -698,7 +737,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       name: 'request_line_retake',
       access: 'generate',
       scope: v => ({episode: v.episodeId}),
-      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Next: poll list_line_takes.`,
+      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through. Next: poll list_line_takes.`,
       annotations: idempotent,
       input: z
         .object({
@@ -731,6 +770,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             .min(0)
             .optional()
             .describe('Span retake by 0-based sentence of the adopted take’s text, instead of range.'),
+          acceptMarkup: acceptMarkupInput.optional(),
           sourceStart: z
             .number()
             .min(0)
@@ -741,10 +781,17 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           sourceEnd: z.number().min(0).optional().describe('Span retake: seconds where the replaced span ends.'),
         })
         .strict(),
-      handler: async ({episodeId, ...retake}, c) => {
+      handler: async ({episodeId, acceptMarkup, ...retake}, c) => {
         if (retake.confirmUncertain && !c.owner)
           throw new Forbidden('Only the owner can authorize separate paid work after an uncertain submission.');
-        const result = await production.takes.request(episodeId, retake);
+        const result = await production.takes.request(
+          episodeId,
+          retake,
+          gated(c)
+            ? (episode, lineId, text) =>
+                assertMarkup(lintEpisode(markup, episode, {lineId, text}).findings, [lineId], acceptMarkup)
+            : undefined,
+        );
         kick();
         return result;
       },
@@ -932,7 +979,9 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             ? {show: v.showId, whole: true}
             : [],
       description:
-        'Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (`reserved`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings; every later quote, generation and retake uses the show’s current picks and refreshes this copy. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. Next: fix issues, then generate_episode with the returned id and revision.',
+        'Create a draft episode from a supplied "Speaker: line" script and a saved show (showId from list_shows). Whole-line cues are production markers, never spoken or charged: [AD BREAK] or [AD BREAK: label] (a mid-roll point marker whose gap is adBreakGap, else pause; listed as adBreaks, not chapters), [CHAPTER: title], [GAP 12] (12 s of true silence; a playing bed continues un-ducked), [PAUSE 0.8] (the pause after the previous line; also at the end of a spoken line), and [MUSIC: <id or title from list_music_library> | bed start|bed stop|sting|intro|outro] with optional settings such as "| gain 0.4 | gain +4dB | duck 0.12 | attack 0.3 | release 1 | hold 2 | fade 2 | length 8 | overlap 1 | in 0:13 | out 2:18" (gain up to +12 dB; beds duck under speech by default with the episode/show duck; hold keeps the duck down through speech gaps shorter than hold seconds; in/out pick the source region, which a bed loops with an equal-power splice at each loop seam, 0.25 s unless "loop xfade 0.5" (0 butts the loops); "no duck" turns ducking off; "level auto" or "level -18LU" sets the gain from measured loudness so the music sits that many LU under the episode’s speech average as heard under speech (auto: musicLevel.belowSpeechLU, else 18), clamped to +12 dB, instead of gain ("level off" keeps the fixed gain even under a show/episode musicLevel; one-shots are only automatic with their own level); "music up -2LU" (or musicLevel.musicUpLU for automatic beds) puts the part of the track heard in each un-ducked [GAP] the bed plays through that many LU from the speech average with a volume move, and level auto matches the part of the track that is heard (a bed’s loop region, a one-shot’s played span); a bed without "out" loops before a measured tail of near-silence (over 1 s, 30 LU under the track) and loop seams snap to the quietest point within 0.5 s, unless "loop end file" (alias "loop tail keep"); "crossfade 3" on a bed start crossfades from a bed stopped at the same point: the old bed plays on 3 s fading out while the new one fades in, both equal-power (overlapping bed fades are always equal-power)). get_episode musicLevels lists the gain each music cue got and why, each bed’s loop region, its music-up moves and the placed peak. Volume moves on a playing bed: [MUSIC: Bed | swell +6dB over 2 | hold 4 | back over 2] or [MUSIC: Bed | dip -8dB over 1]; "hold line" holds until the next spoken line has ended (a paragraph), "hold 3 lines" until the next three have, "hold cue" until the next cue after a spoken line, all resolved from the generated audio. Bracketed delivery tags inside a spoken line, or lowercase ones like [pause], stay text. duck sets this episode’s default bed duck {floor, attack, release, hold}; musicLevel {belowSpeechLU, musicUpLU} this episode’s default music level (else the show’s; it also makes beds without gain or level automatic). cues is the structured equivalent; script issues include unknown cues and unresolved music. Returns the episode with script issues and its offline Fish credit estimate (`reserved`: each Fish line’s UTF-8 text bytes, ×2 for a voice known to be another account’s professional clone, +16 credits; instructions are not billed); does not generate audio, contact Fish or spend credits. Pronunciations: the show’s chosen renderings are captured now (pronunciations) and applied automatically at generation, so write the script with normal spellings; every later quote, generation and retake uses the show’s current picks and refreshes this copy. appliedPronunciations lists each term, its rendering, the lines it occurs in (whole-word, case-insensitive) and how it is applied: Fish gets respellings substituted into the text it is sent (method text; IPA/provider notations need a Fish instructions field), OpenAI gets delivery instructions, xAI its phrase map. The stored script never changes. Choices made later apply only to episodes prepared later. The episode pins a snapshot of the cast, including each Fish member’s model (drama-3 needed for [directions] and tags such as <whisper>), and the show’s renderWrapper; a later save_show does not change it. Each line’s sentText previews the exact text Fish will receive (wrapper and respellings applied; the estimate prices it). Ad-break spacing: adSegments [{start, end, minutes}] are the program segments between [AD BREAK]s and warnings lists non-blocking ad_segment_too_long / ad_segment_too_short / ad_tail_too_short findings under the show’s adPolicy (default: segments 4–12 minutes, at least 3 after the last break), each with a suggestion {action add|move, afterLine, at, minutes} saying where a break would balance the segments. Before audio exists the times are estimates (adSegmentsEstimated: true): each voice’s words per minute from its generated history (speechRates), else 150 wpm, plus the real pauses, gaps, ad-break gaps and music cues. Sent-text limits are blocking issues: no paired tag span (<slow>…</slow>, <whisper>…</whisper> or any <tag>…</tag>, tags included) may exceed 800 UTF-8 bytes, because Fish speaks each pair in one piece and stops after about 95 s; each issue names the line, tag and byte count. A line over the Fish account’s per-call text limit (perCallTextLimit in get_fish_credits, when Fish states one) is an issue too. The renderWrapper never creates an over-long span: a run of sentences that would exceed 800 bytes is wrapped in sentence-boundary pieces (a single sentence over the limit is still an issue). Take reuse: reuse.lines counts Fish lines whose exact arguments match a succeeded take of this show (per line: reusable, the job to reuse); generate_episode reuses that audio for 0 credits, and reserved already excludes them (reuse.savedCredits). Credits: reserved is the cap-safe amount generate_episode reserves (a fresh cached dry-run quote from quote_episode replaces a line’s offline estimate); estimate is the expected charge (cached quotes, else bytes × the credits per byte Fish actually charged recently, estimateBasis), usually below reserved. quote_episode gets Fish’s exact, free total. Update a draft in place: pass episodeId and expectedRevision (its current revision) with only the fields to change (null clears adBreakGap, cues, duck or musicLevel); the cast, wrapper and pronunciations are snapshotted again, the revision goes up by one, and repeating the same update returns the episode. Refused with episode_not_draft once generation has started. requestKey and showId are then optional and must match the draft. ' +
+        MARKUP_NOTE +
+        ' Next: fix issues, then generate_episode with the returned id and revision.',
       input: z
         .object({
           requestKey: z
@@ -1133,7 +1182,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             throw new Invalid(
               'expectedRevision is required to update a draft (its current revision from get_episode).',
             );
-          return production.updateDraft(v);
+          const updated = production.updateDraft(v);
+          return withMarkup(updated, lintEpisode(markup, updated));
         }
         const missing = (['requestKey', 'showId', 'title', 'script'] as const).filter(k => v[k] === undefined);
         if (missing.length)
@@ -1146,7 +1196,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         const episode = production.prepare(v);
         // delete_episode lets an agent delete only episodes its own connection created.
         if (!c.owner && c.principal) production.recordCreator(episode.id, c.principal);
-        return episode;
+        return withMarkup(episode, lintEpisode(markup, episode));
       },
     }),
     defineTool({
@@ -1186,7 +1236,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback, speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.',
+        'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback, speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.' +
+        MARKUP_NOTE,
       annotations: readOnly,
       input: z.object({episodeId: uuid()}).strict(),
       output: out({
@@ -1195,6 +1246,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         status: z.string(),
         revision: z.number().int(),
         audioRevision: z.number().int(),
+        markupFindings,
+        markupSummary,
         creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
         showCreditLimit: z
           .number()
@@ -1394,7 +1447,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         const measured = await production
           .measureLoudness(v.episodeId, {waitMs: READ_MEASURE_WAIT_MS})
           .catch(() => ({pending: 0}));
-        return {...production.agentEpisode(v.episodeId), loudnessPending: measured.pending};
+        const episode = production.agentEpisode(v.episodeId);
+        return {...withMarkup(episode, lintEpisode(markup, episode)), loudnessPending: measured.pending};
       },
     }),
     defineTool({
@@ -1402,7 +1456,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send; identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates.',
+        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send; identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. ' +
+        MARKUP_NOTE,
       annotations: {...readOnly, ...idempotent},
       input: z
         .object({
@@ -1442,15 +1497,55 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         shortBy: z.number(),
         fitsThrough: z.string().nullable(),
         estimateBasis: out({creditsPerByte: z.number(), source: z.string(), settledJobs: z.number().int()}),
+        markupFindings,
+        markupSummary,
       }),
-      handler: v =>
-        quoteEpisode(production, v.episodeId, {lines: v.lines, reuseTakes: v.reuseTakes, refresh: v.refresh}),
+      handler: async v => {
+        const quote = await quoteEpisode(production, v.episodeId, {
+          lines: v.lines,
+          reuseTakes: v.reuseTakes,
+          refresh: v.refresh,
+        });
+        return withMarkup(quote, lintEpisode(markup, production.episode(v.episodeId)));
+      },
+    }),
+    defineTool({
+      name: 'lint_script_markup',
+      access: 'read',
+      scope: v => ({show: v.showId}),
+      description:
+        'Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you.',
+      annotations: readOnly,
+      input: z.object({showId: uuid(), script: z.string().min(1).max(1000000)}).strict(),
+      output: out({
+        findings: markupFindings,
+        summary: markupSummary,
+        lines: z.array(
+          out({id: z.string(), speaker: z.string(), text: z.string(), suggestedText: z.string().nullable()}),
+        ),
+        issues: z.array(z.string()).describe('Script parse issues (as prepare_episode reports them).'),
+      }),
+      handler: v => {
+        const show = production.show(v.showId),
+          plan = parseScript(v.script),
+          lines = plan.lines.map(l => ({
+            ...l,
+            provider: show.cast.find(c => c.name === l.speaker)?.provider ?? 'fish',
+          })),
+          lint = lintLines(lines, markup.entries(show.id), show.renderWrapper);
+        return {
+          findings: lint.findings,
+          summary: lint.summary,
+          lines: plan.lines.map(l => ({...l, suggestedText: lint.suggestedText.get(l.id) ?? null})),
+          issues: plan.issues,
+        };
+      },
     }),
     defineTool({
       name: 'generate_episode',
       access: 'generate',
       scope: v => ({episode: v.episodeId}),
-      description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Next: poll get_episode until ready_for_review (or partial).`,
+      description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).`,
       annotations: idempotent,
       input: z
         .object({
@@ -1469,13 +1564,22 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             .min(0)
             .optional()
             .describe('Queue lines in order while their reservations fit this many credits (and what remains).'),
+          acceptMarkup: acceptMarkupInput.optional(),
         })
         .strict(),
-      handler: async v => {
+      handler: async (v, c) => {
         const episode = await production.generate(v.episodeId, v.revision, {
           reuseTakes: v.reuseTakes,
           lines: v.lines,
           maxCredits: v.maxCredits,
+          gate: gated(c)
+            ? (ep, lines) =>
+                assertMarkup(
+                  lintEpisode(markup, ep).findings,
+                  lines.map(l => l.id),
+                  v.acceptMarkup,
+                )
+            : undefined,
         });
         kick();
         return episode;

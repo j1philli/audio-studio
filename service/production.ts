@@ -44,6 +44,7 @@ import {fishBilledFields, fishCallEstimate, fishVoiceOf} from './fish-credits';
 import {cachedQuote, episodeCredits, insufficientCredits, selectLines, type LineRange} from './credit-plan';
 import {Conflict, Forbidden, Invalid, NotFound} from './errors';
 import type {MusicCredit} from '../studio/creative-resources';
+import type {MarkupLintEntry} from '../studio/markup-lint';
 import {
   adPolicy as effectiveAdPolicy,
   adPolicyInput,
@@ -347,6 +348,8 @@ export class Production {
   takes: Takes;
   providers?: ProviderJobs;
   pronunciationSnapshot: (show: string) => PronunciationRule[] = () => [];
+  /** R6 #1: the show's current pronunciation memory (terms, alternatives, chosen pick) for the markup lint. */
+  showPronunciations: (show: string) => MarkupLintEntry[] = () => [];
   music?: MusicCatalog;
   /** Measured loudness of generated lines (`job:<id>`) and verified audio (`blob:<sha256>`), round 3. */
   readonly loudness: LoudnessCache;
@@ -1472,7 +1475,13 @@ export class Production {
   async generate(
     id: string,
     revision: number,
-    options: {reuseTakes?: boolean; lines?: LineRange; maxCredits?: number} = {},
+    options: {
+      reuseTakes?: boolean;
+      lines?: LineRange;
+      maxCredits?: number;
+      /** R6 #1: checks the lines about to be queued (agent calls: the markup lint) before anything is reserved. */
+      gate?: (episode: ReturnType<Production['episode']>, lines: {id: string}[]) => void;
+    } = {},
   ) {
     this.livePronunciations(id);
     const episode = this.episode(id),
@@ -1526,6 +1535,10 @@ export class Production {
         showCreditLimit: episode.showCreditLimit,
         partial: options.maxCredits !== undefined,
       }),
+    );
+    options.gate?.(
+      episode,
+      selected.map(s => s.line),
     );
     this.store.db.transaction(() => {
       // A concurrent call may have queued some of these lines already: never queue a line twice.

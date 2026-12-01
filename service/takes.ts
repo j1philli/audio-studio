@@ -496,7 +496,12 @@ export class Takes {
         'A previous take submission may already have used credits. Inspect provider history; only the owner can authorize a separate paid retake.',
       );
   }
-  async request(id: string, raw: unknown) {
+  /** `gate` (R6 #1, agent calls): checks the take's full text before anything is queued; replays skip it. */
+  async request(
+    id: string,
+    raw: unknown,
+    gate?: (episode: ReturnType<Production['episode']>, lineId: string, text: string) => void,
+  ) {
     const input = retakeInput.parse(raw),
       key = `retake:${id}:${input.requestKey}`,
       store = this.production.store;
@@ -522,6 +527,7 @@ export class Takes {
       });
     // The take's full text: a span retake keeps the rest of the adopted take's words.
     const takeText = span ? span.full : input.text;
+    gate?.(ep, input.lineId, takeText);
     this.requireSeparateAuthorization(id, input.lineId, input.confirmUncertain);
     const baseMember = ep.show.cast.find(c => c.name === line.speaker)!,
       {model: takeModel, ...takeOptions} = input.options,

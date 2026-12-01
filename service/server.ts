@@ -145,6 +145,7 @@ export function createService(options: ServiceOptions = {}) {
       rendering: e.alternatives.find(a => a.id === e.chosen)?.rendering ?? '',
       chosenBy: e.chosen ? (e.chosenBy?.kind === 'agent' ? e.chosenBy.label : 'owner') : '',
     }));
+  production.showPronunciations = show => creative.resources.read(show).pronunciations;
   production.pronunciationSnapshot = show =>
     creative.resources.read(show).pronunciations.flatMap(e => {
       const a = e.alternatives.find(a => a.id === e.chosen);
