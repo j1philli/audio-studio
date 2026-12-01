@@ -40,6 +40,7 @@ import {
   type CastMember,
   type MusicReference,
 } from '../studio/script';
+import {directionSupport, effectiveFishModel} from '../studio/model-capabilities';
 import {fishBilledFields, fishCallEstimate, fishVoiceOf} from './fish-credits';
 import {cachedQuote, episodeCredits, insufficientCredits, selectLines, type LineRange} from './credit-plan';
 import {Conflict, Forbidden, Invalid, NotFound} from './errors';
@@ -897,6 +898,7 @@ export class Production {
       line: string;
       job: string;
     }[];
+    const fishSchema = this.takes.fishSchema();
     const lines = plan.lines.map(line => {
       const row = rows.find(r => r.line === line.id),
         job = row ? this.store.job(row.job) : undefined;
@@ -912,7 +914,10 @@ export class Production {
           id: string;
           text?: string;
         } | null);
-      const provider = episode.show.cast.find(c => c.name === line.speaker)?.provider ?? 'fish';
+      const member = episode.show.cast.find(c => c.name === line.speaker),
+        provider = member?.provider ?? 'fish',
+        // Round 6 #3: the model this line's retakes send and how it takes a direction.
+        model = provider === 'fish' ? effectiveFishModel(member && normalizeCastModel(member).model, fishSchema) : null;
       let sent: unknown;
       try {
         sent = job ? JSON.parse(job.args).text : undefined;
@@ -920,6 +925,8 @@ export class Production {
       return {
         ...line,
         provider,
+        model,
+        directionMode: directionSupport(provider, model ?? undefined, fishSchema).mode,
         /** The text Fish receives (wrapper and respellings applied): the job's, else a preview. */
         sentText:
           provider !== 'fish'
@@ -1375,6 +1382,8 @@ export class Production {
         originalText: line.originalText,
         sentText: line.sentText,
         direction: line.direction,
+        model: line.model,
+        directionMode: line.directionMode,
         jobId: line.jobId,
         status: line.status,
         ...(line.status === 'held' ? {heldReason: line.heldReason} : {}),

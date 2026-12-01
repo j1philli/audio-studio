@@ -14,6 +14,8 @@ import type {Production} from './production';
 import type {Agents} from './agents';
 import type {CreativeApi} from './creative-api';
 import {Conflict, DomainError, Invalid, NotFound} from './errors';
+import {directionSupport} from '../studio/model-capabilities';
+import {fishModelChoices} from '../studio/script';
 
 /** Nudges background work after a mutation: `jobs` = Fish jobs and provider tasks (default), `provider`, or `voices`. Failures are logged. */
 export type Kick = (target?: 'jobs' | 'provider' | 'voices') => void;
@@ -180,13 +182,19 @@ export class ProviderTasks {
   async capabilities(name: string) {
     if (name === 'fish') {
       try {
+        const tools = await this.deps.fish.tools(),
+          speech = tools.find(t => t.name === 'text_to_speech')?.inputSchema ?? null;
         return {
           provider: 'fish',
           billingUnit: 'subscription credits',
-          operations: (await this.deps.fish.tools()).map(tool => ({
+          operations: tools.map(tool => ({
             ...tool,
             editorTool: fishEditorTools[tool.name] ?? null,
           })),
+          // Round 6 #3: how each live model takes a retake direction (instructions, else inline [tags]).
+          directions: speech
+            ? fishModelChoices(speech).map(model => ({model, ...directionSupport('fish', model, speech)}))
+            : [],
         };
       } catch {
         return {

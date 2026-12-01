@@ -78,7 +78,7 @@ members Studio
   resource focusedWave = focusedWave(project.src, project.revision, focusedClip) when top(nav).name == "performance" or (top(nav).name == "home" and (wide or viewMode == "arrange")) as shape Waveform else empty()
   derive focusedWavePath = current(focusedWave) and focusedWave.id == focusedClip and documentReady ? focusedWave.path : ""
   derive focusedDirection = timingLoaded == timingIdentity ? retakeDirection : workspace.clips.filter(clip => clip.id == focusedClip).map(clip => clip.direction).join("")
-  resource retakeQuote = quoteRetake(retakeText, retakeDirection, takePanel.personality, takePanel.provider) as shape RetakeQuote else empty()
+  resource retakeQuote = quoteRetake(retakeText, retakeDirection, takePanel.personality, takePanel.provider, takePanel.directionMode) as shape RetakeQuote else empty()
   mutation takeAction as shape Reply queue refreshes takePanel
   resource momentWave = momentWave(project.src, project.revision, top(nav).name == "note" ? "note" : "history", top(nav).name == "note" ? top(nav).params.note : top(nav).name == "revision" ? top(nav).params.revision : "", historyContext) when top(nav).name == "note" or top(nav).name == "revision" as shape AuditionPlan else empty()
   resource activeWave = auditionWave(project.src, project.revision, auditionSpec, auditionKind, previewId, auditionSource, auditionFocusStart, auditionFocusEnd, auditionFocusIds) when auditionActive as shape WaveBundle else empty()

@@ -27,6 +27,8 @@ export type Candidate = {
 export type TakeEntry = {
   provider?: 'fish' | 'openai' | 'xai';
   personality?: string;
+  /** Round 6: how the line's model takes a direction (`instructions` or `inline`); absent from older services. */
+  directionMode?: 'instructions' | 'inline';
   audioRevision: number;
   total: number;
   remaining?: number;
@@ -528,6 +530,7 @@ export function panelFor(project: Project, id: string, limit: number, cache: Tak
     waveSpan,
     provider: entry.provider ?? 'fish',
     personality: entry.personality || '',
+    directionMode: entry.directionMode ?? '',
     episodeId: context.episodeId,
     lineId: context.lineId,
     demo: context.demo,
@@ -568,9 +571,11 @@ export function mergeRemote(context: TakeContext, remote: any, cache: TakeCache)
   const existing = entryFor(context, cache);
   if (remote.provider && !['fish', 'openai', 'xai'].includes(remote.provider))
     throw new Error('Unknown take provider.');
+  const mode = remote.directions?.mode;
   cache.entries[context.key] = {
     provider: remote.provider ?? 'fish',
     personality: remote.personality || '',
+    ...(mode === 'instructions' || mode === 'inline' ? {directionMode: mode} : {}),
     audioRevision: remote.audioRevision,
     total: remote.total,
     pending: remote.takes.some((t: any) => t.requestKey === existing.pending?.key) ? undefined : existing.pending,

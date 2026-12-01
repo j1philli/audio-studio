@@ -59,7 +59,7 @@ test('local demo takes preview and adopt offline, preserve gain, ripple explicit
   expect(adopted.segments[1].start).toBeLessThan(before.segments[1].start);
   await answer('historyStep', [(await savedProject(m.store, m.storage)).src, 'undo'], m.store, m.storage);
   expect(await savedProject(m.store, m.storage)).toEqual(before);
-  const quote = await answer('quoteRetake', ['你好', '[excited]', '', 'fish'], m.store, m.storage);
+  const quote = await answer('quoteRetake', ['你好', '[excited]', '', 'fish', ''], m.store, m.storage);
   expect(quote.credits).toBe(Buffer.byteLength('[excited]\n你好') * 2);
 });
 test('lost retake responses are idempotent, local adoption stays local, cloud conflicts preserve edits, and cached previews work offline', async () => {

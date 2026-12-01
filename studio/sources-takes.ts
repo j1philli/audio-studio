@@ -105,8 +105,14 @@ export const takeSources = {
     if (project.src !== source || project.revision !== revision) return {id, path: ''};
     return {id, path: buildWorkspace(project, emptyReview(), c => c.id === id).clips[0]?.path || ''};
   },
-  quoteRetake: async ([text, direction, personality, provider], _store, storage) => {
-    const estimate = speechEstimate(text, direction, personality, provider),
+  quoteRetake: async ([text, direction, personality, provider, directionMode], _store, storage) => {
+    const estimate = speechEstimate(
+        text,
+        direction,
+        personality,
+        provider,
+        directionMode === 'instructions' || directionMode === 'inline' ? directionMode : '',
+      ),
       library = await readLibrary(storage),
       cached = provider === 'openai' || provider === 'xai' ? library.providerStatus?.[provider] : undefined;
     return {
@@ -130,6 +136,7 @@ export const takeSources = {
       waveSpan: 0,
       provider: 'fish',
       personality: '',
+      directionMode: '',
       episodeId: '',
       lineId: '',
       demo: false,

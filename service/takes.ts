@@ -5,6 +5,13 @@ import type {Production} from './production';
 import {sentTextIssues, speechArguments} from '../studio/script';
 import {fishBilledFields} from './fish-credits';
 import {Invalid} from './errors';
+import {
+  directionIssue,
+  directionSupport,
+  effectiveFishModel,
+  suggestInlineDirection,
+} from '../studio/model-capabilities';
+import {normalizeCastModel} from '../studio/script';
 import {spliceFiles} from './splice';
 import {resolve} from 'node:path';
 import {existsSync} from 'node:fs';
@@ -334,6 +341,10 @@ export class Takes {
     const result = await spliceFiles(base, wav, splice.sourceStart, splice.sourceEnd);
     return {metadata: result.metadata, text: this.current(job.id)?.text, layout: result.layout};
   }
+  /** Fish's last discovered text_to_speech schema, without a network call; null before any discovery. */
+  fishSchema(): Record<string, any> | null {
+    return (this.production.fish.knownTools?.() ?? []).find(t => t.name === 'text_to_speech')?.inputSchema ?? null;
+  }
   list(id: string, lineId: string, limit = 3) {
     const ep = this.production.episode(id),
       line = ep.lines.find(l => l.id === lineId);
@@ -357,11 +368,18 @@ export class Takes {
       result: string | null;
       request_key: string;
     }[];
+    const member = ep.show.cast.find(c => c.name === line.speaker),
+      provider = member?.provider ?? 'fish',
+      // Round 6 #3: the model a retake sends and how it takes a direction (from the last discovered Fish schema).
+      schema = provider === 'fish' ? this.fishSchema() : null,
+      model = provider === 'fish' ? effectiveFishModel(member && normalizeCastModel(member).model, schema) : null;
     return {
       episodeId: id,
       lineId,
-      provider: ep.show.cast.find(c => c.name === line.speaker)?.provider ?? 'fish',
-      personality: ep.show.cast.find(c => c.name === line.speaker)?.personality || '',
+      provider,
+      model,
+      directions: directionSupport(provider, model ?? undefined, schema),
+      personality: member?.personality || '',
       audioRevision: this.revision(id),
       creditLimit: this.production.store.fishLimit(),
       showCreditLimit: ep.showCreditLimit,
@@ -570,14 +588,22 @@ export class Takes {
     if (!tool) throw new Error('Fish speech generation is unavailable.');
     const args = speechArguments(input.text, member, tool.inputSchema, picks, ep.show.renderWrapper ?? null);
     if (input.direction) {
-      const properties = (tool.inputSchema as any).properties || {};
-      if (properties.instructions?.type === 'string')
+      // Round 6 #3: the live schema says how this model takes a direction (instructions, else inline [tags]).
+      const model = effectiveFishModel(normalizeCastModel(member).model, tool.inputSchema),
+        support = directionSupport('fish', model, tool.inputSchema);
+      if (support.mode === 'instructions')
         args.instructions = [args.instructions, input.direction].filter(Boolean).join('\n');
-      else if (/^(?:\[[^\]\r\n]{1,120}\]\s*)+$/.test(input.direction)) args.text = `${input.direction}\n${args.text}`;
-      else
-        throw new Error(
-          'This Fish model needs inline delivery tags such as [whispering] here. Freeform direction requires model instruction support. No generation was queued.',
+      else if (!directionIssue(input.direction, support)) args.text = `${input.direction}\n${args.text}`;
+      else {
+        const suggestedDirection = suggestInlineDirection(input.direction);
+        throw new Invalid(
+          `Fish ${model} takes inline delivery tags such as [tender] here, not a freeform direction (this model has no instructions field). ${suggestedDirection ? `Send direction "${suggestedDirection}" instead.` : 'Write the delivery as [tags] in direction, with paired tags such as <soft>…</soft> around the words in text.'} No generation was queued.`,
+          {
+            code: 'direction_needs_inline_tags',
+            details: {provider: 'fish', model, mode: support.mode, suggestedDirection},
+          },
         );
+      }
     }
     const validate = compiledValidator(tool.inputSchema);
     if (!validate(args)) throw new Error(`Retake arguments do not match Fish: ${JSON.stringify(validate.errors)}`);

@@ -258,7 +258,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: 'global',
       description:
-        'List a provider’s models, operations and the exact input schema for each. Call this before queue_provider_task (openai/xai) or search_fish_voices (fish). Fish schemas come live from the connected Fish service; an `error` explains a missing connection. A connected key never overrides the owner’s spending limits.',
+        'List a provider’s models, operations and the exact input schema for each. Call this before queue_provider_task (openai/xai) or search_fish_voices (fish). Fish schemas come live from the connected Fish service; an `error` explains a missing connection. For fish, directions lists each live model’s retake direction support {model, mode, inlineTags, pairedTags, example}: mode instructions takes a freeform direction, inline only [tags] (computed from the live schema’s instructions field, so a model that gains one upgrades by itself). A connected key never overrides the owner’s spending limits.',
       annotations: readOnly,
       input: z.object({provider: z.enum(['fish', 'openai', 'xai'])}).strict(),
       output: out({provider: z.string(), billingUnit: z.string(), operations: z.array(out({}))}),
@@ -672,7 +672,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'List candidate and adopted takes for one episode line, newest first; limit defaults to the last 3 and 0 means all. Each take has its status and credits (reserved, quoted, charged); a failed take also has providerError {status?, code?, message}, the provider’s own reason (sanitized, about 2 KB; get_take_response has the full retained response). Includes audioRevision, which adopt_line_take (generate scope) requires for conflict-safe adoption of a succeeded take.',
+        'List candidate and adopted takes for one episode line, newest first; limit defaults to the last 3 and 0 means all. Each take has its status and credits (reserved, quoted, charged); a failed take also has providerError {status?, code?, message}, the provider’s own reason (sanitized, about 2 KB; get_take_response has the full retained response). Includes audioRevision, which adopt_line_take (generate scope) requires for conflict-safe adoption of a succeeded take. model is the Fish model a retake of this line sends (the pinned cast model), and directions {mode, inlineTags, pairedTags, example} says how it takes request_line_retake’s direction: instructions (freeform text) or inline ([tags] only).',
       annotations: readOnly,
       input: z
         .object({episodeId: uuid(), lineId: z.string(), limit: z.number().int().min(0).max(5000).default(3)})
@@ -681,6 +681,15 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         episodeId: id(),
         lineId: z.string(),
         provider: z.string(),
+        model: z.string().nullable().describe('Fish: the model a retake sends (the pinned cast model); else null.'),
+        directions: out({
+          mode: z
+            .enum(['instructions', 'inline'])
+            .describe('instructions: any freeform direction; inline: only [tags], prefixed to the text.'),
+          inlineTags: z.array(z.string()).describe('Example [tags]; free text inside the brackets works.'),
+          pairedTags: z.array(z.string()).describe('Paired tags the model speaks, e.g. soft for <soft>…</soft>.'),
+          example: z.string(),
+        }),
         audioRevision: z.number().int(),
         creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
         showCreditLimit: z
@@ -742,7 +751,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       name: 'request_line_retake',
       access: 'generate',
       scope: v => ({episode: v.episodeId}),
-      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through. Next: poll list_line_takes.`,
+      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through. Next: poll list_line_takes.`,
       annotations: idempotent,
       input: z
         .object({
@@ -750,7 +759,12 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           lineId: z.string(),
           requestKey: z.string().max(80),
           text: z.string(),
-          direction: z.string().default(''),
+          direction: z
+            .string()
+            .default('')
+            .describe(
+              'Delivery direction. Inline models (directions.mode inline): only [tags], e.g. [conversational]; instructions models: any text.',
+            ),
           options: anyObject()
             .describe(
               'Per-passage overrides for actual provider controls; the recurring show cast stays unchanged. For Fish, options.model picks the model for this take only; otherwise the pinned cast model is sent.',
@@ -1309,6 +1323,12 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             sentText: z
               .string()
               .describe('The text Fish receives (show wrapper and respellings applied); empty for other providers.'),
+            model: z.string().nullable().describe('Fish: the model this line’s retakes send; else null.'),
+            directionMode: z
+              .enum(['instructions', 'inline'])
+              .describe(
+                'How request_line_retake’s direction is taken: instructions (freeform) or inline ([tags] only).',
+              ),
             status: z.string(),
             heldReason: z
               .enum(['credits', 'line_review'])

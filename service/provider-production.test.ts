@@ -108,7 +108,7 @@ test('mixed-provider episodes reserve separate budgets atomically and USD record
     expect(panel.provider).toBe('xai');
     expect(panel.personality).toBe('Thoughtful');
     expect(
-      (await answer('quoteRetake', ['A replacement.', '[whispering]', 'Thoughtful', 'xai'], m.store, m.storage))
+      (await answer('quoteRetake', ['A replacement.', '[whispering]', 'Thoughtful', 'xai', ''], m.store, m.storage))
         .credits,
     ).toBe(0);
     expect(

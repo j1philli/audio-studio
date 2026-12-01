@@ -760,6 +760,7 @@ shape TakePanel
   direction: string
   directionReference: string
   personality: string
+  directionMode: string
   takes: PerformanceTake[]
 
 shape RetakeQuote
