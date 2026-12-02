@@ -79,7 +79,8 @@ component AgentNoteRow
 
 // After Mark: the note is already saved; this asks what should change, without leaving the
 // screen or stopping playback. Typing saves as you go; Done puts it away; Cancel takes the mark back. On a phone it is a
-// card above the transport (its Done gives way to the keyboard bar's while typing). In a wide
+// card above the transport; its Done stays while typing, so the note is finished in one tap
+// (the keyboard bar's Done only hides the keyboard: that bar serves every field on the screen). In a wide
 // window it is `docked`: a flat full-width band at the foot of the pane it belongs to (the
 // score beside the inspector), never a card floating across the split.
 shape ComposerViewport
@@ -124,9 +125,8 @@ component MarkComposer
           view flex=1
         button press=cancel(id) aria-label=(kind == "keep" ? "Cancel this praise" : "Cancel this fix") testId=componentControl(controlsActive, "mark-cancel")
           text "Cancel" font-size="min(-exact-body, 28px)"
-        if docked or viewport.keyboardHeight == 0
-          button press=done aria-keyshortcuts=(controlsActive ? "Meta+Enter" : "") testId=componentControl(controlsActive, "mark-done")
-            text "Done" font-size="min(-exact-body, 28px)"
+        button press=done aria-keyshortcuts=(controlsActive ? "Meta+Enter" : "") testId=componentControl(controlsActive, "mark-done")
+          text "Done" font-size="min(-exact-body, 28px)"
       if viewport.accessibilityTextSize
         text place font-size="min(-exact-footnote, 24px)" color="-exact-secondary-label" testId=componentControl(controlsActive, "mark-place")
       textarea value=value font-size="min(-exact-body, 28px)" input=change key=key rows=2 field-sizing="content" max-height=132 maxlength=4000 placeholder=(kind == "keep" ? "What works here?" : "What should change?") aria-label=(kind == "keep" ? "What works here" : "What should change") id=componentControl(controlsActive, "edit-marker-comment") testId=componentControl(controlsActive, "marker-comment")

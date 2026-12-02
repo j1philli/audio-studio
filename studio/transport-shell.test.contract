@@ -131,3 +131,25 @@ test "a wide window docks the Mark composer in the score pane and never floats t
   clock data
   clock settle
   expect state transportMode == "full"
+
+test "a phone note is finished from its own Done while the keyboard is up" on ios
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  type "marker-comment" "Too fast here"
+  clock data
+  clock settle
+  expect tree has "dismiss-keyboard"
+  expect tree has "mark-done"
+  tap "mark-done"
+  clock data
+  clock settle
+  expect tree missing "mark-composer"
+  clock +800
+  clock data
+  expect state workspace.markers.0 .comment == "Too fast here"
+  expect no failures
