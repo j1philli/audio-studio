@@ -1,0 +1,896 @@
+diff --git a/host/apple/Sources/ExactCore/WidgetContainer.swift b/host/apple/Sources/ExactCore/WidgetContainer.swift
+index 9fc1937f5..6e48cc98e 100644
+--- a/host/apple/Sources/ExactCore/WidgetContainer.swift
++++ b/host/apple/Sources/ExactCore/WidgetContainer.swift
+@@ -30,8 +30,12 @@ public enum WidgetContainer {
+         guard let root, let appID else { return }
+         setenv("EXACT_APP_GROUP_ROOT", root.path, 1)
+         setenv("EXACT_APP_GROUP_APP", appID, 1)
+-        if Bundle.main.object(forInfoDictionaryKey: "ExactWidgetKinds") != nil {
++        if let kinds = entryKinds() {
+             setenv("EXACT_WIDGET_WRITER", appID, 1)
++            // A widget's refresh may read `app:/` files, so they stay in the group; an app with Live Activities alone
++            // keeps them in its own container (`host/apple/src/app_files.rs`). The extension's bundle has no kinds and
++            // keeps the group's.
++            if kinds.isEmpty { setenv("EXACT_APP_FILES_PRIVATE", appID, 1) } else { unsetenv("EXACT_APP_FILES_PRIVATE") }
+         }
+     }
+     /// The updater holds lifetime file locks; only published generations belong in the App Group.
+diff --git a/host/apple/src/activation.rs b/host/apple/src/activation.rs
+index 61d1c3154..dd97af295 100644
+--- a/host/apple/src/activation.rs
++++ b/host/apple/src/activation.rs
+@@ -64,6 +64,10 @@ impl<D: DataSource> Host<D> {
+             return self.commit(&[], Some(format!("activate data: {error}")));
+         }
+         self.data_activated = true;
++        // The app's `app:/data` stayed in its App Group because its move failed (`app_files`).
++        if let Some(line) = crate::app_files::failure() {
++            self.runner.log(line);
++        }
+         self.store_activation_pending = true;
+         let mut changed = exact_runner::StoreChange::default();
+         let mut error = None;
+diff --git a/host/apple/src/app_files.rs b/host/apple/src/app_files.rs
+new file mode 100644
+index 000000000..0fa427dba
+--- /dev/null
++++ b/host/apple/src/app_files.rs
+@@ -0,0 +1,390 @@
++//! Which container holds an app's `app:/data`, `app:/cache` and `app:/tmp` on Apple, and the one-time move of
++//! `app:/data` out of the App Group into the app's own container.
++//!
++//! An app with widgets or Live Activities has an App Group container, shared with its WidgetKit extension. A widget's
++//! refresh may read `app:/` files (docs/reference.md, "Widgets"), so an app with a widget keeps its `app:/` roots in
++//! the group. A Live Activity renders from the state the app or its server sends and reads no `app:/` file, so an app
++//! whose entries are activities alone keeps them in its own container, as an app with no entries does
++//! (`WidgetContainer.configure` sets `EXACT_APP_FILES_PRIVATE`). That matters because iOS terminates a suspended app
++//! that holds a file lock or a SQLite lock on a file in a shared container (`0xdead10cc`; Apple, "Understanding the
++//! exception types in a crash report"), and an app's databases and locks live under `app:/data`.
++//!
++//! The rest of what follows the group stays there, in both cases: the kv store (persisted `state` and kept answers),
++//! the Keychain service and the secret-lease directory (`store_secrets.rs`). The kv store takes no file lock. The
++//! secret leases' files carry the fences that keep a superseded write or an abandoned rotating token from landing;
++//! moving them would reset those fences and move where credentials are coordinated, which is not this change's to do.
++//!
++//! The move runs once, in the app's process, at the first use of `app:/` (every root is read through
++//! [`crate::picker::app_dirs`]), before any session's storage. It renames each top-level entry into a staging
++//! directory beside the private `data` (one APFS volume: no bytes are copied), copying and verifying only where a
++//! rename cannot, then renames the staging directory to `data` and writes the marker last. A journal makes it
++//! resumable: an app that dies part way finishes the move at its next launch. A move that fails puts what it moved
++//! back and keeps the group's `data` for this launch, never an empty store.
++
++use std::collections::BTreeMap;
++use std::io::{Read, Write};
++use std::path::{Path, PathBuf};
++use std::sync::Mutex;
++
++/// The directory whose `Library` holds `app_id`'s `app:/` roots: the App Group's when the app keeps its files there,
++/// else the app's own (`HOME`). `None`: no absolute home.
++pub(crate) fn home(app_id: &str) -> Option<PathBuf> {
++    let own = std::env::var_os("HOME")
++        .map(PathBuf::from)
++        .filter(|p| p.is_absolute());
++    let Some(group) = crate::store::group_root(app_id) else {
++        return own;
++    };
++    let private = std::env::var("EXACT_APP_FILES_PRIVATE").ok().as_deref() == Some(app_id);
++    let Some(own) = own.filter(|_| private) else {
++        return Some(group);
++    };
++    // A scripted drive's scratch tree is under its own caches; nothing of the app's moves.
++    if std::env::var_os("EXACT_AGENT").is_some() {
++        return Some(own);
++    }
++    static SETTLED: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
++    let mut settled = SETTLED.lock().unwrap_or_else(|e| e.into_inner());
++    if let Some(home) = settled.get(app_id) {
++        return Some(home.clone());
++    }
++    let chosen = match settle(&Layout::new(&group, &own, app_id), &mut |_| Ok(())) {
++        Ok(()) => own,
++        Err(Halt::Failed(why)) => {
++            let line =
++                format!("app:/data stays in the App Group this launch: its move failed: {why}");
++            eprintln!("{line}");
++            *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
++            group
++        }
++        Err(Halt::Died) => unreachable!("only a test's step dies"),
++    };
++    settled.insert(app_id.to_owned(), chosen.clone());
++    Some(chosen)
++}
++
++static FAILURE: Mutex<Option<String>> = Mutex::new(None);
++
++/// Why this launch's move of `app:/data` failed, if it did: the session's journal says it at activation.
++pub(crate) fn failure() -> Option<String> {
++    FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone()
++}
++
++/// How a move stopped: a filesystem failure, which [`settle`] undoes, or, in a test, the process dying at a step.
++#[derive(Debug)]
++pub(crate) enum Halt {
++    Failed(String),
++    #[allow(dead_code)] // a test's step dies
++    Died,
++}
++
++impl From<std::io::Error> for Halt {
++    fn from(e: std::io::Error) -> Self {
++        Halt::Failed(e.to_string())
++    }
++}
++
++/// The paths a move reads and writes.
++pub(crate) struct Layout {
++    /// The group's `app:/data`.
++    group_data: PathBuf,
++    /// The group's `app:/cache` and `app:/tmp`, under one directory.
++    group_caches: PathBuf,
++    /// `Library/Application Support/exact/<id>` in the app's own container.
++    base: PathBuf,
++    /// The private `app:/data`.
++    data: PathBuf,
++    /// Where the group's entries gather before they become `data`.
++    staging: PathBuf,
++    /// A copy in progress, where a rename cannot move an entry.
++    copying: PathBuf,
++    /// Present while a move is under way.
++    journal: PathBuf,
++    /// Present once `data` is the app's: no move is considered again.
++    marker: PathBuf,
++    /// The private `app:/cache` and `app:/tmp`, under one directory.
++    caches: PathBuf,
++    /// Copy every entry rather than rename it (a test of the fallback).
++    copy: bool,
++}
++
++impl Layout {
++    pub(crate) fn new(group: &Path, own: &Path, app_id: &str) -> Layout {
++        let base = own.join("Library/Application Support/exact").join(app_id);
++        Layout {
++            group_data: group
++                .join("Library/Application Support/exact")
++                .join(app_id)
++                .join("data"),
++            group_caches: group.join("Library/Caches/exact").join(app_id),
++            data: base.join("data"),
++            staging: base.join("data.moving"),
++            copying: base.join("data.copying"),
++            journal: base.join("data.move"),
++            marker: base.join("data.moved"),
++            caches: own.join("Library/Caches/exact").join(app_id),
++            base,
++            copy: false,
++        }
++    }
++}
++
++/// Make the private `data` the app's, moving the group's into it if it has not been. `step` is called before each
++/// step that changes the filesystem, by name; a test fails or stops the move there.
++pub(crate) fn settle(
++    at: &Layout,
++    step: &mut dyn FnMut(&str) -> Result<(), Halt>,
++) -> Result<(), Halt> {
++    match migrate(at, step) {
++        Err(Halt::Failed(why)) => Err(Halt::Failed(match undo(at) {
++            Ok(()) => why,
++            Err(again) => format!("{why}; putting it back also failed: {again:?}"),
++        })),
++        other => other,
++    }
++}
++
++fn migrate(at: &Layout, step: &mut dyn FnMut(&str) -> Result<(), Halt>) -> Result<(), Halt> {
++    if at.marker.exists() {
++        // The marker landed and the journal's removal was cut off: finish tidying.
++        if at.journal.exists() {
++            tidy(at);
++        }
++        return Ok(());
++    }
++    if !at.journal.exists() {
++        if !has_entries(&at.group_data)? {
++            // Nothing in the group: a fresh install, or an app whose files were always its own.
++            step("marker")?;
++            std::fs::create_dir_all(&at.base)?;
++            return durable(&at.marker, b"");
++        }
++        // A `data` here and no journal predates the group: the group's is the app's store. It is kept, aside.
++        if at.data.exists() {
++            step("aside")?;
++            std::fs::rename(
++                &at.data,
++                unused(&at.base, &format!("data.stale-{}", stamp()))?,
++            )?;
++        }
++        step("journal")?;
++        std::fs::create_dir_all(&at.base)?;
++        durable(&at.journal, b"")?;
++        sync_directory(&at.base)?;
++    }
++    // From here a `data` is only ever the staging directory renamed: the stale one went aside before the journal.
++    if !at.data.exists() {
++        std::fs::create_dir_all(&at.staging)?;
++        if at.copying.exists() {
++            std::fs::remove_dir_all(&at.copying)?;
++        }
++        for name in names(&at.group_data)? {
++            let (from, to) = (at.group_data.join(&name), at.staging.join(&name));
++            step(&format!("entry {}", name.to_string_lossy()))?;
++            // Copied and verified already; the source's removal was cut off.
++            if to.symlink_metadata().is_ok() {
++                remove(&from)?;
++                continue;
++            }
++            // Both containers are on the data volume, so a rename is expected; a copy covers one refused (another
++            // volume, `EXDEV`, or the sandbox).
++            if at.copy || std::fs::rename(&from, &to).is_err() {
++                std::fs::create_dir_all(&at.copying)?;
++                let copy = at.copying.join(&name);
++                copy_verified(&from, &copy)?;
++                step(&format!("copied {}", name.to_string_lossy()))?;
++                std::fs::rename(&copy, &to)?;
++                remove(&from)?;
++            }
++        }
++        if at.copying.exists() {
++            std::fs::remove_dir(&at.copying)?;
++        }
++        sync_directory(&at.staging)?;
++        step("publish")?;
++        std::fs::rename(&at.staging, &at.data)?;
++        sync_directory(&at.base)?;
++    }
++    step("marker")?;
++    durable(&at.marker, b"")?;
++    sync_directory(&at.base)?;
++    tidy(at);
++    Ok(())
++}
++
++/// After the marker: the journal, the group's emptied `data`, and the caches, which are refetchable (the group's,
++/// and the private ones left from before the group). A failure here costs nothing but space.
++fn tidy(at: &Layout) {
++    let _ = std::fs::remove_file(&at.journal);
++    let _ = std::fs::remove_dir(&at.group_data);
++    drop_tree(&at.group_caches);
++    drop_tree(&at.caches.join("cache"));
++    drop_tree(&at.caches.join("temporary"));
++}
++
++/// Put a failed move's entries back in the group, so this launch reads the store it left.
++fn undo(at: &Layout) -> Result<(), Halt> {
++    if at.marker.exists() || !at.journal.exists() {
++        return Ok(());
++    }
++    // Moved whole: the private `data` is the group's store.
++    let moved = if at.data.exists() {
++        &at.data
++    } else {
++        &at.staging
++    };
++    if moved.exists() {
++        std::fs::create_dir_all(&at.group_data)?;
++        for name in names(moved)? {
++            let (from, to) = (moved.join(&name), at.group_data.join(&name));
++            // A copied entry whose source is still in the group: the group's is whole.
++            if to.symlink_metadata().is_ok() {
++                remove(&from)?;
++            } else {
++                std::fs::rename(&from, &to)?;
++            }
++        }
++        std::fs::remove_dir(moved)?;
++    }
++    if at.copying.exists() {
++        std::fs::remove_dir_all(&at.copying)?;
++    }
++    std::fs::remove_file(&at.journal)?;
++    Ok(())
++}
++
++fn has_entries(dir: &Path) -> Result<bool, Halt> {
++    match std::fs::read_dir(dir) {
++        Ok(mut entries) => Ok(entries.next().is_some()),
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
++        Err(e) => Err(e.into()),
++    }
++}
++
++/// A directory's entries, in name order, so a resumed move takes them in the same order.
++fn names(dir: &Path) -> Result<Vec<std::ffi::OsString>, Halt> {
++    let mut names = std::fs::read_dir(dir)?
++        .map(|entry| entry.map(|e| e.file_name()))
++        .collect::<Result<Vec<_>, _>>()?;
++    names.sort();
++    Ok(names)
++}
++
++fn remove(path: &Path) -> std::io::Result<()> {
++    if path.symlink_metadata()?.is_dir() {
++        std::fs::remove_dir_all(path)
++    } else {
++        std::fs::remove_file(path)
++    }
++}
++
++/// Rename a refetchable tree aside at once and remove it on another thread: the launch does not wait for it.
++fn drop_tree(path: &Path) {
++    let Some(parent) = path.parent() else { return };
++    let Some(name) = path.file_name() else { return };
++    if !path.exists() {
++        return;
++    }
++    let aside = parent.join(format!(".{}.dropped-{}", name.to_string_lossy(), stamp()));
++    if std::fs::rename(path, &aside).is_ok() {
++        std::thread::spawn(move || {
++            let _ = std::fs::remove_dir_all(aside);
++        });
++    }
++}
++
++/// Copy `from` (a file, a link or a tree) to `to`, then read both back and compare them byte for byte.
++fn copy_verified(from: &Path, to: &Path) -> Result<(), Halt> {
++    let meta = from.symlink_metadata()?;
++    if meta.file_type().is_symlink() {
++        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
++    } else if meta.is_dir() {
++        std::fs::create_dir(to)?;
++        for name in names(from)? {
++            copy_verified(&from.join(&name), &to.join(&name))?;
++        }
++    } else {
++        std::fs::copy(from, to)?;
++        std::fs::File::open(to)?.sync_all()?;
++        if !same_bytes(from, to)? {
++            return Err(Halt::Failed(format!(
++                "the copy of {} differs from it",
++                from.display()
++            )));
++        }
++    }
++    Ok(())
++}
++
++fn same_bytes(a: &Path, b: &Path) -> Result<bool, Halt> {
++    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
++    if a.metadata()?.len() != b.metadata()?.len() {
++        return Ok(false);
++    }
++    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
++    loop {
++        let n = a.read(&mut x)?;
++        if n == 0 {
++            return Ok(true);
++        }
++        b.read_exact(&mut y[..n])?;
++        if x[..n] != y[..n] {
++            return Ok(false);
++        }
++    }
++}
++
++/// Write a small file and flush it to the disk before going on.
++fn durable(path: &Path, bytes: &[u8]) -> Result<(), Halt> {
++    let mut file = std::fs::File::create(path)?;
++    file.write_all(bytes)?;
++    file.sync_all()?;
++    Ok(())
++}
++
++fn sync_directory(dir: &Path) -> Result<(), Halt> {
++    std::fs::File::open(dir)?.sync_all()?;
++    Ok(())
++}
++
++/// `name` in `dir`, or `name-2`, `name-3`, … where it is taken.
++fn unused(dir: &Path, name: &str) -> Result<PathBuf, Halt> {
++    (1..1000)
++        .map(|n| {
++            dir.join(if n == 1 {
++                name.to_owned()
++            } else {
++                format!("{name}-{n}")
++            })
++        })
++        .find(|p| p.symlink_metadata().is_err())
++        .ok_or_else(|| Halt::Failed(format!("no free name for {name}")))
++}
++
++/// The UTC time now as `YYYYMMDD-HHMMSS`.
++fn stamp() -> String {
++    let secs = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| d.as_secs()) as i64;
++    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
++    // Howard Hinnant's `civil_from_days`: the proleptic Gregorian date of a day count from 1970-01-01.
++    let z = days + 719_468;
++    let era = z.div_euclid(146_097);
++    let doe = z.rem_euclid(146_097);
++    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
++    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++    let mp = (5 * doy + 2) / 153;
++    let day = doy - (153 * mp + 2) / 5 + 1;
++    let month = if mp < 10 { mp + 3 } else { mp - 9 };
++    let year = yoe + era * 400 + i64::from(month <= 2);
++    format!(
++        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
++        rest / 3600,
++        rest % 3600 / 60,
++        rest % 60
++    )
++}
++
++#[cfg(test)]
++#[path = "app_files_tests.rs"]
++mod tests;
+diff --git a/host/apple/src/app_files_tests.rs b/host/apple/src/app_files_tests.rs
+new file mode 100644
+index 000000000..18f8d4f7a
+--- /dev/null
++++ b/host/apple/src/app_files_tests.rs
+@@ -0,0 +1,364 @@
++use super::{settle, Halt, Layout};
++use std::collections::BTreeMap;
++use std::path::{Path, PathBuf};
++
++const APP: &str = "com.example.activities";
++
++/// A group container and an app's own, under a directory of this test's.
++struct Fixture {
++    dir: PathBuf,
++    group: PathBuf,
++    own: PathBuf,
++}
++
++impl Fixture {
++    fn new(name: &str) -> Fixture {
++        let dir =
++            std::env::temp_dir().join(format!("exact-app-files-{}-{name}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        let (group, own) = (dir.join("group"), dir.join("own"));
++        std::fs::create_dir_all(&group).unwrap();
++        std::fs::create_dir_all(&own).unwrap();
++        Fixture { dir, group, own }
++    }
++    fn layout(&self, copy: bool) -> Layout {
++        let mut at = Layout::new(&self.group, &self.own, APP);
++        at.copy = copy;
++        at
++    }
++    fn group_data(&self) -> PathBuf {
++        self.group
++            .join("Library/Application Support/exact")
++            .join(APP)
++            .join("data")
++    }
++    fn base(&self) -> PathBuf {
++        self.own.join("Library/Application Support/exact").join(APP)
++    }
++    fn data(&self) -> PathBuf {
++        self.base().join("data")
++    }
++    /// The group's store as a live install has it: JSON, recordings in a folder, a SQLite file and its WAL, a link.
++    fn seed_group(&self) -> BTreeMap<String, String> {
++        let data = self.group_data();
++        write(&data.join("library.json"), "{\"shows\":3}");
++        write(&data.join("recordings/a.wav"), "RIFF a");
++        write(&data.join("recordings/nested/b.wav"), "RIFF b");
++        write(&data.join("studio.db"), "SQLite format 3");
++        write(&data.join("studio.db-wal"), "wal");
++        std::os::unix::fs::symlink("recordings/a.wav", data.join("latest")).unwrap();
++        write(
++            &self
++                .group
++                .join("Library/Caches/exact")
++                .join(APP)
++                .join("cache/branch"),
++            "refetchable",
++        );
++        tree(&data)
++    }
++    /// A private `data` from before the app had a group.
++    fn seed_stale(&self) {
++        write(&self.data().join("library.json"), "{\"shows\":1}");
++        write(
++            &self
++                .own
++                .join("Library/Caches/exact")
++                .join(APP)
++                .join("cache/old"),
++            "old",
++        );
++    }
++    fn stale(&self) -> Vec<PathBuf> {
++        std::fs::read_dir(self.base())
++            .map(|d| {
++                d.map(|e| e.unwrap().path())
++                    .filter(|p| {
++                        p.file_name()
++                            .unwrap()
++                            .to_string_lossy()
++                            .starts_with("data.stale-")
++                    })
++                    .collect()
++            })
++            .unwrap_or_default()
++    }
++}
++
++impl Drop for Fixture {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.dir);
++    }
++}
++
++fn write(path: &Path, text: &str) {
++    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++    std::fs::write(path, text).unwrap();
++}
++
++/// Every file and link under `root`, by its path there: a file's text, a link's target.
++fn tree(root: &Path) -> BTreeMap<String, String> {
++    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
++        for entry in std::fs::read_dir(dir).unwrap() {
++            let path = entry.unwrap().path();
++            let name = path
++                .strip_prefix(root)
++                .unwrap()
++                .to_string_lossy()
++                .into_owned();
++            let meta = path.symlink_metadata().unwrap();
++            if meta.file_type().is_symlink() {
++                out.insert(
++                    name,
++                    format!("-> {}", std::fs::read_link(&path).unwrap().display()),
++                );
++            } else if meta.is_dir() {
++                walk(root, &path, out);
++            } else {
++                out.insert(name, std::fs::read_to_string(&path).unwrap());
++            }
++        }
++    }
++    let mut out = BTreeMap::new();
++    if root.exists() {
++        walk(root, root, &mut out);
++    }
++    out
++}
++
++fn run(at: &Layout) -> Result<(), Halt> {
++    settle(at, &mut |_| Ok(()))
++}
++
++/// The names of the steps a whole move takes.
++fn steps(copy: bool, stale: bool) -> Vec<String> {
++    let f = Fixture::new(&format!("steps-{copy}-{stale}"));
++    f.seed_group();
++    if stale {
++        f.seed_stale();
++    }
++    let mut seen = Vec::new();
++    settle(&f.layout(copy), &mut |name| {
++        seen.push(name.to_owned());
++        Ok(())
++    })
++    .unwrap();
++    seen
++}
++
++/// The end of every move of `store`: the private `data` holds it, the group holds none of it, and the marker is
++/// written, the journal gone.
++fn assert_moved(f: &Fixture, store: &BTreeMap<String, String>) {
++    assert_eq!(&tree(&f.data()), store);
++    assert!(
++        !f.group_data().exists(),
++        "the group's emptied data is removed"
++    );
++    assert!(f.base().join("data.moved").exists());
++    assert!(!f.base().join("data.move").exists());
++    assert!(!f.base().join("data.moving").exists());
++    assert!(!f.base().join("data.copying").exists());
++    assert!(
++        !f.group.join("Library/Caches/exact").join(APP).exists(),
++        "the group's caches are dropped"
++    );
++}
++
++#[test]
++fn a_fresh_install_keeps_its_files_private_from_the_start() {
++    let f = Fixture::new("fresh");
++    run(&f.layout(false)).unwrap();
++    assert!(f.base().join("data.moved").exists());
++    assert!(tree(&f.data()).is_empty());
++    // A later launch considers nothing again, even with something in the group.
++    write(&f.group_data().join("late.json"), "{}");
++    run(&f.layout(false)).unwrap();
++    assert!(tree(&f.data()).is_empty());
++}
++
++#[test]
++fn an_app_whose_files_were_always_private_keeps_them() {
++    let f = Fixture::new("always");
++    write(&f.data().join("library.json"), "{\"shows\":2}");
++    run(&f.layout(false)).unwrap();
++    assert_eq!(
++        tree(&f.data()).get("library.json").map(String::as_str),
++        Some("{\"shows\":2}")
++    );
++    assert!(f.stale().is_empty());
++}
++
++#[test]
++fn an_upgrade_moves_the_group_store_by_rename() {
++    let f = Fixture::new("upgrade");
++    let store = f.seed_group();
++    let inode = |p: &Path| std::os::unix::fs::MetadataExt::ino(&p.metadata().unwrap());
++    let before = inode(&f.group_data().join("recordings/a.wav"));
++    run(&f.layout(false)).unwrap();
++    assert_moved(&f, &store);
++    assert_eq!(
++        inode(&f.data().join("recordings/a.wav")),
++        before,
++        "renamed, not copied"
++    );
++    run(&f.layout(false)).unwrap();
++    assert_moved(&f, &store);
++}
++
++#[test]
++fn a_private_store_from_before_the_group_goes_aside_and_the_group_store_wins() {
++    let f = Fixture::new("stale");
++    let store = f.seed_group();
++    f.seed_stale();
++    run(&f.layout(false)).unwrap();
++    assert_moved(&f, &store);
++    let stale = f.stale();
++    assert_eq!(stale.len(), 1);
++    assert_eq!(
++        tree(&stale[0]).get("library.json").map(String::as_str),
++        Some("{\"shows\":1}")
++    );
++    assert!(
++        !f.own
++            .join("Library/Caches/exact")
++            .join(APP)
++            .join("cache")
++            .exists(),
++        "the stale private cache is dropped"
++    );
++}
++
++#[test]
++fn where_a_rename_cannot_move_an_entry_a_verified_copy_does() {
++    let f = Fixture::new("copy");
++    let store = f.seed_group();
++    run(&f.layout(true)).unwrap();
++    assert_moved(&f, &store);
++}
++
++/// The app dies at each step of the move, renaming or copying, with a stale private store or none: the next launch
++/// finishes it, with every entry once and the stale store aside once.
++#[test]
++fn a_move_cut_off_at_any_step_finishes_at_the_next_launch() {
++    for copy in [false, true] {
++        for stale in [false, true] {
++            let names = steps(copy, stale);
++            assert!(names.iter().any(|n| n.starts_with("entry ")), "{names:?}");
++            for (k, name) in names.iter().enumerate() {
++                let f = Fixture::new(&format!("died-{copy}-{stale}-{k}"));
++                let store = f.seed_group();
++                if stale {
++                    f.seed_stale();
++                }
++                let mut at = 0;
++                let died = settle(&f.layout(copy), &mut |_| {
++                    at += 1;
++                    if at == k + 1 {
++                        Err(Halt::Died)
++                    } else {
++                        Ok(())
++                    }
++                });
++                assert!(matches!(died, Err(Halt::Died)), "{name}: {died:?}");
++                run(&f.layout(copy)).unwrap_or_else(|e| panic!("after dying at {name}: {e:?}"));
++                assert_moved(&f, &store);
++                assert_eq!(f.stale().len(), usize::from(stale), "after dying at {name}");
++            }
++        }
++    }
++}
++
++/// A filesystem failure at any step puts back what moved: this launch reads the group's whole store, never an
++/// empty one, and the next launch moves it.
++#[test]
++fn a_move_that_fails_at_any_step_leaves_the_group_store_whole() {
++    for copy in [false, true] {
++        let names = steps(copy, true);
++        for (k, name) in names.iter().enumerate() {
++            let f = Fixture::new(&format!("failed-{copy}-{k}"));
++            let store = f.seed_group();
++            f.seed_stale();
++            let mut at = 0;
++            let failed = settle(&f.layout(copy), &mut |_| {
++                at += 1;
++                if at == k + 1 {
++                    Err(Halt::Failed("disk".into()))
++                } else {
++                    Ok(())
++                }
++            });
++            assert!(matches!(failed, Err(Halt::Failed(_))), "{name}: {failed:?}");
++            assert_eq!(tree(&f.group_data()), store, "after failing at {name}");
++            assert!(!f.base().join("data.moved").exists());
++            assert!(!f.base().join("data.move").exists());
++            run(&f.layout(copy)).unwrap();
++            assert_moved(&f, &store);
++            assert_eq!(f.stale().len(), 1);
++        }
++    }
++}
++
++/// Which container `app_dirs` names, from the environment `WidgetContainer.configure` sets, in a child process of
++/// its own (the environment is the process's): an app with widgets, or the extension, keeps the group's; an app with
++/// activities alone moves its store out and names its own.
++#[test]
++fn app_dirs_names_the_group_only_where_a_widget_may_read_it() {
++    const CHILD: &str = "EXACT_APP_FILES_CHILD";
++    let Some(case) = std::env::var_os(CHILD) else {
++        for case in ["widgets", "activities"] {
++            let f = Fixture::new(&format!("dirs-{case}"));
++            f.seed_group();
++            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
++            command
++                .args([
++                    "--exact",
++                    "app_files::tests::app_dirs_names_the_group_only_where_a_widget_may_read_it",
++                ])
++                .env(CHILD, case)
++                .env("HOME", &f.own)
++                .env("EXACT_APP_GROUP_ROOT", &f.group)
++                .env("EXACT_APP_GROUP_APP", APP)
++                .env_remove("EXACT_AGENT");
++            if case == "activities" {
++                command.env("EXACT_APP_FILES_PRIVATE", APP);
++            } else {
++                command.env_remove("EXACT_APP_FILES_PRIVATE");
++            }
++            let output = command.output().unwrap();
++            assert!(
++                output.status.success(),
++                "{case}: {}{}",
++                String::from_utf8_lossy(&output.stdout),
++                String::from_utf8_lossy(&output.stderr)
++            );
++        }
++        return;
++    };
++    let own = PathBuf::from(std::env::var_os("HOME").unwrap());
++    let group = PathBuf::from(std::env::var_os("EXACT_APP_GROUP_ROOT").unwrap());
++    let ([data, cache, tmp], _) = crate::picker::app_dirs(APP).unwrap().unwrap();
++    let home = if case == "activities" { own } else { group };
++    let case = case.to_string_lossy();
++    assert_eq!(
++        data,
++        home.join("Library/Application Support/exact")
++            .join(APP)
++            .join("data")
++    );
++    assert_eq!(
++        cache,
++        home.join("Library/Caches/exact").join(APP).join("cache")
++    );
++    assert_eq!(
++        tmp,
++        home.join("Library/Caches/exact")
++            .join(APP)
++            .join("temporary")
++    );
++    assert!(
++        data.join("library.json").exists(),
++        "{case}: the store is where app_dirs names it"
++    );
++    // The kv store, preferences and secrets keep the group either way.
++    assert!(crate::store::group_root(APP).is_some());
++}
+diff --git a/host/apple/src/lib.rs b/host/apple/src/lib.rs
+index 7d0cbb031..2230375cf 100644
+--- a/host/apple/src/lib.rs
++++ b/host/apple/src/lib.rs
+@@ -36,6 +36,7 @@
+ #![deny(missing_docs)]
+ 
+ pub mod abi;
++mod app_files;
+ pub mod app_module;
+ pub mod baked;
+ pub mod batch;
+diff --git a/host/apple/src/picker.rs b/host/apple/src/picker.rs
+index f8c0e2f1d..4cc1b3b56 100644
+--- a/host/apple/src/picker.rs
++++ b/host/apple/src/picker.rs
+@@ -39,11 +39,8 @@ pub(crate) fn app_dirs(app_id: &str) -> Result<Option<([PathBuf; 3], Option<Path
+     {
+         return Err(DataError::Unavailable("unsafe app storage identity".into()));
+     }
+-    let home = crate::store::group_root(app_id)
+-        .map(|p| p.into_os_string())
+-        .or_else(|| std::env::var_os("HOME"))
+-        .map(PathBuf::from)
+-        .filter(|p| p.is_absolute())
++    // The App Group's container or the app's own (`app_files`).
++    let home = crate::app_files::home(app_id)
+         .ok_or_else(|| DataError::Unavailable("app storage needs an absolute HOME".into()))?;
+     let mut data = home
+         .join("Library/Application Support/exact")
+diff --git a/host/apple/src/store.rs b/host/apple/src/store.rs
+index c9a9523b0..03d788593 100644
+--- a/host/apple/src/store.rs
++++ b/host/apple/src/store.rs
+@@ -838,7 +838,9 @@ fn read_names(
+ }
+ 
+ /// Widget builds share one group, explicitly supplied by their signed host.
+-/// Other apps keep every existing path and Keychain service.
++/// Other apps keep every existing path and Keychain service. The kv store,
++/// preferences and secret leases follow it; `app:/` files follow it only
++/// where `app_files::home` says, which also says why the rest stays.
+ pub(crate) fn group_root(app_id: &str) -> Option<std::path::PathBuf> {
+     if std::env::var("EXACT_APP_GROUP_APP").ok().as_deref() != Some(app_id) {
+         return None;
+diff --git a/docs/reference.md b/docs/reference.md
+index d2a1bd4..e51ad1b 100644
+--- a/docs/reference.md
++++ b/docs/reference.md
+@@ -690,7 +690,11 @@ the frequent-update budget (`NSSupportsLiveActivitiesFrequentUpdates`). An
+ entry of either kind, a widget or an activity, gives the iOS build its WidgetKit
+ extension, the shared `ExactCore` framework, the App Group and the Keychain
+ group; an activity entry alone adds `NSSupportsLiveActivities` to the app's
+-`Info.plist` (a widget-only app has no such key). An app with activities alone
++`Info.plist` (a widget-only app has no such key). An app with a widget keeps its `app:/`
++files in the App Group, where a refresh reads them; an app with activities alone
++keeps them in its own container, so a suspended app holds no lock in a shared one
++(`0xdead10cc`; the data module's storage, below, says where each lives and how an
++app moves them). An app with activities alone
+ ships the extension with an empty widget bundle until its activity
+ configuration lands (LLP 1126.001 WP10). The entry's root, state shape and
+ preview are stage 2's bake (WP8).
+@@ -2032,6 +2036,34 @@ option: `exact push` refuses such an update for a cohort on an older binary, whi
+ needs a new binary first. A web page always runs its own current code. A Rust source's `sqlite.transaction` request
+ has no such mode and refuses a `foreignKeys` field.
+ 
++On Apple, `app:/data` is `Library/Application Support/exact/<app id>/data`, and
++`app:/cache` and `app:/tmp` are `cache` and `temporary` under
++`Library/Caches/exact/<app id>`, in one of two containers. An app with a widget
++keeps them in its App Group container, where a widget's refresh reads `app:/` files.
++Every other app keeps them in its own container, including one whose entries are
++Live Activities alone: an activity renders from the state the app or its server
++sends and reads no `app:/` file. The kv store behind `state … persist`, the Keychain
++service and the secret leases stay in the App Group either way. The app's native
++modules and the picker name the same directories as `storage`.
++
++iOS terminates an app that is suspended while it holds a file lock, or a SQLite
++database lock, on a file in a shared container such as an App Group's; its crash
++report gives the exception code `0xdead10cc` (Apple, "Understanding the exception
++types in a crash report"). So in an app with a widget, hold no lock across a
++`fetch`, a timer or `native.later`.
++
++An app with activities alone whose `app:/data` an earlier host kept in its App Group
++moves it at its first launch on this host, before any storage runs. Each entry of
++the group's `data` is renamed into a staging directory beside the private `data`
++(both containers are on one volume, so no bytes are copied; where a rename is
++refused, the entry is copied, read back and compared, and only then removed), the
++staging directory becomes `data`, and a marker, `data.moved`, is written last. A
++journal, `data.move`, lets a launch that dies part way finish the move at the next.
++A move that fails puts back what it moved, keeps the App Group's `data` for that
++launch and says why in `logs`; the next launch tries again. A private `data` from
++before the group is not merged: it is kept aside as `data.stale-<UTC time>`. The
++caches are dropped, not moved.
++
+ Hosts configure app-specific directories after first pixel. Files and databases
+ survive module reload; temporary storage is a directory under the app cache,
+ without an automatic cleanup guarantee. Agent mode does not open disk storage.

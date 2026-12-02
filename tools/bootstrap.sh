@@ -28,6 +28,17 @@ if [ "$(git -C vendor/exact rev-parse HEAD)" != "$REV" ]; then
   echo 'Exact checkout differs from the pinned trial revision.' >&2
   exit 1
 fi
+# Local Exact patches the app still needs (tools/exact-patches/README.md), applied once in order.
+for patch in tools/exact-patches/*.patch; do
+  [ -f "$patch" ] || continue
+  if git -C vendor/exact apply --reverse --check "$ROOT/$patch" 2>/dev/null; then
+    continue
+  fi
+  if ! git -C vendor/exact apply "$ROOT/$patch"; then
+    echo "Exact patch $patch does not apply to the pinned revision." >&2
+    exit 1
+  fi
+done
 # Optional local speech recognizer for line checks (W12): AUDIO_STUDIO_ASR=1 fetches the same pinned,
 # SHA-256-checked whisper.cpp model the Docker image installs (keep the URL and hash in step with the
 # Dockerfile's asr stage). Pair it with whisper-cli on PATH (brew install whisper-cpp), then run the
