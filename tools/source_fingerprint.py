@@ -3,7 +3,7 @@ import argparse,hashlib,json,pathlib,sys,re,urllib.parse
 root=pathlib.Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('--write');parser.add_argument('--manifest');args=parser.parse_args()
 skip={'.exact','.gen','target','node_modules','__pycache__'}
-suffixes={'.js','.mjs','.ts','.contract','.tamber','.swift','.py','.sh','.html','.json','.yml','.in','.wav','.png','.txt','.md'}
+suffixes={'.js','.mjs','.ts','.contract','.tamber','.forma','.swift','.py','.sh','.html','.json','.yml','.in','.wav','.png','.txt','.md'}
 lock=(root/'bun.lock').read_text()
 urls=re.findall(r'https?://[^\s"\']+',lock)
 if any('.tgz' in url and urllib.parse.urlsplit(url).netloc!='registry.npmjs.org' for url in urls):

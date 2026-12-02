@@ -40,19 +40,20 @@ routes nav
         approval "/shows/:show/episodes/:source/agent/settings/approval"
         proposal "/shows/:show/episodes/:source/agent/:proposal"
         settings "/shows/:show/episodes/:source/settings"
-  connection "/connection"
-    deviceStorage "/connection/storage"
-    voices "/connection/voices"
-    providers "/connection/providers"
-      providerWork "/connection/providers/work"
-      providerReceipt "/connection/providers/episodes/:episode/tasks/:task"
-    connections "/connection/agents"
-      newConnection "/connection/agents/new"
-      connectionDetail "/connection/agents/:connection"
-    newDeviceCode "/connection/pair"
-    pairedDevices "/connection/devices"
-  // `audiostudio://…` links (app.json `protocol_handlers`); `receiveLink` turns each into its episode.
-  link "/link"
+    // Settings and links sit under Library (indentation is parentage): a launch or `open` there keeps Library below.
+    connection "/connection"
+      deviceStorage "/connection/storage"
+      voices "/connection/voices"
+      providers "/connection/providers"
+        providerWork "/connection/providers/work"
+        providerReceipt "/connection/providers/episodes/:episode/tasks/:task"
+      connections "/connection/agents"
+        newConnection "/connection/agents/new"
+        connectionDetail "/connection/agents/:connection"
+      newDeviceCode "/connection/pair"
+      pairedDevices "/connection/devices"
+    // `audiostudio://…` links (app.json `protocol_handlers`); `receiveLink` turns each into its episode.
+    link "/link"
   notfound
 
 // The clip screen's previous/next trip: the new clip's content arrives from the

@@ -1,13 +1,65 @@
+diff --git a/docs/reference.md b/docs/reference.md
+index ac2763f16..dc3efe6a1 100644
+--- a/docs/reference.md
++++ b/docs/reference.md
+@@ -1182,7 +1182,11 @@ the frequent-update budget (`NSSupportsLiveActivitiesFrequentUpdates`). An
+ entry of either kind, a widget or an activity, gives the iOS build its WidgetKit
+ extension, the shared `ExactCore` framework, the App Group and the Keychain
+ group; an activity entry alone adds `NSSupportsLiveActivities` to the app's
+-`Info.plist` (a widget-only app has no such key). An app with activities alone
++`Info.plist` (a widget-only app has no such key). An app with a widget keeps its `app:/`
++files in the App Group, where a refresh reads them; an app with activities alone
++keeps them in its own container, so a suspended app holds no lock in a shared one
++(`0xdead10cc`; the data module's storage, below, says where each lives and how an
++app moves them). An app with activities alone
+ ships the extension with an empty widget bundle until its activity
+ configuration lands (LLP 1126.001 WP10). The entry's root, state shape and
+ preview are stage 2's bake (WP8).
+@@ -3771,6 +3775,34 @@ option: `exact push` refuses such an update for a cohort on an older binary, whi
+ needs a new binary first. A web page always runs its own current code. A Rust source's `sqlite.transaction` request
+ has no such mode and refuses a `foreignKeys` field.
+ 
++On Apple, `app:/data` is `Library/Application Support/exact/<app id>/data`, and
++`app:/cache` and `app:/tmp` are `cache` and `temporary` under
++`Library/Caches/exact/<app id>`, in one of two containers. An app with a widget
++keeps them in its App Group container, where a widget's refresh reads `app:/` files.
++Every other app keeps them in its own container, including one whose entries are
++Live Activities alone: an activity renders from the state the app or its server
++sends and reads no `app:/` file. The kv store behind `state … persist`, the Keychain
++service and the secret leases stay in the App Group either way. The app's native
++modules and the picker name the same directories as `storage`.
++
++iOS terminates an app that is suspended while it holds a file lock, or a SQLite
++database lock, on a file in a shared container such as an App Group's; its crash
++report gives the exception code `0xdead10cc` (Apple, "Understanding the exception
++types in a crash report"). So in an app with a widget, hold no lock across a
++`fetch`, a timer or `native.later`.
++
++An app with activities alone whose `app:/data` an earlier host kept in its App Group
++moves it at its first launch on this host, before any storage runs. Each entry of
++the group's `data` is renamed into a staging directory beside the private `data`
++(both containers are on one volume, so no bytes are copied; where a rename is
++refused, the entry is copied, read back and compared, and only then removed), the
++staging directory becomes `data`, and a marker, `data.moved`, is written last. A
++journal, `data.move`, lets a launch that dies part way finish the move at the next.
++A move that fails puts back what it moved, keeps the App Group's `data` for that
++launch and says why in `logs`; the next launch tries again. A private `data` from
++before the group is not merged: it is kept aside as `data.stale-<UTC time>`. The
++caches are dropped, not moved.
++
+ Hosts configure app-specific directories after first pixel. Files and databases
+ survive module reload; temporary storage is a directory under the app cache,
+ without an automatic cleanup guarantee. Agent mode does not open disk storage.
 diff --git a/host/apple/Sources/ExactCore/WidgetContainer.swift b/host/apple/Sources/ExactCore/WidgetContainer.swift
-index 9fc1937f5..6e48cc98e 100644
+index 93fd872d1..890591a6e 100644
 --- a/host/apple/Sources/ExactCore/WidgetContainer.swift
 +++ b/host/apple/Sources/ExactCore/WidgetContainer.swift
-@@ -30,8 +30,12 @@ public enum WidgetContainer {
+@@ -18,8 +18,12 @@ public enum WidgetContainer {
          guard let root, let appID else { return }
          setenv("EXACT_APP_GROUP_ROOT", root.path, 1)
          setenv("EXACT_APP_GROUP_APP", appID, 1)
 -        if Bundle.main.object(forInfoDictionaryKey: "ExactWidgetKinds") != nil {
-+        if let kinds = entryKinds() {
++        if let kinds = Bundle.main.object(forInfoDictionaryKey: "ExactWidgetKinds") as? [String] {
              setenv("EXACT_WIDGET_WRITER", appID, 1)
 +            // A widget's refresh may read `app:/` files, so they stay in the group; an app with Live Activities alone
 +            // keeps them in its own container (`host/apple/src/app_files.rs`). The extension's bundle has no kinds and
@@ -17,10 +69,10 @@ index 9fc1937f5..6e48cc98e 100644
      }
      /// The updater holds lifetime file locks; only published generations belong in the App Group.
 diff --git a/host/apple/src/activation.rs b/host/apple/src/activation.rs
-index 61d1c3154..dd97af295 100644
+index 35ddd78c4..b25800c17 100644
 --- a/host/apple/src/activation.rs
 +++ b/host/apple/src/activation.rs
-@@ -64,6 +64,10 @@ impl<D: DataSource> Host<D> {
+@@ -88,6 +88,10 @@ impl<D: DataSource> Host<D> {
              return self.commit(&[], Some(format!("activate data: {error}")));
          }
          self.data_activated = true;
@@ -798,11 +850,11 @@ index 000000000..18f8d4f7a
 +    assert!(crate::store::group_root(APP).is_some());
 +}
 diff --git a/host/apple/src/lib.rs b/host/apple/src/lib.rs
-index 7d0cbb031..2230375cf 100644
+index b1c6e5b8c..b03230fa6 100644
 --- a/host/apple/src/lib.rs
 +++ b/host/apple/src/lib.rs
-@@ -36,6 +36,7 @@
- #![deny(missing_docs)]
+@@ -37,6 +37,7 @@
+ #![deny(unreachable_patterns)]
  
  pub mod abi;
 +mod app_files;
@@ -810,7 +862,7 @@ index 7d0cbb031..2230375cf 100644
  pub mod baked;
  pub mod batch;
 diff --git a/host/apple/src/picker.rs b/host/apple/src/picker.rs
-index f8c0e2f1d..4cc1b3b56 100644
+index 9ccd50d97..f4fe964da 100644
 --- a/host/apple/src/picker.rs
 +++ b/host/apple/src/picker.rs
 @@ -39,11 +39,8 @@ pub(crate) fn app_dirs(app_id: &str) -> Result<Option<([PathBuf; 3], Option<Path
@@ -828,10 +880,10 @@ index f8c0e2f1d..4cc1b3b56 100644
      let mut data = home
          .join("Library/Application Support/exact")
 diff --git a/host/apple/src/store.rs b/host/apple/src/store.rs
-index c9a9523b0..03d788593 100644
+index 062bc9f31..a2c0d84a5 100644
 --- a/host/apple/src/store.rs
 +++ b/host/apple/src/store.rs
-@@ -838,7 +838,9 @@ fn read_names(
+@@ -924,7 +924,9 @@ fn read_names(
  }
  
  /// Widget builds share one group, explicitly supplied by their signed host.
@@ -842,55 +894,3 @@ index c9a9523b0..03d788593 100644
  pub(crate) fn group_root(app_id: &str) -> Option<std::path::PathBuf> {
      if std::env::var("EXACT_APP_GROUP_APP").ok().as_deref() != Some(app_id) {
          return None;
-diff --git a/docs/reference.md b/docs/reference.md
-index d2a1bd4..e51ad1b 100644
---- a/docs/reference.md
-+++ b/docs/reference.md
-@@ -690,7 +690,11 @@ the frequent-update budget (`NSSupportsLiveActivitiesFrequentUpdates`). An
- entry of either kind, a widget or an activity, gives the iOS build its WidgetKit
- extension, the shared `ExactCore` framework, the App Group and the Keychain
- group; an activity entry alone adds `NSSupportsLiveActivities` to the app's
--`Info.plist` (a widget-only app has no such key). An app with activities alone
-+`Info.plist` (a widget-only app has no such key). An app with a widget keeps its `app:/`
-+files in the App Group, where a refresh reads them; an app with activities alone
-+keeps them in its own container, so a suspended app holds no lock in a shared one
-+(`0xdead10cc`; the data module's storage, below, says where each lives and how an
-+app moves them). An app with activities alone
- ships the extension with an empty widget bundle until its activity
- configuration lands (LLP 1126.001 WP10). The entry's root, state shape and
- preview are stage 2's bake (WP8).
-@@ -2032,6 +2036,34 @@ option: `exact push` refuses such an update for a cohort on an older binary, whi
- needs a new binary first. A web page always runs its own current code. A Rust source's `sqlite.transaction` request
- has no such mode and refuses a `foreignKeys` field.
- 
-+On Apple, `app:/data` is `Library/Application Support/exact/<app id>/data`, and
-+`app:/cache` and `app:/tmp` are `cache` and `temporary` under
-+`Library/Caches/exact/<app id>`, in one of two containers. An app with a widget
-+keeps them in its App Group container, where a widget's refresh reads `app:/` files.
-+Every other app keeps them in its own container, including one whose entries are
-+Live Activities alone: an activity renders from the state the app or its server
-+sends and reads no `app:/` file. The kv store behind `state … persist`, the Keychain
-+service and the secret leases stay in the App Group either way. The app's native
-+modules and the picker name the same directories as `storage`.
-+
-+iOS terminates an app that is suspended while it holds a file lock, or a SQLite
-+database lock, on a file in a shared container such as an App Group's; its crash
-+report gives the exception code `0xdead10cc` (Apple, "Understanding the exception
-+types in a crash report"). So in an app with a widget, hold no lock across a
-+`fetch`, a timer or `native.later`.
-+
-+An app with activities alone whose `app:/data` an earlier host kept in its App Group
-+moves it at its first launch on this host, before any storage runs. Each entry of
-+the group's `data` is renamed into a staging directory beside the private `data`
-+(both containers are on one volume, so no bytes are copied; where a rename is
-+refused, the entry is copied, read back and compared, and only then removed), the
-+staging directory becomes `data`, and a marker, `data.moved`, is written last. A
-+journal, `data.move`, lets a launch that dies part way finish the move at the next.
-+A move that fails puts back what it moved, keeps the App Group's `data` for that
-+launch and says why in `logs`; the next launch tries again. A private `data` from
-+before the group is not merged: it is kept aside as `data.stale-<UTC time>`. The
-+caches are dropped, not moved.
-+
- Hosts configure app-specific directories after first pixel. Files and databases
- survive module reload; temporary storage is a directory under the app cache,
- without an automatic cleanup guarantee. Agent mode does not open disk storage.

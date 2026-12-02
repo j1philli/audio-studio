@@ -2,7 +2,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-REV=0104e40239ad41cc0cd51794dba864166a2b65da
+REV=47a59bf9c0a6b44bd98a1f829145fe591d72d37e
 # Pinned Bun toolchain. The SHA-256 is from the release's SHASUMS256.txt
 # (https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/SHASUMS256.txt); bump both together.
 BUN_ZIP=bun-darwin-aarch64.zip
