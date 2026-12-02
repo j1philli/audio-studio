@@ -270,3 +270,7 @@ local signal checks, imported-recording transcription, sourced pronunciation/ref
 listening, internet music and credited exports, reversible fades/ducking, consent-gated
 Fish voice operations and passage generation controls. These additions are included in this trial. Fish requests count their dry-run quote, then their actual charge, against the owner's Fish
 credit limit, not the Fish billing balance. Same-day and active render caches may exceed their soft budget.
+
+## License
+
+MIT (see `LICENSE`). Exact, which `tools/bootstrap.sh` fetches into `vendor/exact`, is also MIT.
