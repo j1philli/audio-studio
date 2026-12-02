@@ -10,6 +10,14 @@ Apple only (`host/apple`), plus its tests and the `docs/reference.md` text.
 - **Moving existing data.** On first launch, the app moves an existing App Group `data` across. The move is journalled, resumable, and verified wherever a copy is needed. A private `data` that already existed is kept aside as `data.stale-<time>`.
 - **Why the app needs it.** iOS kills a suspended app that holds a file or SQLite lock in a shared container (`0xdead10cc`). Audio Studio has one Live Activity and no widget, and the installed builds have already moved its data. A build without this patch would look in the App Group again, which is now empty.
 
+## 0002: a page under the top of a sheet's own stack is not behind the sheet
+
+iOS only (`host/apple/Sources/ExactNavigation/IOS/ModalIOS.swift`).
+
+- **Bug.** Exact treats a node as inert, behind a presentation, when its view is not inside a live presentation's controller view. When a page is pushed inside a sheet (Settings › Storage), UIKit takes the page below it out of the window, so that page's header buttons are made disabled. On Back, Exact projects the bar before UIKit puts the page's view back, so its bar buttons stay disabled: Settings' Done shows dimmed and doesn't take a tap.
+- **Fix.** `inertBehind` also counts as live every page in the presentation's own navigation stack.
+- **Test.** `navigation-model.test.contract`, "Settings opened in an episode is a sheet above it, with its pages inside". Upstream's agent has aimed at UIKit's own bar control since b506ff461 (Nov 24), which is what exposed this; the old agent pressed the node and missed it.
+
 ## Dropped on 2026-12-01 (not needed by the app)
 
 These were local changes in the checkout. Upstream doesn't have them either. They were dropped because the app no longer calls `storage.fs.flock`; the data module uses in-memory gates instead (`studio/gates.ts`).

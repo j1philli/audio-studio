@@ -69,7 +69,13 @@ members Studio
       case some(f)
         send scriptLoaded = importScript(scriptPickerShow, scriptPickerDraft, f.path, f.name, clientStamp)
       case none
+  state scriptLoadedLanding = false
   action afterScriptLoaded
+    scriptLoadedLanding = true
+  task landScriptLoaded when scriptLoadedLanding and not pending(production)
+    after(1, landScriptLoaded)
+  action landScriptLoaded
+    scriptLoadedLanding = false
     if match scriptLoaded { case some(r) => r.ok, case none => false }
       scriptEditorKey = scriptEditorKey + 1
       editorScript = production.script
@@ -98,7 +104,13 @@ members Studio
     let intent = activationIntent + 1
     activationIntent = intent
     send episodeOpened = openSession(src, top(nav).url, top(nav).id, intent)
+  state episodeOpenLanding = false
   action afterEpisodeOpen
+    episodeOpenLanding = true
+  task landEpisodeOpen when episodeOpenLanding and not pending(project)
+    after(1, landEpisodeOpen)
+  action landEpisodeOpen
+    episodeOpenLanding = false
     match episodeOpened
       case some(r)
         if r.ok and r.intent == activationIntent and r.entry == top(nav).id and r.requested == top(nav).url and r.source == project.src

@@ -65,7 +65,13 @@ members Studio
     discardingRoute = top(nav).url
     discardingId = workspace.pendingId
     send reviewDiscarded = discardReview(project.src, workspace.pendingId)
+  state reviewDiscardedLanding = false
   action afterReviewDiscarded
+    reviewDiscardedLanding = true
+  task landReviewDiscarded when reviewDiscardedLanding and not pending(workspace)
+    after(1, landReviewDiscarded)
+  action landReviewDiscarded
+    reviewDiscardedLanding = false
     if (match reviewDiscarded { case some(r) => r.ok, case none => false }) and discardingRoute == top(nav).url and workspace.pendingId == ""
       nav = back(nav)
   action resolveDelivery

@@ -71,7 +71,13 @@ members Studio
     transportTicket = nextTicket
     previewPlaying = false
     send saved = adoptLocalTake(project.src, project.revision, focusedClip, id, rippleTake, endpoint, token)
+  state savedLanding = false
   action afterSaved
+    savedLanding = true
+  task landSaved when savedLanding and not pending(project) and not pending(workspace)
+    after(1, landSaved)
+  action landSaved
+    savedLanding = false
     let savedClip = selected
     if saveError != ""
       refresh episodeStatus

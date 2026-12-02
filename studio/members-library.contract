@@ -13,7 +13,13 @@ members Studio
       catalogCopyRoute = top(nav).url
       catalogCopyEntry = top(nav).id
       send catalogDraftCopied = copyCatalogDraft(show, episode, endpoint, token, clientStamp)
+  state catalogDraftCopiedLanding = false
   action afterCatalogDraftCopied
+    catalogDraftCopiedLanding = true
+  task landCatalogDraftCopied when catalogDraftCopiedLanding and not pending(production) and not pending(navigation)
+    after(1, landCatalogDraftCopied)
+  action landCatalogDraftCopied
+    catalogDraftCopiedLanding = false
     if catalogCopyRoute == top(nav).url and catalogCopyEntry == top(nav).id and (match catalogDraftCopied { case some(reply) => reply.ok, case none => false })
       visit(path("production", production.showId, production.draftId))
   mutation catalogShowCreated as shape Reply queue refreshes production, navigation then afterCatalogShowCreated
@@ -26,7 +32,13 @@ members Studio
     if top(nav).name == "newShow" and newShowName.trim() != "" and not pending(catalogShowCreated)
       catalogShowCreationRoute = top(nav).url
       send catalogShowCreated = createShow(newShowName.trim(), clientStamp)
+  state catalogShowCreatedLanding = false
   action afterCatalogShowCreated
+    catalogShowCreatedLanding = true
+  task landCatalogShowCreated when catalogShowCreatedLanding and not pending(production) and not pending(navigation)
+    after(1, landCatalogShowCreated)
+  action landCatalogShowCreated
+    catalogShowCreatedLanding = false
     if top(nav).name == "newShow" and catalogShowCreationRoute == top(nav).url and (match catalogShowCreated { case some(reply) => reply.ok, case none => false })
       nav = go(back(nav), path("show", production.showId))
   state openingPreparation = false
@@ -50,17 +62,37 @@ members Studio
     after(1, hydrateDraft)
   action hydrateDraft
     send draftOpened = openDraft(top(nav).params.show, top(nav).params.draft, clientStamp)
+  state draftOpenLanding = false
   action afterDraftOpen
+    draftOpenLanding = true
+  task landDraftOpen when draftOpenLanding and not pending(production) and not pending(navigation)
+    after(1, landDraftOpen)
+  action landDraftOpen
+    draftOpenLanding = false
     if openingPreparation and preparationRoute == top(nav).url and preparationShow == production.showId and (preparationDraft == "" or preparationDraft == production.draftId) and (match draftOpened { case some(r) => r.ok, case none => false })
       openingPreparation = false
       visit(path("production", production.showId, production.draftId))
+  // A mutation's `then` can run before its `refreshes` land: each handler that reads a refreshed resource
+  // marks itself and runs once those resources settle.
+  state catalogDraftCreatedLanding = false
   action afterCatalogDraftCreated
+    catalogDraftCreatedLanding = true
+  task landCatalogDraftCreated when catalogDraftCreatedLanding and not pending(production) and not pending(navigation)
+    after(1, landCatalogDraftCreated)
+  action landCatalogDraftCreated
+    catalogDraftCreatedLanding = false
     if catalogCreationRoute == top(nav).url and catalogCreationShow == production.showId and (match catalogDraftCreated { case some(r) => r.ok, case none => false })
       visit(path("production", production.showId, production.draftId))
     else if catalogCreationRoute == top(nav).url and catalogCreationShow.startsWith("remote:") and (match catalogDraftCreated { case some(r) => r.ok, case none => false })
       // A cloud-only show now has a linked local copy: rebuild the stack on it (Library › show › draft).
       follow(path("production", production.showId, production.draftId))
+  state draftSavedLanding = false
   action afterDraftSaved
+    draftSavedLanding = true
+  task landDraftSaved when draftSavedLanding and not pending(production) and not pending(navigation)
+    after(1, landDraftSaved)
+  action landDraftSaved
+    draftSavedLanding = false
     if retargetDraft
       retargetDraft = false
       if top(nav).name == "production"

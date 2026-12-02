@@ -55,7 +55,13 @@ members Studio
     paused = true
     transportTicket = ticket
     send autoApplied = applyAutomaticProposal(project.src, id, endpoint, token, ticket)
+  state autoAppliedLanding = false
   action afterAutoApplied
+    autoAppliedLanding = true
+  task landAutoApplied when autoAppliedLanding and not pending(project)
+    after(1, landAutoApplied)
+  action landAutoApplied
+    autoAppliedLanding = false
     match autoApplied
       case some(r)
         if r.ok

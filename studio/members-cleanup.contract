@@ -24,7 +24,13 @@ members Studio
     if deleteEpisodeAim != "" and not pending(episodeDeleted)
       deleteEpisodeSource = project.src
       send episodeDeleted = deleteCloudEpisode(endpoint, token, deleteEpisodeAim, clientStamp)
+  state episodeDeletedLanding = false
   action afterEpisodeDeleted
+    episodeDeletedLanding = true
+  task landEpisodeDeleted when episodeDeletedLanding and not pending(project) and not pending(production) and not pending(navigation)
+    after(1, landEpisodeDeleted)
+  action landEpisodeDeleted
+    episodeDeletedLanding = false
     if project.src != deleteEpisodeSource
       playbackReset = playbackReset + 1
       paused = true
@@ -69,7 +75,13 @@ members Studio
     if deleteShowAim != "" and not pending(showDeleted)
       deleteShowSource = project.src
       send showDeleted = deleteShow(endpoint, token, deleteShowAim, clientStamp)
+  state showDeletedLanding = false
   action afterShowDeleted
+    showDeletedLanding = true
+  task landShowDeleted when showDeletedLanding and not pending(project) and not pending(production) and not pending(navigation)
+    after(1, landShowDeleted)
+  action landShowDeleted
+    showDeletedLanding = false
     if project.src != deleteShowSource
       playbackReset = playbackReset + 1
       paused = true
