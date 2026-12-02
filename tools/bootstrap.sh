@@ -4,12 +4,12 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 REV=0104e40239ad41cc0cd51794dba864166a2b65da
 # Pinned Bun toolchain. The SHA-256 is from the release's SHASUMS256.txt
-# (https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/SHASUMS256.txt); bump both together.
+# (https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/SHASUMS256.txt); bump both together.
 BUN_ZIP=bun-darwin-aarch64.zip
-BUN_SHA256=90987a3a16d7db556d886ac3d551e7b6d3edf0a1cf43acaed622e8676be1d12f
+BUN_SHA256=b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10
 mkdir -p .tools/bun
 if [ ! -x .tools/bun/bun-darwin-aarch64/bun ]; then
-  curl -fL "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/$BUN_ZIP" -o .tools/bun.zip
+  curl -fL "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/$BUN_ZIP" -o .tools/bun.zip
   if ! echo "$BUN_SHA256  .tools/bun.zip" | shasum -a 256 -c -; then
     rm -f .tools/bun.zip
     echo "Bun download failed checksum verification (expected $BUN_SHA256)." >&2

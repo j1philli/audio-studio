@@ -174,7 +174,7 @@ tools/native.sh mac --run
 tools/native.sh ios --sim <simulator-udid> --run
 ```
 
-The wrapper uses pinned Bun 1.4.2 and the SDK in ignored `vendor/exact`; SDK feedback is
+The wrapper uses pinned Bun 1.4.5 and the SDK in ignored `vendor/exact`; SDK feedback is
 disabled. `tools/make_fixture.py` and `tools/make_take_fixture.py` rebuild local audio.
 
 For the service:
@@ -212,7 +212,7 @@ agent-started episode from the cloud library.
 ## Development
 
 Prerequisites: Apple Silicon macOS, Xcode, Rust (`~/.cargo/bin`), FFmpeg/ffprobe and
-Python 3. `tools/bootstrap.sh` installs pinned Bun 1.4.2 into ignored `.tools/bun`
+Python 3. `tools/bootstrap.sh` installs pinned Bun 1.4.5 into ignored `.tools/bun`
 (SHA-256 verified), fetches the pinned Exact SDK into ignored `vendor/exact`, installs
 packages with the frozen lock and generates `studio/app.contract.d.ts`.
 

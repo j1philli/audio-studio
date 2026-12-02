@@ -7,7 +7,7 @@
 # from a pinned release tarball, plus an English model from a pinned Hugging Face commit. Both are
 # sha256-checked at image build time; nothing is downloaded at run time. Portable CPU flags (no
 # -march=native), so an image built on one host runs on another of the same architecture.
-FROM oven/bun:1.4.2-debian@sha256:4f6e31d1a54d6a3dd312daef655fc998101b5043d52e12592ac293ef04b9bc73 AS asr
+FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa AS asr
 ARG TARGETARCH
 ARG WHISPER_VERSION=1.9.5
 ARG WHISPER_SHA256=ff1a9053feb509ff9d7729703355541ae9690073a6b1c40eb692c962e0dc1720
@@ -26,7 +26,7 @@ RUN curl -fsSL -o whisper.tar.gz "https://github.com/ggml-org/whisper.cpp/archiv
   && curl -fsSL -o /out/ggml-base.en-q5_1.bin "$WHISPER_MODEL_URL" \
   && echo "${WHISPER_MODEL_SHA256}  /out/ggml-base.en-q5_1.bin" | sha256sum -c -
 
-FROM oven/bun:1.4.2-debian@sha256:4f6e31d1a54d6a3dd312daef655fc998101b5043d52e12592ac293ef04b9bc73
+FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa
 # fonts-dejavu-core: the font libass uses for burned captions and video title cards (render assets).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core python3 ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=asr /out/ /opt/asr/
