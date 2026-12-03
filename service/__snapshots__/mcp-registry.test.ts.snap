@@ -1426,7 +1426,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception; the episode's stored set (prepare_episode acceptMarkup, set_episode_markup_overrides) applies too, unioned with the call's. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).",
+    "description": "Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (s2.1-pro unless the cast sets drama-3). Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Fish lines also send the show’s fishDictionary and fishLatency when set (save_show; lines[].fishDictionary records the dictionary each job sent, unverified), and a name the dictionary covers is sent as written. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception; the episode's stored set (prepare_episode acceptMarkup, set_episode_markup_overrides) applies too, unioned with the call's. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1843,7 +1843,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                     "type": "array",
                   },
                   "method": {
-                    "description": "text (respelled in the text sent to Fish), instructions, or replace (xAI).",
+                    "description": "text (respelled in the text sent to Fish), instructions, replace (xAI), or dictionary (sent to Fish as written for the show’s pronunciation dictionary).",
                     "type": "string",
                   },
                   "provider": {
@@ -2030,6 +2030,33 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                       "inline",
                     ],
                     "type": "string",
+                  },
+                  "fishDictionary": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                          },
+                          "verified": {
+                            "type": "boolean",
+                          },
+                          "version": {
+                            "type": "string",
+                          },
+                        },
+                        "required": [
+                          "id",
+                          "version",
+                          "verified",
+                        ],
+                        "type": "object",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "DEV-41: the pronunciation dictionary {id, version} this job sent Fish (jobs.args.pronunciation_dictionary); null when none was sent or there is no job. verified is always false: Fish skips an id or version it cannot resolve and still returns audio.",
                   },
                   "heldReason": {
                     "anyOf": [
@@ -5728,6 +5755,33 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   "created": {
                     "type": "number",
                   },
+                  "fishDictionary": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                          },
+                          "verified": {
+                            "type": "boolean",
+                          },
+                          "version": {
+                            "type": "string",
+                          },
+                        },
+                        "required": [
+                          "id",
+                          "version",
+                          "verified",
+                        ],
+                        "type": "object",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "DEV-41: the pronunciation dictionary {id, version} this job sent Fish (jobs.args.pronunciation_dictionary); null when none was sent or there is no job. verified is always false: Fish skips an id or version it cannot resolve and still returns audio.",
+                  },
                   "id": {
                     "type": "string",
                   },
@@ -6586,6 +6640,42 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                     "description": "Automatic line checks after each Fish line succeeds.",
                     "type": "boolean",
                   },
+                  "fishDictionary": {
+                    "additionalProperties": false,
+                    "description": "DEV-41: the Fish pronunciation dictionary every Fish quote, line and retake sends ({id, version}), and the keys it covers; absent means none.",
+                    "properties": {
+                      "covered": {
+                        "items": {
+                          "type": "string",
+                        },
+                        "type": "array",
+                      },
+                      "id": {
+                        "type": "string",
+                      },
+                      "label": {
+                        "type": "string",
+                      },
+                      "version": {
+                        "type": "string",
+                      },
+                    },
+                    "required": [
+                      "id",
+                      "version",
+                      "covered",
+                    ],
+                    "type": "object",
+                  },
+                  "fishLatency": {
+                    "description": "DEV-41: Fish latency sent with every Fish line; absent means not sent (Fish’s default).",
+                    "enum": [
+                      "low",
+                      "normal",
+                      "balanced",
+                    ],
+                    "type": "string",
+                  },
                   "id": {
                     "type": "string",
                   },
@@ -6674,7 +6764,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "Find renderings that outlived a pronunciation pick, in every live episode of a show (or one episodeId), so they can be fixed and retaken. A free SQL and text scan: no audio, provider call or credits, and nothing is queued. Generation, quotes and retakes always send the show’s current picks; this finds what was written or sent before a pick changed. Matching is exact on whole words: the dash counts (OO-gin ≠ OOgin), case is ignored and a possessive ’s still matches. where: "line-text" = the adopted take’s text (or the draft line) holds any rendering, even the current pick (scripts keep canonical spellings; suggestedText is the line with the term written back, e.g. OO-gin → Ugin); "sent-text" = the text the adopted take sent (jobs.args.text) holds a non-chosen alternative or a rendering chosen earlier (choice history, even if its alternative was since removed); "episode-snapshot" = the episode’s stored copy of the picks is not current (lineId null; it refreshes on the next quote, generation or retake). retakeSet lists, per episode, the lines with audio that have a line-text or sent-text item: fix the text first where suggestedText is given, then request_line_retake each (this tool never queues one). unusedTakes lists unadopted alternate takes with stale forms separately; they add no retakes. summary counts items by where and term. terms limits the scan to some entries (term or entry id, case-insensitive). Items page by cursor; retakeSet, unusedTakes and summary are totals on every page.",
+    "description": "Find renderings that outlived a pronunciation pick, in every live episode of a show (or one episodeId), so they can be fixed and retaken. A free SQL and text scan: no audio, provider call or credits, and nothing is queued. Generation, quotes and retakes always send the show’s current picks; this finds what was written or sent before a pick changed. Matching is exact on whole words: the dash counts (OO-gin ≠ OOgin), case is ignored and a possessive ’s still matches. where: "line-text" = the adopted take’s text (or the draft line) holds any rendering, even the current pick (scripts keep canonical spellings; suggestedText is the line with the term written back, e.g. OO-gin → Ugin); "sent-text" = the text the adopted take sent (jobs.args.text) holds a non-chosen alternative or a rendering chosen earlier (choice history, even if its alternative was since removed); "episode-snapshot" = the episode’s stored copy of the picks is not current (lineId null; it refreshes on the next quote, generation or retake); "dictionary" = the adopted Fish take says a name the show’s pronunciation dictionary covers (save_show fishDictionary) but was sent with another dictionary version or none (found: the ref it was sent with, as id@version or "none"; chosen: the show’s now; term: the covered key). Once a dictionary covers a name, every rendering of it in sent text is stale, the current pick included: Fish lines send the name as written. retakeSet lists, per episode, the lines with audio that have a line-text, sent-text or dictionary item: fix the text first where suggestedText is given, then request_line_retake each (this tool never queues one). unusedTakes lists unadopted alternate takes with stale forms separately; they add no retakes. summary counts items by where and term. terms limits the scan to some entries (term or entry id, case-insensitive). Items page by cursor; retakeSet, unusedTakes and summary are totals on every page.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6791,6 +6881,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                       "line-text",
                       "sent-text",
                       "episode-snapshot",
+                      "dictionary",
                     ],
                     "type": "string",
                   },
@@ -6946,6 +7037,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                       "line-text",
                       "sent-text",
                       "episode-snapshot",
+                      "dictionary",
                     ],
                     "type": "string",
                   },
@@ -8420,7 +8512,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "idempotentHint": true,
       "readOnlyHint": true,
     },
-    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send; identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block. Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history.",
+    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block. Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -9478,7 +9570,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes.",
+    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10246,7 +10338,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     },
   },
   {
-    "description": "Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. musicReuseWindow (0–20, default 1; 0 turns it off) is how many previous episodes of the show the recently used music guard checks (musicReuse in lint_script_markup, prepare_episode, get_episode and quote_episode); omit to keep, null restores the default. Returns the saved show. Deprecated but still accepted: \`id\` → use \`showId\`.",
+    "description": "Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. musicReuseWindow (0–20, default 1; 0 turns it off) is how many previous episodes of the show the recently used music guard checks (musicReuse in lint_script_markup, prepare_episode, get_episode and quote_episode); omit to keep, null restores the default. fishDictionary {id, version, covered, label?} attaches a Fish pronunciation dictionary to the show: every Fish quote, line and retake of every episode of the show then sends pronunciation_dictionary: [{id, version}] (read when each call is made, like the picks; episodes keep no copy). version must be the version ID Fish shows when you copy a version, never its display number (V1) or "latest": Fish has no implicit latest, and it silently skips an id or version it cannot resolve while still returning audio, so a take that succeeds does not prove the dictionary was applied. covered lists the keys the version defines (the service cannot read a version’s rules back from Fish; send the list you published, and replace it when you pin a new version). On Fish lines a show pick whose term equals a covered key (ignoring case) is not applied: the name is sent as written so the dictionary’s key matches (Teferi, not Tehfairee); picks for other names still respell as before, and OpenAI and xAI lines keep every pick. The markup lint does not ask for a pick for a covered name on a Fish line. Each line (get_episode lines[].fishDictionary) and take (list_line_takes takes[].fishDictionary) reports the {id, version, verified: false} it was sent with (jobs.args.pronunciation_dictionary), else null; list_stale_pronunciations lists audio sent with another version, or with a respelling of a now-covered name. Attaching or changing the dictionary changes every Fish line’s arguments, so earlier takes are no longer reused and cached quotes no longer match. fishLatency (low, normal or balanced) is sent as latency with every Fish line (a voice’s own latency option wins). Omit either to keep it; null removes it, and with neither set Fish requests are exactly as before. If Fish’s live text_to_speech schema has no pronunciation_dictionary (or latency) field, saving one is refused when the schema is known, and quote_episode, generate_episode and request_line_retake refuse with code fish_dictionary_unsupported (or fish_latency_unsupported) before anything is quoted, reserved or queued. Inline dictionaries are not supported: pronunciation_dictionary is never a voice or take option. Returns the saved show. Deprecated but still accepted: \`id\` → use \`showId\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10384,6 +10476,60 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
         "expectedRevision": {
           "minimum": 0,
           "type": "integer",
+        },
+        "fishDictionary": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "covered": {
+                  "description": "Every key the version defines (the names it pronounces), as published: at most 5,000, each 1–256 characters, each once ignoring case. Replace the whole list when you pin a new version.",
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+                "id": {
+                  "description": "The dictionary ID Fish shows (letters, digits, _ and -; up to 128).",
+                  "type": "string",
+                },
+                "label": {
+                  "description": "A name for people, such as "MTG Lore".",
+                  "type": "string",
+                },
+                "version": {
+                  "description": "The pinned version’s ID, as Fish shows it when you copy a version. Never the display number (V1) or "latest".",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "id",
+                "version",
+                "covered",
+              ],
+              "type": "object",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "The show’s Fish pronunciation dictionary. Omit to keep; null removes it.",
+        },
+        "fishLatency": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "normal",
+                "balanced",
+              ],
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "Fish latency for every Fish line (normal: best quality; balanced: less latency; low: least). Omit to keep; null removes it (not sent).",
         },
         "musicLevel": {
           "anyOf": [

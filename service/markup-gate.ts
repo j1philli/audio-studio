@@ -53,6 +53,8 @@ export function mergeAccept(...sets: (AcceptMarkup | null | undefined)[]): Store
 
 export type MarkupSource = {
   entries: (show: string) => MarkupLintEntry[];
+  /** DEV-41: the keys the show's Fish pronunciation dictionary covers (none when no dictionary is set). */
+  covered?: (show: string) => string[];
   /** The episode's stored acceptMarkup. */
   overrides?: (episode: string) => AcceptMarkup | null;
 };
@@ -70,8 +72,9 @@ export function lintLines(
   entries: MarkupLintEntry[],
   wrapper?: RenderWrapper | null,
   accept?: AcceptMarkup | null,
+  covered?: string[],
 ) {
-  const lint = lintSpeechMarkup(lines, {entries, wrapper: wrapper ?? null}),
+  const lint = lintSpeechMarkup(lines, {entries, wrapper: wrapper ?? null, covered: covered ?? []}),
     acceptMarkup = mergeAccept(accept),
     accepts = markupAccepter(acceptMarkup);
   const findings: (MarkupFinding & {accepted?: true})[] = lint.findings.map(f =>
@@ -105,6 +108,7 @@ export function lintEpisode(
     source.entries(episode.show.id),
     episode.show.renderWrapper,
     mergeAccept(source.overrides?.(episode.id), accept),
+    source.covered?.(episode.show.id),
   );
 }
 /**

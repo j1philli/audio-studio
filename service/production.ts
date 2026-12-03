@@ -1,13 +1,22 @@
 import {heardPlan, deliveryRole, deliveryMix} from '../studio/review-audio';
 import {GAIN_LIMIT} from '../studio/mix-controls';
-import {pronunciationPlan, type PronunciationRule} from '../studio/pronunciation-binding';
+import {
+  FISH_LATENCIES,
+  coveredKey,
+  fishPicks,
+  pronunciationPlan,
+  type FishDictionary,
+  type FishLatency,
+  type FishSend,
+  type PronunciationRule,
+} from '../studio/pronunciation-binding';
 import type {ProviderJobs} from './providers/jobs';
 import {z} from 'zod';
 import {DeliveryRejection, retiredKey} from './delivery';
 import {compiledValidator} from './schema-cache';
 import {stableJSON} from '../studio/stable-json';
 import {FISH_PVC_VOICES, type Store} from './store';
-import {Takes} from './takes';
+import {Takes, sentDictionary} from './takes';
 import {type Fish, unpack} from './fish';
 import {
   cueLevel,
@@ -41,6 +50,7 @@ import {
   type RenderWrapper,
   type CastMember,
   type MusicReference,
+  fishSendIssue,
 } from '../studio/script';
 import {directionSupport, effectiveFishModel} from '../studio/model-capabilities';
 import {fishBilledFields, fishCallEstimate, fishVoiceOf} from './fish-credits';
@@ -138,6 +148,31 @@ export const castSchema = z
   )
   .min(1)
   .max(50);
+/** Fish's ID form for dictionaries and their versions (its OpenAPI `PronunciationDictionaryRef`). */
+const FISH_REF = /^[A-Za-z0-9_-]{1,128}$/;
+/**
+ * DEV-41. `version` is the version's ID as Fish shows it when copied, never its display number ("V1") or
+ * "latest": Fish has no implicit latest, and an id or version it can't resolve is skipped silently. `covered`
+ * lists the dictionary's keys (the names it pronounces), at most Fish's 5,000 rules of up to 256 characters.
+ */
+export const fishDictionaryInput = z
+  .object({
+    id: z.string().regex(FISH_REF, 'Use the dictionary ID Fish shows (letters, digits, _ and -; up to 128).'),
+    version: z
+      .string()
+      .regex(FISH_REF, 'Use the version ID Fish shows when you copy a version (letters, digits, _ and -; up to 128).')
+      .refine(v => !/^latest$/i.test(v), 'Pin a version ID: Fish has no implicit latest version.')
+      .refine(v => !/^v\d+$/i.test(v), 'Use the version ID Fish shows when copied, not its display number (V1).'),
+    covered: z
+      .array(z.string().trim().min(1).max(256))
+      .max(5000)
+      .refine(
+        keys => new Set(keys.map(coveredKey)).size === keys.length,
+        'Each covered key appears once (keys match ignoring case).',
+      ),
+    label: z.string().trim().min(1).max(160).optional(),
+  })
+  .strict();
 export const showInput = z
   .object({
     id: z.string().uuid().optional(),
@@ -158,6 +193,10 @@ export const showInput = z
     agentsMaySelectPronunciations: z.boolean().optional(),
     /** R6: how many previous episodes the recently used music guard checks (default 1; 0 = off); null resets. */
     musicReuseWindow: z.number().int().min(0).max(MUSIC_REUSE_MAX).nullable().optional(),
+    /** DEV-41: the show's Fish pronunciation dictionary, pinned to one version. Omitted keeps it; null removes it. */
+    fishDictionary: fishDictionaryInput.nullable().optional(),
+    /** DEV-41: Fish `latency` sent with every Fish line. Omitted keeps it; null removes it (not sent). */
+    fishLatency: z.enum(FISH_LATENCIES).nullable().optional(),
   })
   .strict();
 export const episodeInput = z
@@ -215,7 +254,19 @@ export type Show = {
   agentsMaySelectPronunciations?: boolean;
   /** R6: the recently used music guard's window (previous episodes checked); absent means 1, 0 turns it off. */
   musicReuseWindow?: number;
+  /** DEV-41: sent with every Fish quote, line and retake as `pronunciation_dictionary: [{id, version}]`. */
+  fishDictionary?: FishDictionary;
+  /** DEV-41: sent with every Fish quote, line and retake as `latency`; absent means not sent. */
+  fishLatency?: FishLatency;
 };
+/**
+ * The show as an episode keeps it: without the DEV-41 Fish settings, which are read live (`Episode.fishSend`),
+ * so no stale copy of a dictionary pin is ever sent.
+ */
+export function episodeShow(show: Show): Show {
+  const {fishDictionary: _d, fishLatency: _l, ...rest} = show;
+  return rest;
+}
 export type Episode = {
   id: string;
   requestKey: string;
@@ -226,6 +277,8 @@ export type Episode = {
   revision: number;
   created: number;
   pronunciations?: PronunciationRule[];
+  /** DEV-41: the show's live dictionary and latency, refreshed with the picks (absent: neither is sent). */
+  fishSend?: FishSend;
   adBreakGap?: number;
   cues?: Record<string, unknown>[];
   /** The episode's default duck (resolved against CUE_DUCK), when prepare_episode set one. */
@@ -369,6 +422,18 @@ export class Production {
   takes: Takes;
   providers?: ProviderJobs;
   pronunciationSnapshot: (show: string) => PronunciationRule[] = () => [];
+  /** DEV-41: the show's live dictionary and latency ({} when neither is set, or the show is gone). */
+  fishSendSnapshot(show: string): FishSend {
+    const row = this.store.db
+      .query(
+        "SELECT json_extract(data,'$.fishDictionary') AS d,json_extract(data,'$.fishLatency') AS l FROM shows WHERE id=?",
+      )
+      .get(show) as {d: string | null; l: string | null} | null;
+    return {
+      ...(row?.d ? {dictionary: JSON.parse(row.d) as FishDictionary} : {}),
+      ...(row?.l ? {latency: row.l as FishLatency} : {}),
+    };
+  }
   /** R6 #1: the show's current pronunciation memory (terms, alternatives, chosen pick) for the markup lint. */
   showPronunciations: (show: string) => MarkupLintEntry[] = () => [];
   music?: MusicCatalog;
@@ -646,6 +711,20 @@ export class Production {
           throw new Error(`${member.name}: ${(error as Error).message}`);
         }
       }
+    if (input.fishDictionary || input.fishLatency) {
+      const issue = fishSendIssue(
+        this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech')?.inputSchema as
+          | Record<string, any>
+          | undefined,
+        {
+          ...(input.fishDictionary ? {dictionary: input.fishDictionary} : {}),
+          ...(input.fishLatency ? {latency: input.fishLatency} : {}),
+        },
+      );
+      // With no schema discovered yet the setting is kept; each quote, generation and retake checks it again.
+      if (issue && this.fish.knownTools?.()?.some(t => t.name === 'text_to_speech'))
+        throw new Invalid(issue.message, {code: issue.code});
+    }
     return this.store.db.transaction(() => {
       if (input.id) this.assertLiveShow(input.id);
       const previous = input.id ? this.show(input.id) : undefined;
@@ -662,7 +741,10 @@ export class Production {
               : mergeAdPolicy(previous?.adPolicy, input.adPolicy),
         agentsMaySelectPronunciations = input.agentsMaySelectPronunciations ?? previous?.agentsMaySelectPronunciations,
         musicReuseWindow =
-          input.musicReuseWindow === undefined ? previous?.musicReuseWindow : (input.musicReuseWindow ?? undefined);
+          input.musicReuseWindow === undefined ? previous?.musicReuseWindow : (input.musicReuseWindow ?? undefined),
+        fishDictionary =
+          input.fishDictionary === undefined ? previous?.fishDictionary : (input.fishDictionary ?? undefined),
+        fishLatency = input.fishLatency === undefined ? previous?.fishLatency : (input.fishLatency ?? undefined);
       if (
         previous &&
         previous.name === input.name &&
@@ -673,7 +755,9 @@ export class Production {
         JSON.stringify(previous.musicLevel ?? null) === JSON.stringify(musicLevel ?? null) &&
         JSON.stringify(previous.adPolicy ?? null) === JSON.stringify(adPolicy ?? null) &&
         (previous.agentsMaySelectPronunciations ?? true) === (agentsMaySelectPronunciations ?? true) &&
-        (previous.musicReuseWindow ?? MUSIC_REUSE_DEFAULT) === (musicReuseWindow ?? MUSIC_REUSE_DEFAULT)
+        (previous.musicReuseWindow ?? MUSIC_REUSE_DEFAULT) === (musicReuseWindow ?? MUSIC_REUSE_DEFAULT) &&
+        JSON.stringify(previous.fishDictionary ?? null) === JSON.stringify(fishDictionary ?? null) &&
+        (previous.fishLatency ?? null) === (fishLatency ?? null)
       )
         return previous;
       if (previous && previous.revision !== input.expectedRevision)
@@ -692,6 +776,8 @@ export class Production {
         ...(adPolicy ? {adPolicy} : {}),
         ...(agentsMaySelectPronunciations === undefined ? {} : {agentsMaySelectPronunciations}),
         ...(musicReuseWindow === undefined ? {} : {musicReuseWindow}),
+        ...(fishDictionary ? {fishDictionary} : {}),
+        ...(fishLatency ? {fishLatency} : {}),
       };
       this.store.db
         .query('INSERT OR REPLACE INTO shows VALUES (?,?,?)')
@@ -800,13 +886,14 @@ export class Production {
     const ep: Episode = {
       id: crypto.randomUUID(),
       requestKey: input.requestKey,
-      show: this.show(input.showId),
+      show: episodeShow(this.show(input.showId)),
       title: input.title,
       script: input.script,
       pause: input.pause,
       revision: 1,
       created: Date.now(),
       pronunciations: this.pronunciationSnapshot(input.showId),
+      fishSend: this.fishSendSnapshot(input.showId),
       ...(input.adBreakGap === undefined ? {} : {adBreakGap: input.adBreakGap}),
       ...(input.cues === undefined ? {} : {cues: input.cues}),
       ...(input.duck === undefined ? {} : {duck: defaultDuck(input.duck)}),
@@ -867,6 +954,7 @@ export class Production {
           created: _c,
           show: _s,
           pronunciations: _p,
+          fishSend: _f,
           musicRefs: _m,
           id: _i,
           requestKey: _k,
@@ -880,12 +968,14 @@ export class Production {
             details: {revision: stored.revision},
           });
         }
-        const show = this.show(stored.show.id),
-          pronunciations = this.pronunciationSnapshot(show.id);
+        const show = episodeShow(this.show(stored.show.id)),
+          pronunciations = this.pronunciationSnapshot(show.id),
+          fishSend = this.fishSendSnapshot(show.id);
         if (
           same &&
           JSON.stringify(show) === JSON.stringify(stored.show) &&
-          JSON.stringify(pronunciations) === JSON.stringify(stored.pronunciations ?? [])
+          JSON.stringify(pronunciations) === JSON.stringify(stored.pronunciations ?? []) &&
+          JSON.stringify(fishSend) === JSON.stringify(stored.fishSend ?? {})
         )
           return this.episode(stored.id);
         const next: Episode = {
@@ -898,6 +988,7 @@ export class Production {
           revision: stored.revision + 1,
           created: stored.created,
           pronunciations,
+          fishSend,
           ...(content.adBreakGap === undefined ? {} : {adBreakGap: content.adBreakGap}),
           ...(content.cues === undefined ? {} : {cues: content.cues}),
           ...(content.duck === undefined ? {} : {duck: content.duck}),
@@ -911,7 +1002,8 @@ export class Production {
       .immediate();
   }
   /**
-   * Round 6: every quote, generation and retake uses the show's current picks, never the copy taken at
+   * Round 6: every quote, generation and retake uses the show's current picks (and, DEV-41, its current
+   * dictionary and latency), never the copy taken at
    * prepare. This replaces the episode's stored copy with the live picks (when they differ) so get_episode
    * previews (sentText, appliedPronunciations) match what is sent. The revision is unchanged: it guards the
    * draft's content, and the picks belong to the show. Returns the live picks.
@@ -920,12 +1012,16 @@ export class Production {
     return this.store.db
       .transaction(() => {
         const stored = this.stored(id),
-          live = this.pronunciationSnapshot(stored.show.id);
-        if (JSON.stringify(live) !== JSON.stringify(stored.pronunciations ?? [])) {
+          live = this.pronunciationSnapshot(stored.show.id),
+          fishSend = this.fishSendSnapshot(stored.show.id);
+        if (
+          JSON.stringify(live) !== JSON.stringify(stored.pronunciations ?? []) ||
+          JSON.stringify(fishSend) !== JSON.stringify(stored.fishSend ?? {})
+        ) {
           const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string};
           this.store.db
             .query('UPDATE episodes SET data=? WHERE id=?')
-            .run(JSON.stringify({...(JSON.parse(row.data) as Episode), pronunciations: live}), id);
+            .run(JSON.stringify({...(JSON.parse(row.data) as Episode), pronunciations: live, fishSend}), id);
         }
         return live;
       })
@@ -945,6 +1041,10 @@ export class Production {
     if (overrides.lines.length || overrides.terms.length)
       this.store.set(acceptMarkupKey(id), {lines: overrides.lines, terms: overrides.terms});
     else this.store.remove(acceptMarkupKey(id));
+  }
+  /** DEV-41: the dictionary and latency this episode's Fish requests send (refreshed by livePronunciations). */
+  fishSendOf(id: string): FishSend {
+    return this.stored(id).fishSend ?? {};
   }
   private stored(id: string): Episode {
     const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string} | null;
@@ -966,7 +1066,8 @@ export class Production {
       library,
       duck: episode.duck ?? episode.show.duck,
       pvcVoices: this.store.fishPvcVoices(),
-      pronunciations: episode.pronunciations || [],
+      // Sizes Fish lines only: their picks without the ones the show's dictionary covers.
+      pronunciations: fishPicks(episode.pronunciations || [], episode.fishSend),
       wrapper: episode.show.renderWrapper ?? null,
     });
   }
@@ -1007,9 +1108,11 @@ export class Production {
         provider = member?.provider ?? 'fish',
         // Round 6 #3: the model this line's retakes send and how it takes a direction.
         model = provider === 'fish' ? effectiveFishModel(member && normalizeCastModel(member).model, fishSchema) : null;
-      let sent: unknown;
+      let sent: unknown, dictionary: unknown;
       try {
-        sent = job ? JSON.parse(job.args).text : undefined;
+        const args = job ? JSON.parse(job.args) : undefined;
+        sent = args?.text;
+        dictionary = args?.pronunciation_dictionary;
       } catch {}
       return {
         ...line,
@@ -1022,7 +1125,11 @@ export class Production {
             ? ''
             : typeof sent === 'string'
               ? sent
-              : sentFishText(take?.text || line.text, episode.show.renderWrapper, episode.pronunciations || []),
+              : sentFishText(
+                  take?.text || line.text,
+                  episode.show.renderWrapper,
+                  fishPicks(episode.pronunciations || [], episode.fishSend),
+                ),
         originalJobId: firstAttempt?.id || '',
         originalText: firstAttempt?.text ?? line.text,
         text: take?.text || line.text,
@@ -1033,6 +1140,8 @@ export class Production {
         project: job?.status === 'succeeded' ? JSON.parse(job.result!).project : null,
         /** The earlier job whose audio this line reuses (R3a take reuse); null when Fish generated it. */
         reusedFrom: this.store.reusedFrom(job),
+        /** DEV-41: the dictionary this line's job was sent with (unverified: Fish skips unresolved refs). */
+        fishDictionary: sentDictionary(dictionary),
       };
     });
     const reuse = this.reuseEstimate(episode, lines),
@@ -1061,8 +1170,22 @@ export class Production {
       {...episode, remaining, lines},
       reuse.byLine,
     );
+    const {fishSend, ...rest} = episode;
     const result = {
-      ...episode,
+      ...rest,
+      /**
+       * DEV-41: the show's live dictionary (every Fish request sends it), with its covered keys counted, not
+       * listed; null when none is set.
+       */
+      fishDictionary: fishSend?.dictionary
+        ? {
+            id: fishSend.dictionary.id,
+            version: fishSend.dictionary.version,
+            ...(fishSend.dictionary.label ? {label: fishSend.dictionary.label} : {}),
+            covered: fishSend.dictionary.covered.length,
+          }
+        : null,
+      fishLatency: fishSend?.latency ?? null,
       deliveries: (
         this.store.db
           .query('SELECT payload,created,id FROM episode_delivery_receipts WHERE episode=? ORDER BY created')
@@ -1092,6 +1215,7 @@ export class Production {
       appliedPronunciations: pronunciationPlan(
         lines.map(l => ({id: l.id, text: l.text, provider: l.provider})),
         episode.pronunciations || [],
+        episode.fishSend,
       ),
       lines: lines.map(l => ({
         ...l,
@@ -1420,6 +1544,7 @@ export class Production {
             schema as Record<string, any>,
             episode.pronunciations || [],
             episode.show.renderWrapper ?? null,
+            episode.fishSend,
           ),
           source = this.store.reusableFish(args, episode.show.id);
         if (source) {
@@ -1503,6 +1628,7 @@ export class Production {
         takeCount: takeCount.get(line.id) ?? 0,
         takesCharged: takesCharged.get(line.id) ?? 0,
         reusedFrom: line.reusedFrom,
+        fishDictionary: line.fishDictionary,
         ...(line.status === 'draft' ? {reusable: line.reusable} : {}),
         duration: line.project?.duration || 0,
         audioPath: line.jobId ? `/v1/audio/${line.jobId}` : '',
@@ -1540,7 +1666,7 @@ export class Production {
         jobs = JSON.parse(row.lines) as [string, string | null][];
       const plan = planScript(e.script, e.show.cast, {
           pvcVoices,
-          pronunciations: e.pronunciations || [],
+          pronunciations: fishPicks(e.pronunciations || [], e.fishSend),
           wrapper: e.show.renderWrapper ?? null,
         }),
         statusOf = new Map(jobs.map(([line, status]) => [line, status || 'draft']));
@@ -1614,6 +1740,10 @@ export class Production {
     const tool = fishLines.length ? (await this.fish.tools()).find(t => t.name === 'text_to_speech') : undefined;
     if (fishLines.length && !tool)
       throw new Error('Fish text_to_speech is unavailable. Connect Fish and refresh its schema.');
+    // DEV-41: a dictionary or latency Fish's live schema doesn't take refuses before anything is reserved.
+    const fishSend = this.fishSendOf(id),
+      sendIssue = fishLines.length ? fishSendIssue(tool!.inputSchema as Record<string, any>, fishSend) : null;
+    if (sendIssue) throw new Invalid(sendIssue.message, {code: sendIssue.code});
     const validate = tool ? compiledValidator(tool.inputSchema) : null,
       billedFields = fishBilledFields(tool?.inputSchema),
       pvc = this.store.fishPvcVoices();
@@ -1629,6 +1759,7 @@ export class Production {
         tool!.inputSchema,
         episode.pronunciations || [],
         episode.show.renderWrapper ?? null,
+        fishSend,
       );
       if (!validate!(args))
         throw new Error(`Fish rejected the planned arguments for ${line.speaker}: ${JSON.stringify(validate!.errors)}`);

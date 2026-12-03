@@ -13,7 +13,7 @@
  * Each line may get a `suggestedText` that applies the mechanical fixes; it is never applied for you, and it
  * is linted again to prove it clears them and changes no spoken word except a respelling → its term.
  */
-import {respellForSpeech, type PronunciationRule} from './pronunciation-binding';
+import {coveredKey, fishPicks, respellForSpeech, type PronunciationRule} from './pronunciation-binding';
 import {wrapForSpeech, type RenderWrapper} from './script';
 
 export type MarkupRule =
@@ -71,7 +71,15 @@ export type MarkupLintEntry = {
   alternatives: {id: string; rendering: string; notation: string}[];
   chosen: string | null;
 };
-export type MarkupLintContext = {entries: MarkupLintEntry[]; wrapper?: RenderWrapper | null};
+export type MarkupLintContext = {
+  entries: MarkupLintEntry[];
+  wrapper?: RenderWrapper | null;
+  /**
+   * DEV-41: the keys of the show's Fish pronunciation dictionary. On a Fish line a covered name needs no pick
+   * (Fish's dictionary pronounces it, and it is sent as written).
+   */
+  covered?: string[];
+};
 export type MarkupSuggestion = {lineId: string; suggestedText: string};
 export type MarkupLintResult = {findings: MarkupFinding[]; summary: MarkupSummary; suggestions: MarkupSuggestion[]};
 
@@ -273,6 +281,7 @@ type Prepared = {
   respellings: Map<string, MarkupLintEntry>;
   respellingPattern: RegExp | null;
   wrapper: RenderWrapper | null;
+  covered: Set<string>;
 };
 function prepare(ctx: MarkupLintContext): Prepared {
   const entries = ctx.entries.filter(e => e.term.trim());
@@ -307,9 +316,12 @@ function prepare(ctx: MarkupLintContext): Prepared {
         ]
       : [];
   });
+  const covered = ctx.covered ?? [];
   return {
     entries,
-    rules,
+    // The picks a Fish line is sent with: covered names stay as written.
+    rules: fishPicks(rules, covered.length ? {dictionary: {id: '', version: '', covered}} : null),
+    covered: new Set(covered.map(coveredKey)),
     terms,
     termPattern: terms.size
       ? new RegExp(`(?<!${LETTER})(?:${alternation([...terms.keys()])})(?!${LETTER})`, 'giu')
@@ -403,6 +415,7 @@ function scan(line: MarkupLine): LineScan {
 
 function lintLine(scanned: LineScan, p: Prepared, script: {lowerWords: Set<string>; midCaps: Set<string>}) {
   const {line, spoken} = scanned,
+    fishLine = (line.provider ?? 'fish') === 'fish',
     text = line.text,
     findings: (MarkupFinding & {edits?: Structural['edits']; key: string})[] = [];
   const at = (start: number, end: number) => text.slice(start, end);
@@ -514,7 +527,7 @@ function lintLine(scanned: LineScan, p: Prepared, script: {lowerWords: Set<strin
       if (claimed.some(c => overlaps(c, {start, end}))) continue;
       claimed.push({start, end});
       const entry = p.terms.get(lower(m[0]))!;
-      if (entry.chosen !== null) continue;
+      if (entry.chosen !== null || (fishLine && p.covered.has(coveredKey(entry.term)))) continue;
       findings.push({
         lineId: line.id,
         rule: 'name_unpicked',
@@ -557,6 +570,7 @@ function lintLine(scanned: LineScan, p: Prepared, script: {lowerWords: Set<strin
     if (!/^\p{Lu}/u.test(name) || name.length < 2 || /\d/.test(name) || /^I['’](?:m|ll|ve|d)$/i.test(name)) continue;
     const k = lower(name);
     if (COMMON_CAPITALIZED.has(k.replace(/\.$/, '')) || script.lowerWords.has(k)) continue;
+    if (fishLine && p.covered.has(coveredKey(name))) continue;
     if (part.initial && !script.midCaps.has(k)) continue;
     findings.push({
       lineId: line.id,

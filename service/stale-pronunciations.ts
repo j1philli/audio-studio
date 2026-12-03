@@ -17,7 +17,7 @@ import {
   type AuditWhere,
   type StaleHit,
 } from '../studio/pronunciation-audit';
-import type {PronunciationRule} from '../studio/pronunciation-binding';
+import {coveredKey, type FishDictionary, type PronunciationRule} from '../studio/pronunciation-binding';
 import {planScript} from '../studio/script';
 import {Invalid, NotFound} from './errors';
 import {
@@ -62,6 +62,31 @@ const sentText = (args: string | null) => {
     return null;
   }
 };
+const refLabel = (ref: {id: string; version: string} | null | undefined) => (ref ? `${ref.id}@${ref.version}` : 'none');
+/**
+ * DEV-41: the first covered key a Fish take's sent text says (whole word, case-insensitive) when the take was
+ * sent with another dictionary version or none; `found` is the ref it was sent with, `chosen` the show's now.
+ */
+function dictionaryHit(
+  sent: string,
+  args: string | null,
+  dictionary: FishDictionary,
+  entries: AuditEntry[],
+): StaleHit | null {
+  let ref: {id: string; version: string} | undefined;
+  try {
+    ref = (JSON.parse(args ?? '{}').pronunciation_dictionary ?? [])[0];
+  } catch {}
+  if (ref?.id === dictionary.id && ref?.version === dictionary.version) return null;
+  const source = coveredKey(sent);
+  const key = dictionary.covered.find(k => {
+    const escaped = coveredKey(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u').test(source);
+  });
+  if (!key) return null;
+  const entry = entries.find(e => coveredKey(e.term) === coveredKey(key));
+  return {entryId: entry?.id ?? '', term: key, chosen: refLabel(dictionary), found: refLabel(ref), occurrences: 1};
+}
 const byLineNumber = (a: string, b: string) => Number(a) - Number(b) || a.localeCompare(b);
 
 export class StaleAudit {
@@ -73,7 +98,8 @@ export class StaleAudit {
   /** The show's entries with their current pick and every rendering chosen before it. */
   entries(show: string, terms?: string[]): AuditEntry[] {
     const wanted = terms?.map(t => t.normalize('NFC').trim().toLocaleLowerCase()),
-      history = this.resources.choices(show);
+      history = this.resources.choices(show),
+      covered = new Set((this.production.fishSendSnapshot(show).dictionary?.covered ?? []).map(coveredKey));
     return this.resources
       .read(show)
       .pronunciations.filter(
@@ -93,6 +119,7 @@ export class StaleAudit {
             .filter(h => h.entryId === e.id)
             .flatMap(h => [h.previousRendering, h.rendering])
             .filter((r): r is string => !!r && r !== chosen),
+          ...(covered.has(coveredKey(e.term)) ? {covered: true} : {}),
         };
       });
   }
@@ -102,7 +129,8 @@ export class StaleAudit {
       items: StaleItem[] = [],
       unusedTakes: StaleItem[] = [],
       retakeSet: LineSet[] = [];
-    if (!entries.length) return {items, unusedTakes, retakeSet};
+    const dictionary = this.production.fishSendSnapshot(show).dictionary;
+    if (!entries.length && !dictionary?.covered.length) return {items, unusedTakes, retakeSet};
     const byId = new Map(entries.map(e => [e.id, e]));
     const episodes = db
       .query(
@@ -165,6 +193,11 @@ export class StaleAudit {
           const spoken = findStaleForms(sent, entries, 'sent-text');
           for (const hit of spoken) items.push(item(hit, 'sent-text', line, jobId, null));
           if (spoken.length) retake.add(line.id);
+          const hit = dictionary ? dictionaryHit(sent, take!.args, dictionary, entries) : null;
+          if (hit) {
+            items.push(item(hit, 'dictionary', line, jobId, null));
+            retake.add(line.id);
+          }
         }
       }
       for (const rule of (episode.pronunciations || []) as PronunciationRule[]) {
@@ -230,7 +263,7 @@ export class StaleAudit {
     const scan = this.scan(v.showId, this.entries(v.showId, v.terms), v.episodeId),
       page = scan.items.slice(offset, offset + this.pageSize),
       more = offset + page.length < scan.items.length,
-      byWhere = {'line-text': 0, 'sent-text': 0, 'episode-snapshot': 0} as Record<AuditWhere, number>,
+      byWhere = {'line-text': 0, 'sent-text': 0, 'episode-snapshot': 0, dictionary: 0} as Record<AuditWhere, number>,
       byTerm = new Map<string, {entryId: string; term: string; items: number}>();
     for (const i of scan.items) {
       byWhere[i.where]++;
@@ -271,7 +304,7 @@ const staleItem = out({
   entryId: z.string(),
   chosen: z.string().nullable(),
   found: z.string(),
-  where: z.enum(['line-text', 'sent-text', 'episode-snapshot']),
+  where: z.enum(['line-text', 'sent-text', 'episode-snapshot', 'dictionary']),
   suggestedText: z.string().nullable(),
 });
 export const affectedOutput = out({
@@ -289,7 +322,7 @@ export function staleTools(audit: StaleAudit): ToolDefinition[] {
       access: 'read',
       scope: v => (v.episodeId ? [{show: v.showId}, {episode: v.episodeId}] : {show: v.showId}),
       description:
-        'Find renderings that outlived a pronunciation pick, in every live episode of a show (or one episodeId), so they can be fixed and retaken. A free SQL and text scan: no audio, provider call or credits, and nothing is queued. Generation, quotes and retakes always send the show’s current picks; this finds what was written or sent before a pick changed. Matching is exact on whole words: the dash counts (OO-gin ≠ OOgin), case is ignored and a possessive ’s still matches. where: "line-text" = the adopted take’s text (or the draft line) holds any rendering, even the current pick (scripts keep canonical spellings; suggestedText is the line with the term written back, e.g. OO-gin → Ugin); "sent-text" = the text the adopted take sent (jobs.args.text) holds a non-chosen alternative or a rendering chosen earlier (choice history, even if its alternative was since removed); "episode-snapshot" = the episode’s stored copy of the picks is not current (lineId null; it refreshes on the next quote, generation or retake). retakeSet lists, per episode, the lines with audio that have a line-text or sent-text item: fix the text first where suggestedText is given, then request_line_retake each (this tool never queues one). unusedTakes lists unadopted alternate takes with stale forms separately; they add no retakes. summary counts items by where and term. terms limits the scan to some entries (term or entry id, case-insensitive). Items page by cursor; retakeSet, unusedTakes and summary are totals on every page.',
+        'Find renderings that outlived a pronunciation pick, in every live episode of a show (or one episodeId), so they can be fixed and retaken. A free SQL and text scan: no audio, provider call or credits, and nothing is queued. Generation, quotes and retakes always send the show’s current picks; this finds what was written or sent before a pick changed. Matching is exact on whole words: the dash counts (OO-gin ≠ OOgin), case is ignored and a possessive ’s still matches. where: "line-text" = the adopted take’s text (or the draft line) holds any rendering, even the current pick (scripts keep canonical spellings; suggestedText is the line with the term written back, e.g. OO-gin → Ugin); "sent-text" = the text the adopted take sent (jobs.args.text) holds a non-chosen alternative or a rendering chosen earlier (choice history, even if its alternative was since removed); "episode-snapshot" = the episode’s stored copy of the picks is not current (lineId null; it refreshes on the next quote, generation or retake); "dictionary" = the adopted Fish take says a name the show’s pronunciation dictionary covers (save_show fishDictionary) but was sent with another dictionary version or none (found: the ref it was sent with, as id@version or "none"; chosen: the show’s now; term: the covered key). Once a dictionary covers a name, every rendering of it in sent text is stale, the current pick included: Fish lines send the name as written. retakeSet lists, per episode, the lines with audio that have a line-text, sent-text or dictionary item: fix the text first where suggestedText is given, then request_line_retake each (this tool never queues one). unusedTakes lists unadopted alternate takes with stale forms separately; they add no retakes. summary counts items by where and term. terms limits the scan to some entries (term or entry id, case-insensitive). Items page by cursor; retakeSet, unusedTakes and summary are totals on every page.',
       annotations: {readOnlyHint: true},
       input: z
         .object({

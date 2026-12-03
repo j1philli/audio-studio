@@ -13,8 +13,14 @@ import {createHash} from 'node:crypto';
 import type {Database} from 'bun:sqlite';
 import {z} from 'zod';
 import {stableJSON} from '../studio/stable-json';
-import {fishCreditEstimate, speechArguments, type CastMember, type RenderWrapper} from '../studio/script';
-import type {PronunciationRule} from '../studio/pronunciation-binding';
+import {
+  fishCreditEstimate,
+  fishSendIssue,
+  speechArguments,
+  type CastMember,
+  type RenderWrapper,
+} from '../studio/script';
+import type {FishSend, PronunciationRule} from '../studio/pronunciation-binding';
 import {fishBilledBytes, fishVoiceOf, parseFishQuote, quoteShowsPvc, supportsDryRun} from './fish-credits';
 import {Conflict, Invalid} from './errors';
 import {log} from './log';
@@ -87,6 +93,7 @@ type CreditEpisode = {
   remaining: number;
   show: {id: string; cast: CastMember[]; renderWrapper?: RenderWrapper};
   pronunciations?: PronunciationRule[];
+  fishSend?: FishSend;
   lines: {id: string; speaker: string; text: string; provider: string; sentText: string; reusedFrom: string | null}[];
 };
 
@@ -101,6 +108,7 @@ function lineArgs(episode: CreditEpisode, line: {speaker: string; text: string},
       schema as Record<string, any>,
       episode.pronunciations || [],
       episode.show.renderWrapper ?? null,
+      episode.fishSend,
     );
   } catch {
     return null;
@@ -301,7 +309,7 @@ export async function quoteEpisode(
   assertRange(options.lines);
   // Round 6: quote with the show's live picks (and refresh the episode's copy to them).
   production.livePronunciations(id);
-  const episode = production.episode(id),
+  const episode = {...production.episode(id), fishSend: production.fishSendOf(id)},
     store = production.store,
     reuseTakes = options.reuseTakes !== false;
   let schema: unknown,
@@ -318,6 +326,10 @@ export async function quoteEpisode(
     } catch (error) {
       quoteError = `Fish could not be reached for quotes (${(error as Error).message}); offline estimates are shown.`;
     }
+  // DEV-41: a dictionary or latency Fish's live schema doesn't take refuses the quote (no dry run is sent), as
+  // it would refuse generation: estimates without the dictionary would price lines that can't be sent.
+  const sendIssue = schema ? fishSendIssue(schema as Record<string, any>, episode.fishSend) : null;
+  if (sendIssue) throw new Invalid(sendIssue.message, {code: sendIssue.code});
   const pvc = store.fishPvcVoices(),
     basis = creditsPerByte(store),
     canQuote = !!schema && supportsDryRun(schema);

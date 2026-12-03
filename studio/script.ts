@@ -22,6 +22,8 @@ import {
   respellForSpeech,
   textNotations,
   type PronunciationRule,
+  fishPicks,
+  type FishSend,
 } from './pronunciation-binding';
 // Pure shared production rules. No network, clock, filesystem, or provider SDK.
 export type CastMember = {
@@ -941,14 +943,36 @@ export function planScript(script: string, cast: CastMember[], options: PlanOpti
     }, 0),
   };
 }
+export const FISH_DICTIONARY_UNSUPPORTED =
+  "Fish's live text_to_speech schema has no pronunciation_dictionary field, so the show's dictionary can't be sent. Clear it with save_show {fishDictionary: null} to generate with the show's respellings, or refresh the Fish schema. Nothing was queued.";
+export const FISH_LATENCY_UNSUPPORTED =
+  "Fish's live text_to_speech schema has no latency field, so the show's fishLatency can't be sent. Clear it with save_show {fishLatency: null}, or refresh the Fish schema. Nothing was queued.";
+/**
+ * DEV-41: what refuses a quote, generation or retake before anything is reserved: the show sends a dictionary
+ * or latency that Fish's live schema doesn't take. Null when the request can go.
+ */
+export function fishSendIssue(
+  schema: Record<string, any> | null | undefined,
+  fish: FishSend | null | undefined,
+): {code: 'fish_dictionary_unsupported' | 'fish_latency_unsupported'; message: string} | null {
+  const properties = schema?.properties || {};
+  if (fish?.dictionary && !properties.pronunciation_dictionary)
+    return {code: 'fish_dictionary_unsupported', message: FISH_DICTIONARY_UNSUPPORTED};
+  if (fish?.latency && !properties.latency)
+    return {code: 'fish_latency_unsupported', message: FISH_LATENCY_UNSUPPORTED};
+  return null;
+}
 export function speechArguments(
   text: string,
   member: CastMember,
   schema: Record<string, any>,
   pronunciations: PronunciationRule[] = [],
   wrapper: RenderWrapper | null = null,
+  fish: FishSend | null = null,
 ): Record<string, unknown> {
   const properties = schema.properties || {};
+  // DEV-41: a name the show's dictionary covers is sent as written, so Fish's dictionary key matches it.
+  pronunciations = fishPicks(pronunciations, fish);
   const voiceKey = ['voice_id', 'reference_id', 'voice'].find(
     key => properties[key]?.type === 'string' || properties[key]?.anyOf?.some((p: any) => p.type === 'string'),
   );
@@ -963,6 +987,10 @@ export function speechArguments(
   for (const [key, value] of Object.entries(options || {})) {
     if (key === 'text' || key === voiceKey)
       throw new Error('Script and voice are owned by the cast fields, not custom controls.');
+    if (key === 'pronunciation_dictionary')
+      throw new Error(
+        "Pronunciation dictionaries are the show's setting (save_show fishDictionary), not a voice or take control.",
+      );
     if (['__proto__', 'constructor', 'prototype'].includes(key) || !Object.hasOwn(properties, key))
       throw new Error('This Fish model does not expose control ' + key + '. Refresh its live schema.');
     args[key] = value;
@@ -978,6 +1006,17 @@ export function speechArguments(
   }
   // The show's wrapper and chosen respellings change the sent text only; the script and take text stay as written.
   args.text = speechText(text, wrapper, pronunciations);
+  if (fish?.dictionary) {
+    if (!properties.pronunciation_dictionary) throw new Error(FISH_DICTIONARY_UNSUPPORTED);
+    // Fish matches dictionary keys as literal text, so the text goes in one normalization form.
+    args.text = (args.text as string).normalize('NFC');
+    args.pronunciation_dictionary = [{id: fish.dictionary.id, version: fish.dictionary.version}];
+  }
+  // A voice's own latency control wins over the show's.
+  if (fish?.latency && !Object.hasOwn(options || {}, 'latency')) {
+    if (!properties.latency) throw new Error(FISH_LATENCY_UNSUPPORTED);
+    args.latency = fish.latency;
+  }
   args[voiceKey] = member.voiceId;
   // Personality remains an agent-facing reference unless the tool explicitly supports instructions.
   if (member.personality && properties.instructions?.type === 'string')

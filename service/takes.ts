@@ -2,7 +2,7 @@ import {stableJSON} from '../studio/stable-json';
 import {z} from 'zod';
 import {compiledValidator} from './schema-cache';
 import type {Production} from './production';
-import {sentTextIssues, speechArguments} from '../studio/script';
+import {fishSendIssue, sentTextIssues, speechArguments} from '../studio/script';
 import {fishBilledFields} from './fish-credits';
 import {Invalid} from './errors';
 import {
@@ -139,6 +139,21 @@ const spanSpec = (input: RetakeInput) =>
         sourceEnd: input.sourceEnd ?? null,
       });
 const normalWord = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, '');
+/**
+ * DEV-41: the dictionary a Fish take was sent with (`jobs.args.pronunciation_dictionary`), else null.
+ * `verified` is always false: Fish skips an id or version it can't resolve and still returns audio.
+ */
+export function sentDictionary(raw: unknown): {id: string; version: string; verified: false} | null {
+  try {
+    const refs = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const ref = Array.isArray(refs) ? refs[0] : undefined;
+    return ref && typeof ref.id === 'string' && typeof ref.version === 'string'
+      ? {id: ref.id, version: ref.version, verified: false}
+      : null;
+  } catch {
+    return null;
+  }
+}
 export class Takes {
   constructor(public production: Production) {
     const db = production.store.db;
@@ -353,7 +368,7 @@ export class Takes {
       throw new Error('Use a take limit from 0 (all) to 5,000.');
     const rows = this.production.store.db
       .query(
-        'SELECT t.job AS id,t.text,t.direction,t.created,j.request_key,j.status,j.error,j.reserved,j.quoted,j.charged,j.result FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=? AND t.line=? ORDER BY t.created DESC,t.rowid DESC',
+        "SELECT t.job AS id,t.text,t.direction,t.created,j.request_key,j.status,j.error,j.reserved,j.quoted,j.charged,j.result,json_extract(j.args,'$.pronunciation_dictionary') AS dictionary FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=? AND t.line=? ORDER BY t.created DESC,t.rowid DESC",
       )
       .all(id, lineId) as {
       id: string;
@@ -367,6 +382,7 @@ export class Takes {
       charged: number | null;
       result: string | null;
       request_key: string;
+      dictionary: string | null;
     }[];
     const member = ep.show.cast.find(c => c.name === line.speaker),
       provider = member?.provider ?? 'fish',
@@ -400,6 +416,7 @@ export class Takes {
         charged: r.charged,
         duration: r.status === 'succeeded' ? JSON.parse(r.result!).project.duration : 0,
         adopted: r.id === line.jobId,
+        fishDictionary: sentDictionary(r.dictionary),
         ...(r.status === 'failed' ? {providerError: this.providerError(r.id, r.result, r.error)} : {}),
         ...this.spliceView(r.id),
       })),
@@ -586,7 +603,11 @@ export class Takes {
     }
     const tool = (await this.production.fish.tools()).find(t => t.name === 'text_to_speech');
     if (!tool) throw new Error('Fish speech generation is unavailable.');
-    const args = speechArguments(input.text, member, tool.inputSchema, picks, ep.show.renderWrapper ?? null);
+    // DEV-41: a dictionary or latency Fish's live schema doesn't take refuses before anything is reserved.
+    const fishSend = this.production.fishSendOf(id),
+      sendIssue = fishSendIssue(tool.inputSchema as Record<string, any>, fishSend);
+    if (sendIssue) throw new Invalid(sendIssue.message, {code: sendIssue.code});
+    const args = speechArguments(input.text, member, tool.inputSchema, picks, ep.show.renderWrapper ?? null, fishSend);
     if (input.direction) {
       // Round 6 #3: the live schema says how this model takes a direction (instructions, else inline [tags]).
       const model = effectiveFishModel(normalizeCastModel(member).model, tool.inputSchema),

@@ -18,8 +18,14 @@ export type AuditEntry = {
   alternatives: string[];
   /** Renderings chosen before the current pick (choice history), possibly no longer retained. */
   earlier: string[];
+  /**
+   * DEV-41: the show's Fish pronunciation dictionary covers the term, so Fish lines send it as written and
+   * every rendering in sent text is stale, the current pick included.
+   */
+  covered?: boolean;
 };
-export type AuditWhere = 'line-text' | 'sent-text' | 'episode-snapshot';
+/** `dictionary` (DEV-41): a Fish take that says a covered name was sent with another dictionary version, or none. */
+export type AuditWhere = 'line-text' | 'sent-text' | 'episode-snapshot' | 'dictionary';
 export type StaleHit = {
   entryId: string;
   term: string;
@@ -39,7 +45,7 @@ function pattern(forms: string[]) {
 }
 
 /** The forms that are stale in `where` for this entry, in first-seen order, distinct, never the term. */
-export function staleForms(entry: AuditEntry, where: Exclude<AuditWhere, 'episode-snapshot'>): string[] {
+export function staleForms(entry: AuditEntry, where: 'line-text' | 'sent-text'): string[] {
   const term = key(entry.term),
     chosen = entry.chosen === null ? null : key(entry.chosen),
     seen = new Set<string>(),
@@ -47,7 +53,7 @@ export function staleForms(entry: AuditEntry, where: Exclude<AuditWhere, 'episod
   for (const form of [...entry.alternatives, ...entry.earlier]) {
     const k = key(form);
     if (!k || k === term || seen.has(k)) continue;
-    if (where === 'sent-text' && k === chosen) continue;
+    if (where === 'sent-text' && k === chosen && !entry.covered) continue;
     seen.add(k);
     out.push(form.normalize('NFC').trim());
   }
@@ -55,11 +61,7 @@ export function staleForms(entry: AuditEntry, where: Exclude<AuditWhere, 'episod
 }
 
 /** Every stale form of `entries` found in `text`, one hit per entry and form. */
-export function findStaleForms(
-  text: string,
-  entries: AuditEntry[],
-  where: Exclude<AuditWhere, 'episode-snapshot'>,
-): StaleHit[] {
+export function findStaleForms(text: string, entries: AuditEntry[], where: 'line-text' | 'sent-text'): StaleHit[] {
   const source = text.normalize('NFC'),
     hits: StaleHit[] = [];
   for (const entry of entries) {

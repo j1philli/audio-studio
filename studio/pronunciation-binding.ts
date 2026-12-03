@@ -7,6 +7,31 @@ export type PronunciationRule = {
   rendering: string;
   notation: string;
 };
+/**
+ * DEV-41: a show's Fish pronunciation dictionary, pinned to one published version, with the keys it covers.
+ * Fish resolves the rules itself; the service never reads them (Fish's dictionary API is REST-only, and the
+ * service reaches Fish through its MCP server).
+ */
+export type FishDictionary = {id: string; version: string; covered: string[]; label?: string};
+/** Fish `latency` values (the TTS endpoint's enum). */
+export const FISH_LATENCIES = ['low', 'normal', 'balanced'] as const;
+export type FishLatency = (typeof FISH_LATENCIES)[number];
+/** What a show adds to every Fish request: its dictionary reference and its latency (each only when set). */
+export type FishSend = {dictionary?: FishDictionary; latency?: FishLatency};
+/** How a pick's term and a covered key are compared: NFC, trimmed, single spaces, case-folded. */
+export const coveredKey = (s: string) => s.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
+/**
+ * The picks a Fish line still gets locally: every pick whose term is not a key the show's dictionary covers.
+ * A covered name is sent as written, so the dictionary's key matches; this also drops a covered IPA or
+ * provider-notation pick from the instructions. Only an exact term match counts: a pick for "Teferi Akosa"
+ * stays when only "Teferi" is covered, so the longer name keeps its respelling.
+ */
+export function fishPicks(rules: PronunciationRule[], fish?: FishSend | null): PronunciationRule[] {
+  const covered = fish?.dictionary?.covered;
+  if (!covered?.length) return rules;
+  const keys = new Set(covered.map(coveredKey));
+  return rules.filter(r => !keys.has(coveredKey(r.term)));
+}
 export function relevantPronunciations(text: string, rules: PronunciationRule[]) {
   const script = text.normalize('NFKC').toLocaleLowerCase();
   return rules.filter(r => {
@@ -103,16 +128,22 @@ export type PronunciationApplication = {
   rendering: string;
   notation: string;
   provider: 'fish' | 'openai' | 'xai';
-  /** text = respelled in the text sent to Fish; instructions = Fish/OpenAI instruction field; replace = xAI phrase map. */
-  method: 'text' | 'instructions' | 'replace';
+  /**
+   * text = respelled in the text sent to Fish; instructions = Fish/OpenAI instruction field; replace = xAI phrase
+   * map; dictionary = sent to Fish as written, for the show's pronunciation dictionary to resolve.
+   */
+  method: 'text' | 'instructions' | 'replace' | 'dictionary';
   lines: string[];
 };
 /** Which captured choices apply to which lines, and how each provider receives them. */
 export function pronunciationPlan(
   lines: {id: string; text: string; provider: 'fish' | 'openai' | 'xai'}[],
   rules: PronunciationRule[],
+  fish?: FishSend | null,
 ): PronunciationApplication[] {
-  const plan = new Map<string, PronunciationApplication>();
+  const plan = new Map<string, PronunciationApplication>(),
+    local = fishPicks(rules, fish),
+    covered = rules.filter(r => !local.includes(r));
   const add = (
     r: PronunciationRule,
     provider: PronunciationApplication['provider'],
@@ -134,16 +165,17 @@ export function pronunciationPlan(
   };
   for (const line of lines) {
     if (line.provider === 'fish') {
+      for (const r of relevantPronunciations(line.text, covered)) add(r, 'fish', 'dictionary', line.id);
       let spoken: PronunciationRule[] = [];
       try {
-        spoken = respellForSpeech(line.text, rules).applied;
+        spoken = respellForSpeech(line.text, local).applied;
       } catch {
         spoken = [];
       }
       for (const r of spoken) add(r, 'fish', 'text', line.id);
       for (const r of relevantPronunciations(
         line.text,
-        rules.filter(r => !textNotations.has(r.notation)),
+        local.filter(r => !textNotations.has(r.notation)),
       ))
         add(r, 'fish', 'instructions', line.id);
     } else
