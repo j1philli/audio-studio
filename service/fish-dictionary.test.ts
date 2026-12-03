@@ -231,6 +231,14 @@ test('a pinned dictionary goes on every quote, line and retake; covered names ar
     expect(dictionaryItems.map((i: any) => [i.lineId, i.term, i.found, i.chosen])).toEqual([
       ['1', 'Teferi', 'dict_mtg-lore@ver_9f2c', 'dict_mtg-lore@ver_a01b'],
     ]);
+    // where limits the items and the retakeSet to those kinds.
+    const onlyDictionary = await t.ok('list_stale_pronunciations', {showId: s.id, where: ['dictionary']});
+    expect(onlyDictionary.items).toEqual(dictionaryItems);
+    expect(onlyDictionary.retakeSet).toEqual([{episodeId: ep.id, lineIds: ['1']}]);
+    expect(onlyDictionary.summary.byWhere.dictionary).toBe(1);
+    expect((await t.refused('list_stale_pronunciations', {showId: s.id, where: ['nowhere']})).isError ?? true).toBe(
+      true,
+    );
     read = await t.ok('get_episode', {episodeId: ep.id});
     expect(read.fishDictionary.version).toBe('ver_a01b');
   } finally {
@@ -254,6 +262,8 @@ test('takes sent before the dictionary are listed as stale, the current pick inc
     stale = await t.ok('list_stale_pronunciations', {showId: s.id});
     expect(stale.items.map((i: any) => [i.lineId, i.where, i.found])).toEqual([['1', 'sent-text', 'Tehfairee']]);
     expect(stale.retakeSet).toEqual([{episodeId: ep.id, lineIds: ['1']}]);
+    const dictionaryOnly = await t.ok('list_stale_pronunciations', {showId: s.id, where: ['dictionary']});
+    expect([dictionaryOnly.items, dictionaryOnly.retakeSet, dictionaryOnly.summary.items]).toEqual([[], [], 0]);
   } finally {
     t.close();
   }

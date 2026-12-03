@@ -944,9 +944,9 @@ export function planScript(script: string, cast: CastMember[], options: PlanOpti
   };
 }
 export const FISH_DICTIONARY_UNSUPPORTED =
-  "Fish's live text_to_speech schema has no pronunciation_dictionary field, so the show's dictionary can't be sent. Clear it with save_show {fishDictionary: null} to generate with the show's respellings, or refresh the Fish schema. Nothing was queued.";
+  "Fish's live text_to_speech schema has no pronunciation_dictionary field, so the show's dictionary can't be sent. Clear it with save_show {fishDictionary: null} to generate with the show's respellings. get_provider_capabilities (provider fish) shows the live schema. Nothing was queued.";
 export const FISH_LATENCY_UNSUPPORTED =
-  "Fish's live text_to_speech schema has no latency field, so the show's fishLatency can't be sent. Clear it with save_show {fishLatency: null}, or refresh the Fish schema. Nothing was queued.";
+  "Fish's live text_to_speech schema has no latency field, so the show's fishLatency can't be sent. Clear it with save_show {fishLatency: null}. get_provider_capabilities (provider fish) shows the live schema. Nothing was queued.";
 /**
  * DEV-41: what refuses a quote, generation or retake before anything is reserved: the show sends a dictionary
  * or latency that Fish's live schema doesn't take. Null when the request can go.

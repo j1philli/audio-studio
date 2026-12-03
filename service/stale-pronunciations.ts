@@ -87,6 +87,23 @@ function dictionaryHit(
   const entry = entries.find(e => coveredKey(e.term) === coveredKey(key));
   return {entryId: entry?.id ?? '', term: key, chosen: refLabel(dictionary), found: refLabel(ref), occurrences: 1};
 }
+/**
+ * The scan limited to some kinds of item (`where`): items and unusedTakes of those kinds, and a retakeSet of
+ * the lines with audio that still have one. Null keeps everything.
+ */
+function onlyWhere(scan: StaleScan, where: AuditWhere[] | null): StaleScan {
+  if (!where) return scan;
+  const kinds = new Set(where),
+    items = scan.items.filter(i => kinds.has(i.where)),
+    keep = new Set(items.filter(i => i.lineId && i.jobId).map(i => `${i.episodeId}\u0000${i.lineId}`));
+  return {
+    items,
+    unusedTakes: scan.unusedTakes.filter(i => kinds.has(i.where)),
+    retakeSet: scan.retakeSet
+      .map(s => ({episodeId: s.episodeId, lineIds: s.lineIds.filter(l => keep.has(`${s.episodeId}\u0000${l}`))}))
+      .filter(s => s.lineIds.length),
+  };
+}
 const byLineNumber = (a: string, b: string) => Number(a) - Number(b) || a.localeCompare(b);
 
 export class StaleAudit {
@@ -236,8 +253,9 @@ export class StaleAudit {
       byEpisode: retakeSet,
     };
   }
-  list(v: {showId: string; episodeId?: string; terms?: string[]; cursor?: string}) {
-    const query = {show: v.showId, episode: v.episodeId ?? null, terms: v.terms ?? null},
+  list(v: {showId: string; episodeId?: string; terms?: string[]; where?: AuditWhere[]; cursor?: string}) {
+    const where = v.where?.length ? [...new Set(v.where)].sort() : null,
+      query = {show: v.showId, episode: v.episodeId ?? null, terms: v.terms ?? null, ...(where ? {where} : {})},
       offset = v.cursor
         ? decodeCursor(
             'list_stale_pronunciations',
@@ -260,7 +278,7 @@ export class StaleAudit {
         throw new Invalid('This episode belongs to another show.', {code: 'episode_show_mismatch'});
       this.production.episode(v.episodeId);
     }
-    const scan = this.scan(v.showId, this.entries(v.showId, v.terms), v.episodeId),
+    const scan = onlyWhere(this.scan(v.showId, this.entries(v.showId, v.terms), v.episodeId), where),
       page = scan.items.slice(offset, offset + this.pageSize),
       more = offset + page.length < scan.items.length,
       byWhere = {'line-text': 0, 'sent-text': 0, 'episode-snapshot': 0, dictionary: 0} as Record<AuditWhere, number>,
@@ -322,7 +340,7 @@ export function staleTools(audit: StaleAudit): ToolDefinition[] {
       access: 'read',
       scope: v => (v.episodeId ? [{show: v.showId}, {episode: v.episodeId}] : {show: v.showId}),
       description:
-        'Find renderings that outlived a pronunciation pick, in every live episode of a show (or one episodeId), so they can be fixed and retaken. A free SQL and text scan: no audio, provider call or credits, and nothing is queued. Generation, quotes and retakes always send the show’s current picks; this finds what was written or sent before a pick changed. Matching is exact on whole words: the dash counts (OO-gin ≠ OOgin), case is ignored and a possessive ’s still matches. where: "line-text" = the adopted take’s text (or the draft line) holds any rendering, even the current pick (scripts keep canonical spellings; suggestedText is the line with the term written back, e.g. OO-gin → Ugin); "sent-text" = the text the adopted take sent (jobs.args.text) holds a non-chosen alternative or a rendering chosen earlier (choice history, even if its alternative was since removed); "episode-snapshot" = the episode’s stored copy of the picks is not current (lineId null; it refreshes on the next quote, generation or retake); "dictionary" = the adopted Fish take says a name the show’s pronunciation dictionary covers (save_show fishDictionary) but was sent with another dictionary version or none (found: the ref it was sent with, as id@version or "none"; chosen: the show’s now; term: the covered key). Once a dictionary covers a name, every rendering of it in sent text is stale, the current pick included: Fish lines send the name as written. retakeSet lists, per episode, the lines with audio that have a line-text, sent-text or dictionary item: fix the text first where suggestedText is given, then request_line_retake each (this tool never queues one). unusedTakes lists unadopted alternate takes with stale forms separately; they add no retakes. summary counts items by where and term. terms limits the scan to some entries (term or entry id, case-insensitive). Items page by cursor; retakeSet, unusedTakes and summary are totals on every page.',
+        'Find renderings that outlived a pronunciation pick, in every live episode of a show (or one episodeId), so they can be fixed and retaken. A free SQL and text scan: no audio, provider call or credits, and nothing is queued. Generation, quotes and retakes always send the show’s current picks; this finds what was written or sent before a pick changed. Matching is exact on whole words: the dash counts (OO-gin ≠ OOgin), case is ignored and a possessive ’s still matches. where: "line-text" = the adopted take’s text (or the draft line) holds any rendering, even the current pick (scripts keep canonical spellings; suggestedText is the line with the term written back, e.g. OO-gin → Ugin); "sent-text" = the text the adopted take sent (jobs.args.text) holds a non-chosen alternative or a rendering chosen earlier (choice history, even if its alternative was since removed); "episode-snapshot" = the episode’s stored copy of the picks is not current (lineId null; it refreshes on the next quote, generation or retake); "dictionary" = the adopted Fish take says a name the show’s pronunciation dictionary covers (save_show fishDictionary) but was sent with another dictionary version or none (found: the ref it was sent with, as id@version or "none"; chosen: the show’s now; term: the covered key). Once a dictionary covers a name, every rendering of it in sent text is stale, the current pick included: Fish lines send the name as written. retakeSet lists, per episode, the lines with audio that have a line-text, sent-text or dictionary item: fix the text first where suggestedText is given, then request_line_retake each (this tool never queues one). unusedTakes lists unadopted alternate takes with stale forms separately; they add no retakes. summary counts items by where and term. terms limits the scan to some entries (term or entry id, case-insensitive); where limits items, retakeSet and unusedTakes to some kinds (for example ["dictionary"]). Items page by cursor; retakeSet, unusedTakes and summary are totals on every page.',
       annotations: {readOnlyHint: true},
       input: z
         .object({
@@ -334,6 +352,14 @@ export function staleTools(audit: StaleAudit): ToolDefinition[] {
             .max(200)
             .optional()
             .describe('Entry terms or ids (case-insensitive). Default: every entry.'),
+          where: z
+            .array(z.enum(['line-text', 'sent-text', 'episode-snapshot', 'dictionary']))
+            .min(1)
+            .max(4)
+            .optional()
+            .describe(
+              'Only these kinds of item (for example ["dictionary"]); retakeSet and unusedTakes are limited to them too. Default: every kind.',
+            ),
           cursor: cursorArg().optional(),
         })
         .strict(),

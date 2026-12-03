@@ -31,7 +31,7 @@ export function createMcpEndpoint(options: {
     hosts = [host, ...(loopback.includes(host) ? loopback : [])];
   const handler = createMcpHandler(
     context => {
-      const mcp = new Server({name: 'audio-studio-trial', version: '0.16.0'}, {capabilities: {tools: {}}});
+      const mcp = new Server({name: 'audio-studio-trial', version: '0.16.1'}, {capabilities: {tools: {}}});
       /** Every MCP request re-authenticates; the route already refused anonymous callers. */
       const caller = () => {
         const incoming = context.requestInfo;

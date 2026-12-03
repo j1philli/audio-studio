@@ -42,5 +42,15 @@ This compares three design reviews: [proposal-opus.md](proposal-opus.md), [propo
 - **Tests.** `service/fish-dictionary.test.ts`, with Fish mocked. The full check is green.
 
 ## Before the MTG Lore dictionary is attached
-1. Check that Fish's MCP `text_to_speech` exposes `pronunciation_dictionary`, using `get_provider_capabilities` or `fish_generation_schema` (free; no generation). If it doesn't, the service refuses every Fish request while a dictionary is set. Clear it with `save_show {fishDictionary: null}`.
+1. Check that Fish's MCP `text_to_speech` exposes `pronunciation_dictionary`, using `get_provider_capabilities` with provider `fish` (free; no generation). `fish_generation_schema` is an owner-only legacy tool that agents don't see. If it doesn't, the service refuses every Fish request while a dictionary is set. Clear it with `save_show {fishDictionary: null}`.
 2. The docs don't say which Fish models honour dictionaries, so confirm by ear on the model the show uses (drama-3 or s2.1-pro). That costs credits, so it needs Josh's OK.
+
+## Follow-up, Dec 3 after deploy-24 (deploy-25, MCP 0.16.1)
+
+Pod Bot found that Fish's MCP `text_to_speech` takes only `text`, `voice_id`, `language`, `model` and `dry_run`, with `additionalProperties: false`. So `save_show` refuses a dictionary with `fish_dictionary_unsupported`. Fish's HTTP API (`POST https://api.fish.audio/v1/tts`) does take `pronunciation_dictionary`.
+
+- **How the service calls Fish.** Only through Fish's MCP server (`https://api.fish.audio/mcp`), with OAuth tokens sealed in the database (`service/fish.ts`). Nothing in the service calls Fish's HTTP API: not speech, voices, balance or quotes.
+- **Credentials.** There's no Fish API key anywhere. The environment (`service/env.ts`) holds only `AUDIO_STUDIO_OPENAI_KEY`, `AUDIO_STUDIO_XAI_KEY` and `AUDIO_STUDIO_CREDENTIAL_KEY`, and the provider key store (`service/providers/config.ts`) handles only OpenAI and xAI. Sending dictionaries over HTTP therefore needs a new credential, which Josh has to decide on (see below). It wasn't built.
+- **Fixes shipped.**
+  - The refusal messages and the `save_show` description now name `get_provider_capabilities` (provider `fish`) as the way to see the live schema.
+  - `list_stale_pronunciations` takes `where` (for example `["dictionary"]`) and limits items, `retakeSet` and `unusedTakes` to those kinds.
