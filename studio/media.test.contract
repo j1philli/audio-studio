@@ -106,3 +106,31 @@ test "an open link from the Live Activity returns to its episode" on ios
   expect state nav.tabs.0 .stack.2 .params.source == "assets/trial.wav"
   expect state workspace.markers.length == 0
   expect no failures
+
+test "a hidden app asks the player once a second while it plays, and a quarter second once it shows"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "play"
+  clock +1
+  clock data
+  prefer visibility-state hidden
+  clock +1
+  clock +600 real
+  clock data
+  expect state paused == false
+  expect state at <= 0.3
+  clock +500 real
+  clock data
+  expect state at >= 0.8
+  prefer visibility-state visible
+  clock +1
+  clock +300 real
+  clock data
+  expect state at >= 1.1
+  tap "play"
+  clock +1
+  clock data
+  expect no failures

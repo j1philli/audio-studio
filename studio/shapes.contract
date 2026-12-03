@@ -1096,6 +1096,11 @@ shape DeviceRevoked
   error: string
   current: bool
 
+// Whether the app shows: `hidden` while the phone is locked, the app is in the background or the
+// Mac window is hidden.
+shape PageFacts
+  visibilityState: string
+
 // The system's Now Playing and the media commands it delivered (sources-media.ts). `seq` counts
 // commands within one native `session`; `seekSeq` is the `seq` of the last one that moved the
 // playhead, to `seekAt`. The rest is what Now Playing shows.

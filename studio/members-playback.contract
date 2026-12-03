@@ -1,5 +1,5 @@
 // Scheduled work: range and draft-editor field sync, native playback (prepare, update, poll), place restore and remember, follow.
-use LiveState from "./shapes.contract"
+use LiveState, PageFacts from "./shapes.contract"
 
 members Studio
   task syncRangeInput key=`${project.src}-${rangeStart}-${rangeEnd}`
@@ -52,8 +52,17 @@ members Studio
       case some(r)
         receivePlayback(r)
       case none
-  task pollPlayback when mixReady and not activePaused
-    every(100, pollPlayback)
+  // Each answer is a whole apply, so the poll runs no faster than anything on screen needs: the
+  // times show whole seconds and the scrubber moves under a point a second on a long episode
+  // (Dec 3 profile: 100 ms cost about a tenth of the main thread while playing). Locked or in the
+  // background, nothing shows the playhead (Now Playing and the Live Activity count it themselves,
+  // and a lock-screen Fix reads the player's own position), so a slow poll only notices the end
+  // and keeps the shared place current.
+  resource page = exactPage() as shape PageFacts
+  task pollPlayback when mixReady and not activePaused and page.visibilityState != "hidden"
+    every(250, pollPlayback)
+  task pollPlaybackHidden when mixReady and not activePaused and page.visibilityState == "hidden"
+    every(1000, pollPlayback)
   action pollPlayback
     if not pending(audioPolled)
       send audioPolled = pollPlayback(activeSource, transportTicket)
