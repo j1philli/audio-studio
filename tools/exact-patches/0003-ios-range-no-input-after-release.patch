@@ -1,0 +1,16 @@
+diff --git a/host/apple/Sources/ExactControls/IOS/RangeIOS.swift b/host/apple/Sources/ExactControls/IOS/RangeIOS.swift
+index d04629992..1a9b81b19 100644
+--- a/host/apple/Sources/ExactControls/IOS/RangeIOS.swift
++++ b/host/apple/Sources/ExactControls/IOS/RangeIOS.swift
+@@ -45,6 +45,11 @@ extension ControlHost {
+     }
+ 
+     @objc func rangeMoved(_ slider: RangeSlider) {
++        // iOS 27's slider sends one more `valueChanged` after the touch ends,
++        // which would be an `input` after the release's `change`: the page
++        // would take it for a new drag that never ends. The release's
++        // `change` already carries the final value.
++        guard slider.isTracking else { return }
+         let id = UInt32(slider.tag)
+         guard let owner = presenter.views[id] else { return }
+         // The person moved the thumb: its own value, snapped to the step

@@ -18,6 +18,14 @@ iOS only (`host/apple/Sources/ExactNavigation/IOS/ModalIOS.swift`).
 - **Fix.** `inertBehind` also counts as live every page in the presentation's own navigation stack.
 - **Test.** `navigation-model.test.contract`, "Settings opened in an episode is a sheet above it, with its pages inside". Upstream's agent has aimed at UIKit's own bar control since b506ff461 (Nov 24), which is what exposed this; the old agent pressed the node and missed it.
 
+## 0003: an iOS slider sends no `input` after its release
+
+iOS only (`host/apple/Sources/ExactControls/IOS/RangeIOS.swift`).
+
+- **Bug.** On iOS 27.3, `UISlider` sends one more `valueChanged` a few milliseconds after the touch ends. Exact forwards it as an `input` that arrives after the release's `change`. The release cleared the slider's last-sent value, so the duplicate isn't filtered out. The app holds the scrubber knob at an `input` value until the next `change` (`scrub`/`seek`, members-score.contract), so the clock and scrubber froze at the drag's end while audio played on. Josh's trace of Dec 3 shows it: `change view 429 (seek)` at t=30924 ms, then `input view 429 (scrub)` at t=30927 ms.
+- **Fix.** `rangeMoved` ignores a `valueChanged` when the slider is not tracking a touch. The release's `change` carries the final value. VoiceOver and the agent's `type` move the slider through `commitRange`, so this doesn't affect them.
+- **Test.** The agent's `type` doesn't use UIKit's touch path, so no contract test reaches this. It was checked with a real drag on the iOS 27.3 simulator: before the fix the clock stayed at 0:13 while playing; after it, it moved on from 0:14 to 0:18.
+
 ## Dropped on 2026-12-01 (not needed by the app)
 
 These were local changes in the checkout. Upstream doesn't have them either. They were dropped because the app no longer calls `storage.fs.flock`; the data module uses in-memory gates instead (`studio/gates.ts`).
