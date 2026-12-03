@@ -236,8 +236,8 @@ test('a pinned dictionary goes on every quote, line and retake; covered names ar
     expect(onlyDictionary.items).toEqual(dictionaryItems);
     expect(onlyDictionary.retakeSet).toEqual([{episodeId: ep.id, lineIds: ['1']}]);
     expect(onlyDictionary.summary.byWhere.dictionary).toBe(1);
-    expect((await t.refused('list_stale_pronunciations', {showId: s.id, where: ['nowhere']})).isError ?? true).toBe(
-      true,
+    expect(JSON.stringify(await t.refused('list_stale_pronunciations', {showId: s.id, where: ['nowhere']}))).toContain(
+      'where',
     );
     read = await t.ok('get_episode', {episodeId: ep.id});
     expect(read.fishDictionary.version).toBe('ver_a01b');
@@ -264,6 +264,18 @@ test('takes sent before the dictionary are listed as stale, the current pick inc
     expect(stale.retakeSet).toEqual([{episodeId: ep.id, lineIds: ['1']}]);
     const dictionaryOnly = await t.ok('list_stale_pronunciations', {showId: s.id, where: ['dictionary']});
     expect([dictionaryOnly.items, dictionaryOnly.retakeSet, dictionaryOnly.summary.items]).toEqual([[], [], 0]);
+    // The widest filtered query still pages: its cursor stays within the cursor length limit.
+    (t.app as any).staleAudit.pageSize = 0;
+    const wide = {
+      showId: s.id,
+      episodeId: ep.id,
+      terms: [crypto.randomUUID(), crypto.randomUUID()],
+      where: ['line-text', 'sent-text', 'episode-snapshot', 'dictionary'],
+    };
+    const first = await t.ok('list_stale_pronunciations', {...wide, terms: ['Teferi', ...wide.terms]});
+    expect(first.nextCursor).toBeTruthy();
+    expect(first.nextCursor.length).toBeLessThanOrEqual(400);
+    await t.ok('list_stale_pronunciations', {...wide, terms: ['Teferi', ...wide.terms], cursor: first.nextCursor});
   } finally {
     t.close();
   }

@@ -91,6 +91,12 @@ function dictionaryHit(
  * The scan limited to some kinds of item (`where`): items and unusedTakes of those kinds, and a retakeSet of
  * the lines with audio that still have one. Null keeps everything.
  */
+const WHERE_CODE: Record<AuditWhere, string> = {
+  'line-text': 'l',
+  'sent-text': 's',
+  'episode-snapshot': 'e',
+  dictionary: 'd',
+};
 function onlyWhere(scan: StaleScan, where: AuditWhere[] | null): StaleScan {
   if (!where) return scan;
   const kinds = new Set(where),
@@ -141,7 +147,7 @@ export class StaleAudit {
       });
   }
   /** Scans the show's live episodes (or one) for the given entries. */
-  scan(show: string, entries: AuditEntry[], episodeId?: string): StaleScan {
+  scan(show: string, entries: AuditEntry[], episodeId?: string, kinds?: ReadonlySet<AuditWhere>): StaleScan {
     const db = this.production.store.db,
       items: StaleItem[] = [],
       unusedTakes: StaleItem[] = [],
@@ -235,9 +241,11 @@ export class StaleAudit {
         if (unusedTakes.length >= MAX_UNUSED_TAKES) break;
         const line = {id: take.line, speaker: speakerOf.get(take.line) ?? ''},
           sent = sentText(take.args);
-        for (const hit of sent === null ? [] : findStaleForms(sent, entries, 'sent-text'))
-          unusedTakes.push(item(hit, 'sent-text', line, take.job, null));
-        const written = findStaleForms(take.text, entries, 'line-text');
+        // `kinds` (list's where) applies before the cap, so other kinds of hit never use it up.
+        if (!kinds || kinds.has('sent-text'))
+          for (const hit of sent === null ? [] : findStaleForms(sent, entries, 'sent-text'))
+            unusedTakes.push(item(hit, 'sent-text', line, take.job, null));
+        const written = !kinds || kinds.has('line-text') ? findStaleForms(take.text, entries, 'line-text') : [];
         for (const hit of written)
           unusedTakes.push(item(hit, 'line-text', line, take.job, canonicalText(take.text, written)));
       }
@@ -255,7 +263,13 @@ export class StaleAudit {
   }
   list(v: {showId: string; episodeId?: string; terms?: string[]; where?: AuditWhere[]; cursor?: string}) {
     const where = v.where?.length ? [...new Set(v.where)].sort() : null,
-      query = {show: v.showId, episode: v.episodeId ?? null, terms: v.terms ?? null, ...(where ? {where} : {})},
+      // One letter per kind keeps a filtered cursor within cursorArg's length.
+      query = {
+        show: v.showId,
+        episode: v.episodeId ?? null,
+        terms: v.terms ?? null,
+        ...(where ? {where: where.map(w => WHERE_CODE[w]).join('')} : {}),
+      },
       offset = v.cursor
         ? decodeCursor(
             'list_stale_pronunciations',
@@ -278,7 +292,10 @@ export class StaleAudit {
         throw new Invalid('This episode belongs to another show.', {code: 'episode_show_mismatch'});
       this.production.episode(v.episodeId);
     }
-    const scan = onlyWhere(this.scan(v.showId, this.entries(v.showId, v.terms), v.episodeId), where),
+    const scan = onlyWhere(
+        this.scan(v.showId, this.entries(v.showId, v.terms), v.episodeId, where ? new Set(where) : undefined),
+        where,
+      ),
       page = scan.items.slice(offset, offset + this.pageSize),
       more = offset + page.length < scan.items.length,
       byWhere = {'line-text': 0, 'sent-text': 0, 'episode-snapshot': 0, dictionary: 0} as Record<AuditWhere, number>,
