@@ -1,5 +1,5 @@
 // Settings: the speech provider form and agent connections (labels, scopes, a new credential shown only in its sheet).
-use AgentEpisodePick, ProviderSettings, AgentConnections, Reply, IssuedConnection from "./shapes.contract"
+use AgentEpisodePick, FishKeyCheck, ProviderSettings, AgentConnections, Reply, IssuedConnection from "./shapes.contract"
 use agentConnectionRoute from "./policy.contract"
 
 members Studio
@@ -8,6 +8,8 @@ members Studio
   mutation settingsRefreshed as shape Reply queue refreshes providerSettings, agentConnections, production
   mutation providerSaved as shape Reply queue refreshes providerSettings, production then afterProviderSaved
   mutation fishAccountRefreshed as shape Reply queue refreshes providerSettings
+  // Check key refreshes nothing (a provider refresh reads the Fish balance): its answer is shown on its own.
+  mutation fishKeyChecked as shape FishKeyCheck queue
   mutation fishDisconnected as shape Reply queue refreshes providerSettings, production
   mutation connectionIssued as shape IssuedConnection queue refreshes agentConnections then afterConnectionIssued
   mutation connectionRevoked as shape Reply queue refreshes agentConnections then afterConnectionRevoked
@@ -55,6 +57,7 @@ members Studio
   derive issuedAccess = issuedConnection.length > 0 ? issuedConnection.map(c => c.access).join("") : connectionAccess == "all" ? "All shows" : connectionPickedShows.map(s => s.name).join(", ")
   derive openConnection = agentConnections.items.filter(c => c.id == top(nav).params.connection)
   derive providerError = match providerSaved { case some(r) => r.error, case none => "" }
+  derive fishKeyNote = match fishKeyChecked { case some(r) => (not r.ok ? r.error : r.problem != "" ? `This key can’t be used: ${r.problem}` : not r.configured ? "No key is set." : r.source == "env" ? "The server’s key has a valid format. It was checked on your service and not sent to Fish." : "The saved key opens and has a valid format. It was checked on your service and not sent to Fish."), case none => "" }
   // The service's saved Fish path; empty from a service without the HTTP API path (the card stays hidden).
   derive fishPathNow = providerSettings.providers.filter(p => p.provider == "fish").map(p => p.fishProvider).join("")
   // Fish (docs/providers/FISH-SETTINGS.md): its row on /v1/providers says whether the service is
@@ -125,6 +128,8 @@ members Studio
     providerCap = v
   action setFishPath(v: string)
     fishPath = v
+  action checkFishKey
+    send fishKeyChecked = checkFishApiKey(endpoint, token)
   // Fish's limit Save keeps its API key and path; only the HTTP API card changes those.
   action saveProvider(action: string)
     providerSaveFrom = "limit"
@@ -133,6 +138,7 @@ members Studio
   // Both send the saved limit, not one being typed.
   action saveFishApi(action: string)
     providerSaveFrom = "api"
+    fishKeyChecked = none
     send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, "fish", action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", action == "save" ? providerKey : "", providerCapNow, action == "save" and fishPathNow != "" ? fishPath : "")
   action afterProviderSaved
     match providerSaved

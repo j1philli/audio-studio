@@ -49,7 +49,7 @@
   - **Key field:** a write-only "New key" password field ("Unchanged" when one is saved), cleared after a save and when leaving Settings.
   - **Buttons:** Save, and "Remove saved key".
   - **Warning:** choosing HTTP API with no key says Fish voices will be refused, not sent another way.
-  - **Check key:** re-reads the key's status on the service (format and whether it can be opened); it never calls Fish.
+  - **Check key:** re-reads the key's status on the service (format and whether it can be opened) via `GET /v1/providers?account=cached`, which skips the Fish balance read, so it never contacts Fish.
   - **Footer:** the key is used only when voices go through the HTTP API.
   - **Limit card:** its Save always keeps the key and path. "Remove saved key" keeps the saved path (it sends none), and waits for the form to load.
 - **Web console** (the service's own page at the service address, owner session): a "Fish HTTP API" section with the same path picker, a write-only key field, Save, Check key and Remove saved key. It needs no app release.

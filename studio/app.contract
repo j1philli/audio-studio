@@ -2760,13 +2760,15 @@ component Studio
                     button press=saveFishApi("save") disabled=(pending(providerSaved) or providerLoaded != `${providerName}-${providerSettings.revision}` or (providerKey == "" and fishPath == p.fishProvider)) class=RowAction testId=routeControl(e.id, top(nav).id, "save-provider-fish-api")
                       text (pending(providerSaved) and providerSaveFrom == "api" ? "Saving…" : "Save")
                     if p.apiKeyConfigured or p.apiKeyError != ""
-                      button press=refreshServiceSettings disabled=pending(settingsRefreshed) class=RowAction testId=routeControl(e.id, top(nav).id, "check-provider-fish-api-key")
-                        text (pending(settingsRefreshed) ? "Checking…" : "Check key")
+                      button press=checkFishKey disabled=pending(fishKeyChecked) class=RowAction testId=routeControl(e.id, top(nav).id, "check-provider-fish-api-key")
+                        text (pending(fishKeyChecked) ? "Checking…" : "Check key")
+                    if fishKeyNote != "" and not pending(fishKeyChecked)
+                      text fishKeyNote role="status" font="-exact-subheadline" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "provider-fish-api-key-check")
                     if p.apiKeySource == "ui"
                       button press=saveFishApi("remove") disabled=(pending(providerSaved) or providerLoaded != `${providerName}-${providerSettings.revision}`) destructive=true min-height=44 testId=routeControl(e.id, top(nav).id, "remove-provider-fish-api-key")
                         text "Remove saved key"
                     footer
-                      text "The key is used only when voices are sent through the HTTP API; shows use this unless a show sets its own. The HTTP API spends your Fish API credit, priced per UTF-8 byte of text sent; the spending limit below still applies. A key saved here is stored encrypted, replaces one set on the server, and is never shown again. Check key reads its format on your service; it never calls Fish."
+                      text "The key is used only when voices are sent through the HTTP API; shows use this unless a show sets its own. The HTTP API spends your Fish API credit, priced per UTF-8 byte of text sent; the spending limit below still applies. A key saved here is stored encrypted, replaces one set on the server, and is never shown again. Check key reads its format on your service; it never contacts Fish."
                 for p in providerSettings.providers.filter(p => p.provider == "fish") key=p.provider
                   if fishConnected
                     section class=(hostCards ? HostCard : GroupedCard)

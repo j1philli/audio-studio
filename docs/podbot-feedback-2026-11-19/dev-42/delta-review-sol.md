@@ -1,0 +1,12 @@
+# DEV-42 follow-up review (sol)
+
+Reviewed `100432f..c08ca37`.
+
+- **P1 — Check key can call Fish.** Both the console (`service/console.html:25`) and native card (`studio/app.contract:2763`) fetch `GET /v1/providers`. The handler reads the Fish account first (`service/http/owner-routes.ts:200`). With MCP connected and the balance cache stale, that read calls Fish's `get_credit_balance` (`service/fish-account.ts:230`). Give both Check key actions a local-only status read and test with a connected Fish mock and a cold cache.
+- **P2 — A failed save leaves the key in the browser DOM.** The field clears only after the POST resolves (`service/console.html:22–23`). A revision conflict, validation refusal, or network failure leaves the plaintext accessible through the input's value. Capture the value and clear the field before dispatch. Also send the original nonempty input to the server validator. Trimming currently silently fixes invalid surrounding whitespace or treats whitespace-only input as “keep” while still saving the path.
+- **P2 — Mixed app and service versions break key management.** The updated app drops `settings` and `environment` (`studio/provider-settings.ts:59`), but the immediately preceding service already sends `fishProvider`, so the card remains visible. A saved key loses its Remove button and an env key is labeled “Saved.” The previous app has the reciprocal problem against the updated service. Normalize both spellings in the app and preserve the published wire values or add a versioned field during rollout. Services that omit `fishProvider` still hide the card.
+- **P3 — Check key discards the console's unsaved path.** The Check button uses the same refresh function as a save (`service/console.html:21,25`), which writes the persisted path into the picker. An owner can select HTTP API, check the key, then save the old MCP path without noticing. Refresh only the key status during a check, or preserve the draft path.
+
+The console submits the revision and cap from the same read and omits `fishProvider` on Remove. Status and errors use `textContent` with no new HTML injection sink. The password field requests autocomplete off, a browser hint. Successful POSTs clear its value before the status reload.
+
+Ran `bun --no-env-file test ./service/fish-api.test.ts`. All 23 tests passed, including the fake-key coverage for owner-only writes, sealing, precedence, and response and log redaction.

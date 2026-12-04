@@ -69,6 +69,25 @@ export const providerSources = {
       return {ok: false, error: errorMessage(e), source, id, next: ''};
     }
   },
+  // DEV-42 Check key: the Fish entry from the cached provider status (`account=cached`: no Fish balance read), so
+  // checking the key never contacts Fish. The key itself is never returned by the service.
+  checkFishApiKey: async ([endpoint, token], store) => {
+    try {
+      const status = await api(endpoint, '/v1/providers?account=cached', token, store),
+        fish = (Array.isArray(status.providers) ? status.providers : []).find((p: any) => p?.provider === 'fish');
+      if (!fish || (fish.fishProvider !== 'mcp' && fish.fishProvider !== 'api'))
+        throw new Error('This service has no Fish HTTP API settings. Update the service first.');
+      return {
+        ok: true,
+        error: '',
+        configured: fish.apiKeyConfigured === true,
+        source: fish.apiKeySource === 'ui' || fish.apiKeySource === 'env' ? fish.apiKeySource : '',
+        problem: typeof fish.apiKeyError === 'string' ? fish.apiKeyError : '',
+      };
+    } catch (e) {
+      return {ok: false, error: errorMessage(e), configured: false, source: '', problem: ''};
+    }
+  },
   refreshServiceSettings: async ([endpoint, token], store, storage) => {
     try {
       await saveProviderAvailability(storage, await api(endpoint, '/v1/providers', token, store));

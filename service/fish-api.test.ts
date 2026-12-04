@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {createService} from './server';
 import {setLogSink} from './log';
+import type {FishAccount} from './fish-account';
 import {FISH_API_TTS_SCHEMA, FISH_TTS_URL, FishApi, fishApiKey, fishApiRequest} from './fish-api';
 import {speechArguments} from '../studio/script';
 
@@ -951,6 +952,20 @@ test('the Settings key is write-only, sealed at rest, owner-only, and never in a
     expect((await save({key: {action: 'replace', value: 'test-fake-agent-key'}}, agent.token)).status).toBe(403);
     expect((await save({key: {action: 'keep'}, fishProvider: 'api'}, agent.token)).status).toBe(403);
     expect((await t.request('/v1/providers', undefined, agent.token)).status).toBe(403);
+    // Check key (`account=cached`) answers without reading the Fish account; a plain read still reads it.
+    const account = t.app.providerConfig.fishAccount as FishAccount,
+      read = account.read.bind(account);
+    let reads = 0;
+    account.read = (async (...a: Parameters<typeof read>) => {
+      reads++;
+      return read(...a);
+    }) as typeof account.read;
+    const cached = await t.request('/v1/providers?account=cached');
+    expect(cached.body.providers.find((p: any) => p.provider === 'fish')).toMatchObject({apiKeySource: 'ui'});
+    expect(reads).toBe(0);
+    await t.request('/v1/providers');
+    expect(reads).toBe(1);
+    account.read = read;
     expect(t.app.providerConfig.fishApiKey()).toBe(FAKE);
     expect((await t.fishEntry()).fishProvider).toBe('mcp');
 

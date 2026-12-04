@@ -953,6 +953,15 @@ shape ProviderStatus
   apiKeySource: string
   apiKeyError: string
 
+// DEV-42: Check key's answer, read on the service without any Fish call: whether a key is set, where from
+// ("ui" or "env"), and why it can't be used ("" when it can).
+shape FishKeyCheck
+  ok: bool
+  error: string
+  configured: bool
+  source: string
+  problem: string
+
 shape ProviderSettings
   ok: bool
   error: string

@@ -197,8 +197,13 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
     ),
     // Fish's account is read (bounded by FISH_ACCOUNT_TIMEOUT_MS) when its 60 s cache is stale or
     // `?refresh=fish` asks for it; a slow or failed read returns the cached value with accountError.
+    // DEV-42: `?account=cached` answers from the cached Fish account without reading it, so a key check makes no
+    // Fish call at all (the Fish API key itself is never sent anywhere by this route).
     route('owner', 'GET', '/v1/providers', async ({url}) => {
-      await d.fishAccount.read({refresh: url.searchParams.getAll('refresh').some(v => v.split(',').includes('fish'))});
+      if (url.searchParams.get('account') !== 'cached')
+        await d.fishAccount.read({
+          refresh: url.searchParams.getAll('refresh').some(v => v.split(',').includes('fish')),
+        });
       return json(d.providerConfig.status());
     }),
     route('owner', 'POST', '/v1/providers/settings', async ({req, device}) =>

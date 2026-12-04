@@ -207,6 +207,28 @@ test('Refresh asks the service for a fresh Fish balance', async () => {
   expect(seen.map(s => `${s.method} ${s.path}`)).toEqual(['GET /v1/providers?refresh=fish']);
 });
 
+test('Check key reads the cached status only, so it never contacts Fish, and returns no key', async () => {
+  const seen = serve(() => [200, {revision: 1, providers: [fish, openai]}]);
+  expect(await call('checkFishApiKey', [E, ''], store, memory())).toEqual({
+    ok: true,
+    error: '',
+    configured: true,
+    source: 'ui',
+    problem: '',
+  });
+  expect(seen.map(s => `${s.method} ${s.path}`)).toEqual(['GET /v1/providers?account=cached']);
+  serve(() => [200, {revision: 1, providers: [{...fish, apiKeySource: 'env', apiKeyError: 'not a valid key'}]}]);
+  expect(await call('checkFishApiKey', [E, ''], store, memory())).toMatchObject({
+    source: 'env',
+    problem: 'not a valid key',
+  });
+  const {fishProvider: _p, ...old} = fish;
+  serve(() => [200, {revision: 1, providers: [old]}]);
+  expect((await call('checkFishApiKey', [E, ''], store, memory())).error).toBe(
+    'This service has no Fish HTTP API settings. Update the service first.',
+  );
+});
+
 test('Disconnect signs the service out and the library reads not connected', async () => {
   const storage = memory();
   const seen = serve((method, path) =>

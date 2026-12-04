@@ -45,5 +45,5 @@ Fish voices can go out through Fish's HTTP API (`POST https://api.fish.audio/v1/
 - **Key:** `key: {action: "replace", value}` seals a Fish API key with the service's credential key, and `remove` deletes it. A saved key wins over `AUDIO_STUDIO_FISH_API_KEY`. The key is never returned. The fish entry reports `apiKeyConfigured`, `apiKeySource` (`ui`, `env` or null) and `apiKeyError`, so the key can be checked without a Fish call.
 - **App:** an **HTTP API** card under Connection, shown only when the service reports `fishProvider`. It holds the path picker, the key status, a write-only key field, Save and "Remove saved key". The limit card's Save never changes the key or path.
 - **Web console:** the service's page (its address, signed in with the service token) has the same "Fish HTTP API" section, so the key can be added without an app update.
-- **Check key:** reads the key's status on the service only (format, and whether a saved key opens); it never calls Fish.
+- **Check key:** reads the key's status on the service only (format, and whether a saved key opens) from the cached provider status (`GET /v1/providers?account=cached`), so it never contacts Fish, not even for the balance.
 - **No key:** an API show with no key is refused (`fish_api_key_missing`) on quote, generate and retake. It is never sent over MCP instead.
