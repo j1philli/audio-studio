@@ -32,7 +32,10 @@ export const FISH_API_MODELS = [
 export const FISH_API_DEFAULT_MODEL = 'drama-3';
 /** The job-argument key that marks an API job. MCP jobs never carry it. */
 export const FISH_PATH_KEY = 'fish_path';
+/** How long the request may wait for Fish's answer to start (status and headers). */
 export const FISH_API_TIMEOUT_MS = 180_000;
+/** How long the audio body may take to arrive once Fish has answered; separate, so a long line isn't cut off. */
+export const FISH_API_BODY_MS = 600_000;
 export type FishPath = 'mcp' | 'api';
 export const fishPath = z.enum(['mcp', 'api']);
 /** The owner's global Fish path (settings row); no row means `mcp`. A show's `fishProvider` overrides it. */
@@ -125,21 +128,25 @@ export function fishApiRequest(args: Record<string, unknown>): {model: string; b
   return {model, body: {...rest, reference_id: voice_id, format: 'mp3'}};
 }
 
-/** The API key's syntax, as the other provider keys: no whitespace or control characters. */
+/**
+ * The API key's syntax: printable ASCII only (no spaces, control, zero-width or other non-ASCII characters), so
+ * it is always a valid header value and a bad paste is refused when saved, never at send time.
+ */
 export const fishApiKey = z
   .string()
   .trim()
   .min(1)
   .max(8192)
-  .refine(v => !/[\u0000- \u007f]/.test(v), 'The key cannot contain spaces or control characters.');
+  .refine(v => /^[\x21-\x7e]+$/.test(v), 'The key can contain only letters, digits and printable symbols.');
 
 /** Response headers kept in a take's receipt: none can carry a credential. */
 const RECEIPT_HEADERS = ['content-type', 'content-length', 'date', 'x-request-id', 'request-id', 'cf-ray'];
-export function receiptHeaders(headers: Headers): Record<string, string> {
+export function receiptHeaders(headers: Headers, key?: string): Record<string, string> {
   const kept: Record<string, string> = {};
   for (const name of RECEIPT_HEADERS) {
     const value = headers.get(name);
-    if (value) kept[name] = value.slice(0, 200);
+    // The key is removed from the whole value before it is shortened, so no cut can leave part of it.
+    if (value) kept[name] = scrubKey(value, key).slice(0, 200);
   }
   return kept;
 }
@@ -151,6 +158,47 @@ export function errorDetail(text: string): string {
     if (parts.length) return parts.join(': ').replace(/\s+/g, ' ').slice(0, 300);
   } catch {}
   return text.replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+/**
+ * Removes the request's own key from text that came back from upstream (an error body, a header value, a
+ * transport error), so nothing an echoing proxy returns can put the key in a receipt, job error or log.
+ */
+export function scrubKey(text: string, key: string | undefined): string {
+  if (!key) return text;
+  return text.split(key).join('[key removed]');
+}
+/**
+ * At most `max` bytes of a response body, read from the stream; the rest is cancelled, never buffered. With
+ * `key`, the key is removed, and a cut body loses its last `key.length` characters too, so a key split by the
+ * cut leaves no prefix behind.
+ */
+export async function readPrefix(response: Response, max = 4096, key?: string): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < max) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const all = new Uint8Array(Math.min(size, max));
+  let at = 0;
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, all.length - at);
+    all.set(part, at);
+    at += part.byteLength;
+    if (at >= all.length) break;
+  }
+  const text = new TextDecoder().decode(all);
+  if (!key) return text;
+  const cut = size >= max ? text.slice(0, Math.max(0, text.length - key.length)) : text;
+  return scrubKey(cut, key);
 }
 /** Audio a 200 may carry: Fish documents raw audio bytes; a JSON or HTML body is not audio. */
 export const isAudioType = (type: string | null) =>
@@ -175,15 +223,38 @@ export class FishApi {
       return false;
     }
   }
-  /** Sends one request. Resolves with Fish's response (any status); rejects only for transport failures. */
-  speak(args: Record<string, unknown>, key: string): Promise<Response> {
+  /**
+   * The request, built and checked locally: throws (before anything is sent) for arguments or a key this path
+   * cannot send, so the caller can release the reservation instead of reviewing an unsent line.
+   */
+  request(args: Record<string, unknown>, key: string): {headers: Headers; body: string} {
     const {model, body} = fishApiRequest(args);
-    return this.http(FISH_TTS_URL, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model},
+    if (!fishApiKey.safeParse(key).success) throw new Error('The Fish API key is not a valid header value.');
+    return {
+      headers: new Headers({Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model}),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
+    };
+  }
+  /**
+   * Sends one prepared request. Resolves with Fish's response (any status) once its headers arrive; the timeout
+   * covers only that wait (the body has its own deadline in the worker). Rejects only for transport failures.
+   */
+  async speak(request: {headers: Headers; body: string}): Promise<Response> {
+    const controller = new AbortController(),
+      timer = setTimeout(
+        () => controller.abort(new DOMException('The Fish API did not answer in time.', 'TimeoutError')),
+        this.timeoutMs,
+      );
+    try {
+      return await this.http(FISH_TTS_URL, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: request.headers,
+        body: request.body,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

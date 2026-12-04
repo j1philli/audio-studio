@@ -778,7 +778,10 @@ export class Production {
       dictionary: input.fishDictionary === undefined ? stored?.fishDictionary : (input.fishDictionary ?? undefined),
       latency: input.fishLatency === undefined ? stored?.fishLatency : (input.fishLatency ?? undefined),
     };
-    const movesToMcp = input.fishProvider !== undefined && path === 'mcp' && stored?.fishProvider === 'api';
+    // The path the show was on before this save (its override, else the global path): a show that inherited the
+    // API path and is now pinned (or left) on MCP is checked like one whose own override said API.
+    const before: FishPath | undefined = stored ? (stored.fishProvider ?? globalFishPath(this.store)) : undefined,
+      movesToMcp = input.fishProvider !== undefined && path === 'mcp' && before === 'api';
     if ((input.fishDictionary || input.fishLatency || movesToMcp) && (pinned.dictionary || pinned.latency)) {
       const mcpSchema = this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech')?.inputSchema,
         schema = path === 'api' ? FISH_API_TTS_SCHEMA : (mcpSchema as Record<string, any> | undefined),
@@ -1215,7 +1218,8 @@ export class Production {
       };
     });
     const reuse = this.reuseEstimate(episode, lines),
-      textLimit = this.perCallTextLimit(),
+      // DEV-42: the MCP account's per-call text limit binds MCP lines only; the HTTP API has none of its own.
+      textLimit = this.fishProviderOf(episode.show.id) === 'mcp' ? this.perCallTextLimit() : undefined,
       sentIssues = lines.flatMap(l =>
         l.provider === 'fish' && !l.jobId ? sentTextIssues(l.sentText, `Line ${l.id} (${l.speaker})`, textLimit) : [],
       );
@@ -1812,7 +1816,8 @@ export class Production {
     );
     // DEV-42: the show's path (MCP or Fish's HTTP API) decides the schema; an API show needs its key first.
     const path = this.fishProviderOf(episode.show.id);
-    if (fishLines.length) this.assertFishPathReady(path);
+    // Only Fish lines this call would queue need the key: a range of other providers' lines goes ahead.
+    if (fishLines.some(inRange)) this.assertFishPathReady(path);
     const speech = fishLines.length ? await this.fishSpeech(episode.show.id, {live: true}) : undefined,
       tool = speech ? {inputSchema: speech.schema} : undefined;
     if (fishLines.length && !tool)

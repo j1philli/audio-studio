@@ -991,6 +991,8 @@ export function speechArguments(
       throw new Error(
         "Pronunciation dictionaries are the show's setting (save_show fishDictionary), not a voice or take control.",
       );
+    if (key === 'fish_path')
+      throw new Error("The Fish path is the show's setting (save_show fishProvider), not a voice or take control.");
     if (['__proto__', 'constructor', 'prototype'].includes(key) || !Object.hasOwn(properties, key))
       throw new Error('This Fish model does not expose control ' + key + '. Refresh its live schema.');
     args[key] = value;

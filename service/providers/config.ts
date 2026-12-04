@@ -101,7 +101,13 @@ export class ProviderConfig {
       }
     }
     const env = this.environment.fishApi;
-    return env ? fishApiKey.parse(env) : undefined;
+    if (!env) return undefined;
+    const parsed = fishApiKey.safeParse(env);
+    if (!parsed.success)
+      throw new Error(
+        'AUDIO_STUDIO_FISH_API_KEY is not a valid key (printable characters only, no spaces). Correct it on the server, or save a key in settings.',
+      );
+    return parsed.data;
   }
   private fishApiKeySource(): 'settings' | 'environment' | null {
     if (this.store.get<unknown>(FISH_API_PURPOSE) !== undefined) return 'settings';

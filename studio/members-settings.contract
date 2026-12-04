@@ -93,7 +93,7 @@ members Studio
     providerCap = providerCapNow
     providerKey = ""
     fishPath = fishPathNow == "" ? "mcp" : fishPathNow
-  task clearSettingsSecrets when top(nav).name != "providers" and not agentConnectionRoute(top(nav).name) key=top(nav).url
+  task clearSettingsSecrets when top(nav).name != "providers" and (providerKey != "" or not agentConnectionRoute(top(nav).name)) key=top(nav).url
     after(1, clearSettingsSecrets)
   action clearSettingsSecrets
     providerKey = ""
@@ -129,10 +129,11 @@ members Studio
   action saveProvider(action: string)
     providerSaveFrom = "limit"
     send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, providerName, providerName == "fish" ? "keep" : action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerName == "fish" ? "" : providerKey, providerCap, "")
-  // The HTTP API card: the path and a new or removed key, with the saved limit (not one being typed).
+  // The HTTP API card: Save sends the path and any new key; Remove drops the saved key and keeps the path.
+  // Both send the saved limit, not one being typed.
   action saveFishApi(action: string)
     providerSaveFrom = "api"
-    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, "fish", action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerKey, providerCapNow, fishPathNow == "" ? "" : fishPath)
+    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, "fish", action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", action == "save" ? providerKey : "", providerCapNow, action == "save" and fishPathNow != "" ? fishPath : "")
   action afterProviderSaved
     match providerSaved
       case some(r)

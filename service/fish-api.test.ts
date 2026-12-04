@@ -2,11 +2,12 @@
 // to a recording fake `fetch`; nothing here reaches the network, and the key is a fixed test string that is
 // compared, never printed. The MCP connection is a recording fixture too, so a test can prove it was not used.
 import {test, expect} from 'bun:test';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, readdirSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {createService} from './server';
-import {FISH_TTS_URL, fishApiRequest} from './fish-api';
+import {FISH_API_TTS_SCHEMA, FISH_TTS_URL, FishApi, fishApiKey, fishApiRequest} from './fish-api';
+import {speechArguments} from '../studio/script';
 
 const KEY = 'test-fish-api-key-0001';
 const MTG = {id: '5fc5fd398b0943cba3a0b9f7244dd666', version: '3edd6300ea474c89a765b7257e88b392'};
@@ -676,3 +677,231 @@ test('with no key anywhere, the API path is reported unconfigured without any Fi
     await t.close();
   }
 }, 30000);
+
+/** Everything the service keeps: the database, receipts and other files in its directory. */
+function retained(t: T) {
+  const rows = ['jobs', 'settings'].map(table => JSON.stringify(t.app.store.db.query(`SELECT * FROM ${table}`).all()));
+  const files = readdirSync(t.dir)
+    .filter(name => name.endsWith('.json'))
+    .map(name => readFileSync(resolve(t.dir, name), 'utf8'));
+  return [...rows, ...files].join('\n');
+}
+
+test('an upstream that echoes the key never gets it into a receipt, job error or take diagnostics', async () => {
+  const echoes: [string, Answer][] = [
+    ['401 body', () => refusal(401, `Bad key Bearer ${KEY}`, KEY)],
+    [
+      'header and 500 body',
+      () =>
+        new Response(`upstream said ${KEY}`, {
+          status: 500,
+          headers: {'content-type': 'text/plain', 'x-request-id': `id-${KEY}`},
+        }),
+    ],
+    ['transport error', () => Promise.reject(new TypeError(`connect failed for Authorization: Bearer ${KEY}`))],
+    [
+      'key across the header and detail cuts',
+      () =>
+        new Response(`${'m'.repeat(290)}${KEY}`, {
+          status: 503,
+          headers: {'content-type': 'text/plain', 'x-request-id': `${'r'.repeat(190)}${KEY}`},
+        }),
+    ],
+    [
+      'key across the 4 KB read cut',
+      () =>
+        new Response(`${'b'.repeat(4096 - 8)}${KEY}${'c'.repeat(5000)}`, {
+          status: 500,
+          headers: {'content-type': 'text/plain'},
+        }),
+    ],
+    ['non-audio 200', () => new Response(`<p>${KEY}</p>`, {status: 200, headers: {'content-type': `text/${KEY}`}})],
+  ];
+  for (const [name, answer] of echoes) {
+    const t = setup({envKey: KEY});
+    try {
+      const {episode: ep} = await apiEpisode(t, 'Narrator: The sea is calm.');
+      t.answers.push(answer);
+      await generate(t, ep);
+      await t.drain();
+      expect([name, t.sent.length]).toEqual([name, 1]);
+      expect([name, retained(t).includes(KEY)]).toEqual([name, false]);
+      // Nor any cut piece of it long enough to matter.
+      expect([name, retained(t).includes(KEY.slice(0, 10))]).toEqual([name, false]);
+      const takes = JSON.stringify(await t.ok('list_line_takes', {episodeId: ep.id, lineId: '1'}));
+      expect([name, takes.includes(KEY)]).toEqual([name, false]);
+      expect([name, JSON.stringify(await t.ok('get_episode', {episodeId: ep.id})).includes(KEY)]).toEqual([
+        name,
+        false,
+      ]);
+    } finally {
+      await t.close();
+    }
+  }
+}, 60000);
+
+test('an endless error body is read only up to its bound, and the refusal still releases', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {episode: ep} = await apiEpisode(t, 'Narrator: The sea is calm.');
+    let cancelled = false,
+      pulled = 0;
+    t.answers.push(
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(c) {
+              pulled++;
+              c.enqueue(new TextEncoder().encode('x'.repeat(1024)));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          {status: 402, headers: {'content-type': 'application/json'}},
+        ),
+    );
+    await generate(t, ep);
+    await t.drain();
+    const [job] = t.jobs();
+    expect(job.status).toBe('failed');
+    expect(job.charged).toBe(0);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(20);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('a line settles on the basis it was reserved with, never above its reservation', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {episode: ep} = await apiEpisode(t, 'Narrator: The sea is calm.');
+    await generate(t, ep);
+    const [queued] = t.jobs();
+    // An MCP quote elsewhere now learns this voice is a foreign clone, after the line was reserved.
+    t.app.store.rememberFishVoice('6176f2a6031141c2a0764649b56ab644', true);
+    await t.drain();
+    const [done] = t.jobs();
+    expect(done.status).toBe('succeeded');
+    expect(done.charged).toBe(Buffer.byteLength('The sea is calm.'));
+    expect(done.charged!).toBeLessThanOrEqual(queued.reserved);
+    // A line reserved as a clone settles at twice its bytes, even if the voice is later reclassified.
+    const again = await t.episode((await apiEpisode(t, 'Narrator: Waves.')).show.id, 'Narrator: Waves again.');
+    await generate(t, again);
+    const clone = t.jobs().find(j => JSON.parse(j.args).text === 'Waves again.')!;
+    t.app.store.rememberFishVoice('6176f2a6031141c2a0764649b56ab644', false);
+    await t.drain();
+    const settled = t.jobs().find(j => j.id === clone.id)!;
+    expect(settled.status).toBe('succeeded');
+    expect(settled.charged).toBe(2 * Buffer.byteLength('Waves again.'));
+    expect(settled.charged!).toBeLessThanOrEqual(clone.reserved);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('the MCP account’s per-call text limit binds MCP shows only', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    (t.app.production as any).perCallTextLimit = () => 10;
+    const text = 'Narrator: The sea is calm tonight.';
+    const mcp = await t.show();
+    const mep = await t.episode(mcp.id, text);
+    expect((await t.refused('generate_episode', {episodeId: mep.id, revision: mep.revision})).error).toContain(
+      'Line 1',
+    );
+    const {episode: ep} = await apiEpisode(t, text);
+    await generate(t, ep);
+    await t.drain();
+    expect(t.sent).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('a show that inherited the API path and pins a dictionary cannot be moved to MCP keeping the pin', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    await t.settings({fishProvider: 'api'});
+    const s = await t.show({fishDictionary: DICT});
+    expect(s.fishProviderEffective).toBe('api');
+    expect(s.fishDictionary).toEqual(DICT);
+    const moved = await t.refused('save_show', {
+      showId: s.id,
+      expectedRevision: s.revision,
+      name: s.name,
+      cast: s.cast,
+      fishProvider: 'mcp',
+    });
+    expect(String(moved.code)).toBe('fish_dictionary_unsupported');
+    const cleared = await t.resave(s, {fishProvider: 'mcp', fishDictionary: null});
+    expect(cleared.fishProviderEffective).toBe('mcp');
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('a range with no Fish lines is not refused for a missing Fish API key', async () => {
+  const t = setup();
+  try {
+    const s = await t.show({
+      fishProvider: 'api',
+      cast: [
+        {name: 'Narrator', voiceId: '6176f2a6031141c2a0764649b56ab644', personality: ''},
+        {name: 'Guest', voiceId: 'alloy', personality: '', provider: 'openai'},
+      ],
+    });
+    const ep = await t.episode(s.id, 'Narrator: The sea is calm.\nGuest: Hello.');
+    const all = await t.refused('generate_episode', {episodeId: ep.id, revision: ep.revision});
+    expect(all.code).toBe('fish_api_key_missing');
+    const guestOnly = await t.app.registry.call(
+      'generate_episode',
+      {episodeId: ep.id, revision: ep.revision, lines: {from: 2, to: 2}},
+      {owner: true, principal: null, requestId: 'api'},
+    );
+    expect((guestOnly as any).structuredContent?.code).not.toBe('fish_api_key_missing');
+    expect(t.sent).toHaveLength(0);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('a key that is not printable ASCII is refused when saved, and never reaches a send', async () => {
+  for (const bad of ['zero​width', '“smart”', 'tab\there', 'émoji', 'two words'])
+    expect(fishApiKey.safeParse(bad).success).toBe(false);
+  expect(fishApiKey.safeParse('  sk_live-0123.abc~!  ').success).toBe(true);
+  const api = new FishApi(() => undefined);
+  const args = {fish_path: 'api', text: 'Hi.', voice_id: 'v', model: 'drama-3'};
+  expect(() => api.request(args, 'zero​width')).toThrow('not a valid header value');
+  expect(api.request(args, KEY).headers.get('model')).toBe('drama-3');
+
+  // A bad environment key: reported (without the value), and an API line is refused before anything is sent.
+  const t = setup({envKey: `${KEY}​`});
+  try {
+    const fish = await t.fishEntry();
+    expect(fish.apiKeyConfigured).toBe(false);
+    expect(fish.apiKeyError).toContain('AUDIO_STUDIO_FISH_API_KEY is not a valid key');
+    expect(JSON.stringify(fish)).not.toContain(KEY);
+    const s = await t.show({fishProvider: 'api'});
+    const ep = await t.episode(s.id, 'Narrator: The sea is calm.');
+    expect((await t.refused('generate_episode', {episodeId: ep.id, revision: ep.revision})).code).toBe(
+      'fish_api_key_missing',
+    );
+    const r = await t.request('/v1/providers/settings', {
+      expectedRevision: t.app.providerConfig.revision(),
+      provider: 'fish',
+      key: {action: 'replace', value: 'zero​width'},
+      cap: fish.cap,
+    });
+    expect(r.status).toBe(400);
+    expect(t.sent).toHaveLength(0);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('the path is the show’s setting: a voice or take option cannot set fish_path', () => {
+  const member = {name: 'Narrator', voiceId: 'v', personality: '', options: {fish_path: 'mcp'}} as any;
+  expect(() => speechArguments('Hi.', member, FISH_API_TTS_SCHEMA, [], null)).toThrow('save_show fishProvider');
+});

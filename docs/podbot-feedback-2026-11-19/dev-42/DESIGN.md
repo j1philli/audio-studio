@@ -20,17 +20,23 @@
 |---|---|---|
 | 2xx with audio (or no or octet-stream type), stored whole as `<id>.download` | `downloading`, then processed locally; `succeeded` | Settled at billed bytes (×2 for a known foreign PVC, as reserved), in the same transaction as `succeeded` |
 | 401, 402, 403 | `failed` (401 says replace the key; 402 says add API credit) | Released (0), in the same transaction |
-| 429 | `failed` ("too many at once; retake shortly"). No automatic retry: an unverified 429 could come from a proxy. | Released (0) |
+| 429 | `failed` ("too many at once; retake shortly"). Fish documents 429 as a rejected request; there is no automatic retry, since an unverified 429 could come from a proxy. | Released (0) |
 | Any other status (3xx, other 4xx, 5xx incl. 503), transport error or timeout, a non-audio or empty 200, a broken stream | `needs_review`, with a bounded receipt (status, allow-listed headers, a bounded error excerpt) | Kept |
 | A restart while `submitting` | `needs_review` (`recoverInFlight`) | Kept |
 | Processing (ffmpeg) fails on a stored download | Retried locally up to 5 times with backoff, then `needs_review`. Never POSTed again; the download is kept. | Kept until success |
 
+- **Settlement basis:** the ×2 foreign-PVC factor is the one the line was reserved with (read back from its reservation), so a voice reclassified after enqueue changes nothing. A charge is never above the reservation.
+- **Secrets in diagnostics:** every string that came back from upstream (error bodies, allow-listed header values, content type, transport and stream errors) has the request's key removed before it reaches a receipt, job error or log. Error bodies are read through a 4 KB bounded stream read, and the rest is cancelled.
+- **Key syntax:** a key must be printable ASCII (no spaces, zero-width or other non-ASCII characters), checked when saved and when read from the environment. The request headers are built and checked before the job is marked `submitting`; a failure there fails the line and releases it (never "may have charged").
+- **Timeouts:** 180 s for Fish's answer to start (status and headers), then up to 10 minutes for the audio body (`downloadMedia`'s own deadline), so a long line isn't cut off mid-stream.
+- **Publishing failures:** if the final success transaction throws, the paid line goes to `needs_review` (download and reservation kept), and the generic worker retry also ends a downloaded API line in `needs_review`, never `failed`. A refusal never overwrites a job cancelled meanwhile.
 - **Status ordering:** the job stays `submitting` until `<id>.download` is complete on disk. A crash or broken stream before then is reviewed, never resent.
 - **Download repair:** for an API job, repair reprocesses the retained `<id>.download` locally. If the file is gone, it says to restore from backup. It never sends a request.
 - **Calibration:** API rows are excluded from the MCP `creditsPerByte` calibration. API quotes use 1 credit per byte, labelled `source: 'api_bytes'`.
-- **Text limits:** the MCP account's `perCallTextLimit` applies only to MCP shows.
+- **Text limits:** the MCP account's `perCallTextLimit` applies only to MCP shows (episode issues, generate and retake). The paired-tag span check applies on both paths.
+- **Ranges:** `generate_episode` with `lines` needs the API key only when the range holds a Fish line.
 - **`generate_trial`** (`FishTasks.queue`) stays MCP-only and refuses `fish_path`.
-- **`save_show`:** it resolves the path this save leaves the show on (the incoming override, else the stored one, else the global value) and the merged dictionary and latency, then checks them against that path's schema. One save can switch to `api` and pin a dictionary. A save that moves a pinned show to `mcp` is refused unless the same save clears the pin, or MCP's schema has the field. When no MCP schema has been discovered yet, DEV-41's rule still holds: the save is kept and checked again at quote, generate and retake.
+- **`save_show`:** it resolves the path this save leaves the show on (the incoming override, else the stored one, else the global value) and the merged dictionary and latency, then checks them against that path's schema. One save can switch to `api` and pin a dictionary. A save that moves a pinned show to `mcp` (from its own API override or from an inherited global API path) is refused unless the same save clears the pin, or MCP's schema has the field. When no MCP schema has been discovered yet, DEV-41's rule still holds: the save is kept and checked again at quote, generate and retake.
 
 ### The API key (scope added Dec 4: Settings UI)
 - **Sources:** a key the owner saves in Settings wins. Otherwise the service reads `AUDIO_STUDIO_FISH_API_KEY`.
@@ -43,17 +49,19 @@
   - **Key field:** a write-only "New key" password field ("Unchanged" when one is saved), cleared after a save and when leaving Settings.
   - **Buttons:** Save, and "Remove saved key".
   - **Warning:** choosing HTTP API with no key says Fish voices will be refused, not sent another way.
-  - **Limit card:** its Save always keeps the key and path.
+  - **Limit card:** its Save always keeps the key and path. "Remove saved key" keeps the saved path (it sends none), and waits for the form to load.
+- **Options:** `fish_path` is refused as a voice or take option, like `pronunciation_dictionary`.
 
 ### Rollback to 0.16.1 (corrects D11)
 D11 was wrong. On 0.16.1, a queued API job would go to MCP `text_to_speech` with `fish_path` in its arguments. A schema refusal there may land in `needs_review` with its reservation held, and an MCP server that ignores extra keys would bill it over MCP.
 
 Rollback therefore needs a gate first:
-1. Set the global path to `mcp` and clear every show's `fishProvider`.
-2. Wait until no job carrying `fish_path` is in `queued`, `held`, `submitting`, `waiting` or `downloading`. Check with `SELECT COUNT(*) FROM jobs WHERE json_extract(args,'$.fish_path') IS NOT NULL AND status IN ('queued','held','submitting','waiting','downloading')`, which must be 0. Cancel, or let finish, any that remain.
+0. Pause writers for the whole downgrade: stop Pod Bot (and any other agent) from generating or saving shows, for example by asking it to stop or revoking its connection, and don't generate from the app. Otherwise a `save_show` could set an API override and queue a new marked job after the check.
+1. Set the global path to `mcp` (Settings, or `POST /v1/providers/settings` with `fishProvider: "mcp"`) and clear every show's `fishProvider` (`save_show` with `fishProvider: null` per show; `SELECT id FROM shows WHERE json_extract(data,'$.fishProvider') IS NOT NULL` lists them). In the same save, also clear any dictionary or latency pin the MCP schema rejects; otherwise the save that removes the override is refused.
+2. Repair (or decide) any API line in `needs_review` that has a retained `<id>.download` while 0.17.0 is still live: 0.16.1 can't reprocess API downloads. Then wait until no job carrying `fish_path` is in `queued`, `held`, `submitting`, `waiting` or `downloading`. Check with `SELECT COUNT(*) FROM jobs WHERE json_extract(args,'$.fish_path') IS NOT NULL AND status IN ('queued','held','submitting','waiting','downloading')`, which must be 0. Cancel, or let finish, any that remain.
 3. Clear dictionary pins on shows returning to MCP if the MCP schema lacks the field.
 
-Finished API jobs are rollback-safe: their takes stay, and their marked arguments never match an MCP reuse key.
+Finished API jobs are rollback-safe: their takes stay, and their marked arguments never match an MCP reuse key. One small effect remains: 0.16.1's MCP estimate calibration (`creditsPerByte`) would sample settled API rows, which only shifts offline estimates.
 
 ### Not done (and why)
 - **Dictionary on a non-drama-3 API model:** no warning or refusal yet. The default is drama-3 and the MTG Lore narrator pins drama-3. A rule would need to know each dictionary's notation (IPA or CMU), which the pin does not record.
@@ -199,7 +207,7 @@ When the global value is `api` and MCP is signed out, it still answers for the A
 - The README's environment list documents it.
 - Nothing is set on any server. Adding it to the Coolify app is a later, approved step.
 
-### D11. Versions
+### D11. Versions (superseded: see "Rollback to 0.16.1" under As built)
 MCP `0.17.0`, schema 13, no migration, so a rollback to deploy-25 (0.16.1) keeps working:
 - Old code ignores `fish.provider`, `shows.data.fishProvider` and `args.fish_path`.
 - Any API jobs still queued after a rollback would go out over MCP with `fish_path` in their arguments. The MCP schema has `additionalProperties: false`, so MCP refuses them and the jobs fail. Nothing is charged.

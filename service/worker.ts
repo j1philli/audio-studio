@@ -7,6 +7,7 @@ import {type Fish, unpack} from './fish';
 import {
   fishBilledBytes,
   fishBilledFields,
+  fishCallEstimate,
   fishVoiceOf,
   parseFishQuote,
   quoteShowsPvc,
@@ -15,13 +16,16 @@ import {
 } from './fish-credits';
 import {assets} from './env';
 import {
+  FISH_API_BODY_MS,
   FISH_API_TTS_SCHEMA,
   type FishApi,
   errorDetail,
   fishApiRequest,
   fishPathOf,
   isAudioType,
+  readPrefix,
   receiptHeaders,
+  scrubKey,
 } from './fish-api';
 import {log, logFailure} from './log';
 export class Worker {
@@ -154,6 +158,8 @@ export class Worker {
     // DEV-42: an API job has no provider address to fetch again; its audio exists only as `<id>.download`.
     // Repair reprocesses that retained file locally; it never sends another request.
     if (this.isApiJob(job)) {
+      // A failed API line was released (never synthesized, or refused): there is nothing paid to repair.
+      if (job.status === 'failed') throw new Error('This line was not synthesized; retake it instead.');
       if (!existsSync(resolve(this.store.dir, `${id}.download`)))
         throw new Error(
           'Fish’s audio for this line is not retained here. Restore it from the server backup; the line is not resent.',
@@ -188,10 +194,14 @@ export class Worker {
       return false;
     }
   }
-  /** A definite refusal before or without synthesis: the job fails and its reservation is released, together. */
+  /**
+   * A definite refusal before or without synthesis: the job fails and its reservation is released, together.
+   * A job no longer queued or submitting (cancelled meanwhile) is left as it is.
+   */
   private failReleased(id: string, error: string) {
     (this.runOwnership ?? this.ownership)(() =>
       this.store.db.transaction(() => {
+        if (!['queued', 'submitting'].includes(this.store.job(id)?.status ?? '')) return;
         this.store.update(id, 'failed', {error});
         this.store.settleFish(id, 0);
       })(),
@@ -201,11 +211,13 @@ export class Worker {
   private review(id: string, error: string) {
     this.update(id, 'needs_review', {error: error.slice(0, 1000)});
   }
-  /** Retains a bounded excerpt of a non-audio answer for the receipt and the job's error. */
-  private async answerDetail(response: Response) {
+  /**
+   * A bounded excerpt of a non-audio answer for the receipt and the job's error: at most 4 KB is read (the rest
+   * is cancelled), and the request's key is removed in case an upstream echoed it.
+   */
+  private async answerDetail(response: Response, key: string) {
     try {
-      const text = (await response.text()).slice(0, 4096);
-      return errorDetail(text);
+      return scrubKey(errorDetail(await readPrefix(response, 4096, key)), key);
     } catch {
       return '';
     }
@@ -237,40 +249,53 @@ export class Worker {
           job.id,
           'Fish API key not configured, so this line was not sent (nothing was charged). The owner adds the key in Settings (Fish Audio) or on the server; then retake the line or generate it again.',
         );
+      let request: ReturnType<FishApi['request']>;
+      try {
+        request = this.fishApi.request(args, key);
+      } catch (error) {
+        return this.failReleased(
+          job.id,
+          `Fish API request not sent: ${scrubKey((error as Error).message, key).slice(0, 300)} Nothing was charged; the owner can replace the key in Settings (Fish Audio).`,
+        );
+      }
       // A job cancelled meanwhile (its episode deleted) is never submitted.
       if (this.store.job(job.id)?.status !== 'queued') return;
       this.update(job.id, 'submitting');
       let response: Response;
       try {
-        response = await this.fishApi.speak(args, key);
+        response = await this.fishApi.speak(request);
       } catch (error) {
-        await this.retainReceipt(job.id, {path: 'api', error: String(error).slice(0, 300)}).catch(() => {});
+        const said = scrubKey(String(error), key);
+        await this.retainReceipt(job.id, {path: 'api', error: said.slice(0, 300)}).catch(() => {});
         return this.review(
           job.id,
-          `The Fish API request may have reached Fish but no answer arrived (${String(error).slice(0, 200)}). Fish may have charged for it. Check Fish’s usage before a new take; this line is not resent automatically.`,
+          `The Fish API request may have reached Fish but no answer arrived (${said.slice(0, 200)}). Fish may have charged for it. Check Fish’s usage before a new take; this line is not resent automatically.`,
         );
       }
-      const receipt = {path: 'api', status: response.status, headers: receiptHeaders(response.headers)};
+      const headers = Object.fromEntries(Object.entries(receiptHeaders(response.headers, key))),
+        receipt = {path: 'api', status: response.status, headers},
+        type = scrubKey(response.headers.get('content-type') ?? '', key).slice(0, 100);
       if (response.status >= 200 && response.status < 300) {
         if (!isAudioType(response.headers.get('content-type'))) {
-          const detail = await this.answerDetail(response);
+          const detail = await this.answerDetail(response, key);
           await this.retainReceipt(job.id, {...receipt, detail}).catch(() => {});
           return this.review(
             job.id,
-            `Fish answered ${response.status} without audio (${response.headers.get('content-type')}${detail ? `: ${detail}` : ''}). Fish may have charged for it; this line is not resent automatically.`,
+            `Fish answered ${response.status} without audio (${type || 'no content type'}${detail ? `: ${detail}` : ''}). Fish may have charged for it; this line is not resent automatically.`,
           );
         }
         const staged = raw + '.worker-' + crypto.randomUUID();
         try {
-          await downloadMedia(response, staged);
+          await downloadMedia(response, staged, undefined, FISH_API_BODY_MS);
           if (!statSync(staged).size) throw new Error('Fish sent an empty answer.');
           guard(() => renameSync(staged, raw));
         } catch (error) {
           await rm(staged, {force: true}).catch(() => {});
-          await this.retainReceipt(job.id, {...receipt, error: String(error).slice(0, 300)}).catch(() => {});
+          const said = scrubKey(String(error), key);
+          await this.retainReceipt(job.id, {...receipt, error: said.slice(0, 300)}).catch(() => {});
           return this.review(
             job.id,
-            `Fish answered with audio, but it did not arrive whole (${String(error).slice(0, 200)}). Fish has likely charged for it; this line is not resent automatically.`,
+            `Fish answered with audio, but it did not arrive whole (${said.slice(0, 200)}). Fish has likely charged for it; this line is not resent automatically.`,
           );
         }
         const stored = {...receipt, bytes: statSync(raw).size};
@@ -280,7 +305,7 @@ export class Worker {
         this.update(job.id, 'downloading', {result: stored, retry_count: 0, next_attempt: 0});
         job = this.store.job(job.id);
       } else {
-        const detail = await this.answerDetail(response);
+        const detail = await this.answerDetail(response, key);
         await this.retainReceipt(job.id, {...receipt, detail}).catch(() => {});
         const said = detail ? `: ${detail}` : '';
         if (response.status === 401)
@@ -301,7 +326,7 @@ export class Worker {
         if (response.status === 429)
           return this.failReleased(
             job.id,
-            `Fish refused the request: too many requests at once on this account (HTTP 429${said}). Nothing was synthesized or charged; retake the line or generate it again shortly.`,
+            `Fish refused the request: too many requests at once on this account (HTTP 429${said}). Fish documents this as a rejected request, so its reservation is released; retake the line or generate it again shortly.`,
           );
         // 3xx (never followed), other 4xx and 5xx: not documented as unbilled, so a person decides.
         return this.review(
@@ -348,14 +373,27 @@ export class Worker {
           {id: '1', speaker: 'Fish cast', text: finished.text ?? args.text, start: 0, end: metadata.duration, gain: 1},
         ],
       },
-      billed = fishBilledBytes(args, fishBilledFields(FISH_API_TTS_SCHEMA)),
-      charged = billed * (this.store.fishPvcVoices().has(fishVoiceOf(args)) ? 2 : 1);
-    (this.runOwnership ?? this.ownership)(() =>
-      this.store.db.transaction(() => {
-        this.store.update(job.id, 'succeeded', {result: {project}, retry_count: 0, next_attempt: 0, error: ''});
-        this.store.settleFish(job.id, charged);
-      })(),
-    );
+      billedFields = fishBilledFields(FISH_API_TTS_SCHEMA),
+      billed = fishBilledBytes(args, billedFields),
+      // The ×2 foreign-PVC basis is the one the job was reserved with (a voice classified later changes nothing),
+      // and the charge never exceeds the reservation the owner's limits approved.
+      reservedAsPvc = job.reserved >= fishCallEstimate(args, {billedFields, pvc: true}),
+      charged = Math.min(billed * (reservedAsPvc ? 2 : 1), job.reserved);
+    try {
+      (this.runOwnership ?? this.ownership)(() =>
+        this.store.db.transaction(() => {
+          this.store.update(job.id, 'succeeded', {result: {project}, retry_count: 0, next_attempt: 0, error: ''});
+          this.store.settleFish(job.id, charged);
+        })(),
+      );
+    } catch (error) {
+      // Paid audio that could not be published stays for a person, with its download and reservation kept.
+      guard(() => {});
+      return this.review(
+        job.id,
+        `Fish’s audio for this line is stored (${job.id}.download) but could not be published: ${String(error).slice(0, 300)}`,
+      );
+    }
     this.onSucceeded?.(job.id);
     await rm(raw, {force: true}).catch(logFailure('Could not remove a processed download.', {task: job.id}));
   }
@@ -523,7 +561,14 @@ export class Worker {
         const retries = current.retry_count + 1;
         this.update(
           job.id,
-          current.status === 'submitting' ? 'needs_review' : recoverable && retries <= 5 ? current.status : 'failed',
+          current.status === 'submitting'
+            ? 'needs_review'
+            : recoverable && retries <= 5
+              ? current.status
+              : // DEV-42: a downloaded API line is paid for; a person decides rather than the line failing.
+                this.isApiJob(current) && current.status === 'downloading'
+                ? 'needs_review'
+                : 'failed',
           {
             error: String(error),
             retry_count: retries,
