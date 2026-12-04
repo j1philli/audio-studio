@@ -19,6 +19,10 @@ import {packDocument, unpackDocument} from '../studio/document-codec';
 import {emptyReview} from '../studio/review';
 
 const RATE = 44100;
+// Setup makes four tones and each test renders several mixes through ffmpeg (gap 10 renders seven). Under
+// heavy load from other work these took 7–9 s, past bun’s 5 s default. The limit is about load, not
+// correctness: every sample check still applies.
+const RENDER_TIMEOUT = 30_000;
 let fishCalls = 0;
 const fish = {
   tools: async () => [
@@ -250,7 +254,7 @@ beforeAll(async () => {
   scripted = layout(b.id, {id: show.id, name: show.name}, xfadeLines(' | crossfade 2'));
   loop = {episode: a.id, project: loopProject, version: await publish(a.id, loopProject, 'r4a-loop')};
   plain = {episode: b.id, project: plainProject, version: await publish(b.id, plainProject, 'r4a-plain')};
-});
+}, RENDER_TIMEOUT);
 afterAll(async () => {
   await app.renders.stop();
   await app.closeMcp();
@@ -259,112 +263,124 @@ afterAll(async () => {
   rmSync(fixtures, {recursive: true, force: true});
 });
 
-test('gap 7: Pod Bot’s loop fix, then dips on the moved and split pieces, render where the clip-relative times say', async () => {
-  const used = app.store.used(),
-    fix = [
-      {kind: 'timing', clip: '10', start: 3.75, sourceStart: 0, sourceEnd: 3},
-      {kind: 'timing', clip: '11', start: 6.5, sourceStart: 0, sourceEnd: 4},
-      {kind: 'split', clip: '11', at: 8.5},
-    ],
-    fixed = await branch(loop.version, 'loop-fix', fix),
-    dipped = await branch(fixed.version, 'loop-dips', [
-      {
-        kind: 'automation',
-        clip: '11',
-        automation: [
-          {at: 0.5, gainDb: -6, ramp: 0},
-          {at: 1, gainDb: 0, ramp: 0},
-        ],
-      },
-      {
-        kind: 'automation',
-        clip: '13',
-        automation: [
-          {at: 0.5, gainDb: -8, ramp: 0.5},
-          {at: 1.5, gainDb: 0, ramp: 0.5},
-        ],
-      },
-    ]),
-    before = (await rendered({versionId: fixed.version})).samples,
-    after = (await rendered({versionId: dipped.version})).samples;
-  // The service render equals the app kernel every 50 ms (away from clip edges).
-  for (let t = 0.025; t < dipped.project.duration - 0.05; t += 0.05)
-    expect(Math.abs(value(after, t) - appLevel(dipped.project, t))).toBeLessThan(2e-3);
-  // Clip 11 (moved to 6.5 s) dips 7.0–7.5 s, under line 5 (0.2); clip 13 (split at 8.5 s) ramps back from −8 dB
-  // over 10–10.5 s, in a pause.
-  expect((value(after, 7.25) - 0.2) / (value(before, 7.25) - 0.2)).toBeCloseTo(dbToGain(-6), 2);
-  expect(value(after, 6.9)).toBe(value(before, 6.9));
-  expect(value(after, 10.25) / value(before, 10.25)).toBeCloseTo(dbToGain(-4), 2);
-  // Read back: the stored points are on the clip's clock (the offset added), as get_sync_version says.
-  const read = (await call('get_sync_version', {version: dipped.version})).structuredContent,
-    eleven = read.clips.find((c: {id: string}) => c.id === '11');
-  expect(eleven.mix.clock.offset).toBe(7.5);
-  expect(eleven.mix.automation[0].at).toBe(8);
-  expect(fishCalls).toBe(0);
-  expect(app.store.used()).toBe(used);
-});
+test(
+  'gap 7: Pod Bot’s loop fix, then dips on the moved and split pieces, render where the clip-relative times say',
+  async () => {
+    const used = app.store.used(),
+      fix = [
+        {kind: 'timing', clip: '10', start: 3.75, sourceStart: 0, sourceEnd: 3},
+        {kind: 'timing', clip: '11', start: 6.5, sourceStart: 0, sourceEnd: 4},
+        {kind: 'split', clip: '11', at: 8.5},
+      ],
+      fixed = await branch(loop.version, 'loop-fix', fix),
+      dipped = await branch(fixed.version, 'loop-dips', [
+        {
+          kind: 'automation',
+          clip: '11',
+          automation: [
+            {at: 0.5, gainDb: -6, ramp: 0},
+            {at: 1, gainDb: 0, ramp: 0},
+          ],
+        },
+        {
+          kind: 'automation',
+          clip: '13',
+          automation: [
+            {at: 0.5, gainDb: -8, ramp: 0.5},
+            {at: 1.5, gainDb: 0, ramp: 0.5},
+          ],
+        },
+      ]),
+      before = (await rendered({versionId: fixed.version})).samples,
+      after = (await rendered({versionId: dipped.version})).samples;
+    // The service render equals the app kernel every 50 ms (away from clip edges).
+    for (let t = 0.025; t < dipped.project.duration - 0.05; t += 0.05)
+      expect(Math.abs(value(after, t) - appLevel(dipped.project, t))).toBeLessThan(2e-3);
+    // Clip 11 (moved to 6.5 s) dips 7.0–7.5 s, under line 5 (0.2); clip 13 (split at 8.5 s) ramps back from −8 dB
+    // over 10–10.5 s, in a pause.
+    expect((value(after, 7.25) - 0.2) / (value(before, 7.25) - 0.2)).toBeCloseTo(dbToGain(-6), 2);
+    expect(value(after, 6.9)).toBe(value(before, 6.9));
+    expect(value(after, 10.25) / value(before, 10.25)).toBeCloseTo(dbToGain(-4), 2);
+    // Read back: the stored points are on the clip's clock (the offset added), as get_sync_version says.
+    const read = (await call('get_sync_version', {version: dipped.version})).structuredContent,
+      eleven = read.clips.find((c: {id: string}) => c.id === '11');
+    expect(eleven.mix.clock.offset).toBe(7.5);
+    expect(eleven.mix.automation[0].at).toBe(8);
+    expect(fishCalls).toBe(0);
+    expect(app.store.used()).toBe(used);
+  },
+  RENDER_TIMEOUT,
+);
 
-test('gap 10: one master operation (or masterGainDb on the render) equals cutting every clip, before the guard', async () => {
-  const used = app.store.used(),
-    mastered = await branch(loop.version, 'headroom-master', [{kind: 'master', gainDb: -6}]),
-    perClip = await branch(
-      loop.version,
-      'headroom-clips',
-      loop.project.segments.map(s => ({kind: 'gain', clip: s.id, gain: s.gain * dbToGain(-6)})),
-    ),
-    unity = await rendered({versionId: loop.version}),
-    master = await rendered({versionId: mastered.version}),
-    clips = await rendered({versionId: perClip.version}),
-    option = await rendered({versionId: loop.version, masterGainDb: -6});
-  expect(mastered.project.master).toEqual({gainDb: -6});
-  let worst = 0;
-  for (let i = 0; i < master.samples.length; i += 97)
-    worst = Math.max(worst, Math.abs(master.samples[i] - clips.samples[i]));
-  expect(worst).toBeLessThanOrEqual(1);
-  // The render option and the master operation make the same plan, so the same cached render.
-  expect(option.renderId).toBe(master.renderId);
-  expect(value(master.samples, 0.5)).toBeCloseTo(value(unity.samples, 0.5) * dbToGain(-6), 3);
-  const read = (await call('get_sync_version', {version: mastered.version})).structuredContent;
-  expect(read.project.masterGainDb).toBe(-6);
-  // The render option adds to the branch's master; the total must stay within −24…+12 dB.
-  const louder = await rendered({versionId: mastered.version, masterGainDb: 6});
-  expect(louder.samples).toEqual(unity.samples);
-  const tooQuiet = await call('render_episode_mix', {versionId: mastered.version, format: 'wav', masterGainDb: -20});
-  expect(tooQuiet.isError).toBe(true);
-  expect(tooQuiet.structuredContent.code).toBe('invalid_master_gain');
-  // +12 dB on the master pushes the sum past full scale: the guard softens it (limited), it never wraps.
-  const hot = await rendered({versionId: loop.version, masterGainDb: 12});
-  expect(hot.limited).toBeGreaterThan(0);
-  const bad = await call('propose_sync_edits', {
-    baseVersion: loop.version,
-    requestKey: 'bad-master',
-    device: crypto.randomUUID(),
-    label: 'Too loud',
-    operations: [{kind: 'master', gainDb: 13}],
-  });
-  expect(bad.isError).toBe(true);
-  expect(fishCalls).toBe(0);
-  expect(app.store.used()).toBe(used);
-});
+test(
+  'gap 10: one master operation (or masterGainDb on the render) equals cutting every clip, before the guard',
+  async () => {
+    const used = app.store.used(),
+      mastered = await branch(loop.version, 'headroom-master', [{kind: 'master', gainDb: -6}]),
+      perClip = await branch(
+        loop.version,
+        'headroom-clips',
+        loop.project.segments.map(s => ({kind: 'gain', clip: s.id, gain: s.gain * dbToGain(-6)})),
+      ),
+      unity = await rendered({versionId: loop.version}),
+      master = await rendered({versionId: mastered.version}),
+      clips = await rendered({versionId: perClip.version}),
+      option = await rendered({versionId: loop.version, masterGainDb: -6});
+    expect(mastered.project.master).toEqual({gainDb: -6});
+    let worst = 0;
+    for (let i = 0; i < master.samples.length; i += 97)
+      worst = Math.max(worst, Math.abs(master.samples[i] - clips.samples[i]));
+    expect(worst).toBeLessThanOrEqual(1);
+    // The render option and the master operation make the same plan, so the same cached render.
+    expect(option.renderId).toBe(master.renderId);
+    expect(value(master.samples, 0.5)).toBeCloseTo(value(unity.samples, 0.5) * dbToGain(-6), 3);
+    const read = (await call('get_sync_version', {version: mastered.version})).structuredContent;
+    expect(read.project.masterGainDb).toBe(-6);
+    // The render option adds to the branch's master; the total must stay within −24…+12 dB.
+    const louder = await rendered({versionId: mastered.version, masterGainDb: 6});
+    expect(louder.samples).toEqual(unity.samples);
+    const tooQuiet = await call('render_episode_mix', {versionId: mastered.version, format: 'wav', masterGainDb: -20});
+    expect(tooQuiet.isError).toBe(true);
+    expect(tooQuiet.structuredContent.code).toBe('invalid_master_gain');
+    // +12 dB on the master pushes the sum past full scale: the guard softens it (limited), it never wraps.
+    const hot = await rendered({versionId: loop.version, masterGainDb: 12});
+    expect(hot.limited).toBeGreaterThan(0);
+    const bad = await call('propose_sync_edits', {
+      baseVersion: loop.version,
+      requestKey: 'bad-master',
+      device: crypto.randomUUID(),
+      label: 'Too loud',
+      operations: [{kind: 'master', gainDb: 13}],
+    });
+    expect(bad.isError).toBe(true);
+    expect(fishCalls).toBe(0);
+    expect(app.store.used()).toBe(used);
+  },
+  RENDER_TIMEOUT,
+);
 
-test('a crossfade edit after generation renders exactly as the script’s crossfade 2', async () => {
-  const bed = plain.project.segments.find(s => s.assetId === LONG)!.id,
-    other = plain.project.segments.find(s => s.assetId === OTHER)!.id,
-    edited = await branch(plain.version, 'crossfade', [{kind: 'crossfade', from: bed, to: other, seconds: 2}]),
-    after = (await rendered({versionId: edited.version})).samples;
-  expect(edited.project.segments).toEqual(scripted.segments);
-  for (let t = 0.025; t < scripted.duration - 0.05; t += 0.05)
-    expect(Math.abs(value(after, t) - appLevel(scripted, t))).toBeLessThan(2e-3);
-  // In the 3.5–5.5 s crossfade, in a pause (4.6 s): both beds on equal-power sines.
-  const fade = (x: number) => Math.sin((x * Math.PI) / 2);
-  expect(value(after, 4.6)).toBeCloseTo(0.1 * (fade(0.9 / 2) + fade(1.1 / 2)), 3);
-  const refused = await call('propose_sync_edits', {
-    baseVersion: plain.version,
-    requestKey: 'bad-crossfade',
-    device: crypto.randomUUID(),
-    label: 'Bad',
-    operations: [{kind: 'crossfade', from: other, to: bed, seconds: 2}],
-  });
-  expect(refused.structuredContent.error).toContain('must start before');
-  expect(fishCalls).toBe(0);
-});
+test(
+  'a crossfade edit after generation renders exactly as the script’s crossfade 2',
+  async () => {
+    const bed = plain.project.segments.find(s => s.assetId === LONG)!.id,
+      other = plain.project.segments.find(s => s.assetId === OTHER)!.id,
+      edited = await branch(plain.version, 'crossfade', [{kind: 'crossfade', from: bed, to: other, seconds: 2}]),
+      after = (await rendered({versionId: edited.version})).samples;
+    expect(edited.project.segments).toEqual(scripted.segments);
+    for (let t = 0.025; t < scripted.duration - 0.05; t += 0.05)
+      expect(Math.abs(value(after, t) - appLevel(scripted, t))).toBeLessThan(2e-3);
+    // In the 3.5–5.5 s crossfade, in a pause (4.6 s): both beds on equal-power sines.
+    const fade = (x: number) => Math.sin((x * Math.PI) / 2);
+    expect(value(after, 4.6)).toBeCloseTo(0.1 * (fade(0.9 / 2) + fade(1.1 / 2)), 3);
+    const refused = await call('propose_sync_edits', {
+      baseVersion: plain.version,
+      requestKey: 'bad-crossfade',
+      device: crypto.randomUUID(),
+      label: 'Bad',
+      operations: [{kind: 'crossfade', from: other, to: bed, seconds: 2}],
+    });
+    expect(refused.structuredContent.error).toContain('must start before');
+    expect(fishCalls).toBe(0);
+  },
+  RENDER_TIMEOUT,
+);
