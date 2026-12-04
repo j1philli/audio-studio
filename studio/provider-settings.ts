@@ -56,10 +56,7 @@ export function providerRow(p: any, now: number) {
     // DEV-42: Fish's HTTP API path. A service without it sends none of these, which hides the API card.
     fishProvider: p.provider === 'fish' && (p.fishProvider === 'mcp' || p.fishProvider === 'api') ? p.fishProvider : '',
     apiKeyConfigured: p.provider === 'fish' && p.apiKeyConfigured === true,
-    apiKeySource:
-      p.provider === 'fish' && (p.apiKeySource === 'settings' || p.apiKeySource === 'environment')
-        ? p.apiKeySource
-        : '',
+    apiKeySource: p.provider === 'fish' && (p.apiKeySource === 'ui' || p.apiKeySource === 'env') ? p.apiKeySource : '',
     apiKeyError: p.provider === 'fish' && typeof p.apiKeyError === 'string' ? p.apiKeyError : '',
   };
 }

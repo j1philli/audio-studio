@@ -60,7 +60,7 @@ const fish = {
   limitChangedBy: 'Josh’s Mac',
   fishProvider: 'api',
   apiKeyConfigured: true,
-  apiKeySource: 'settings',
+  apiKeySource: 'ui',
   apiKeyError: '',
 };
 const openai = {
@@ -100,7 +100,7 @@ test('the provider rows carry exactly the view’s fields, with the Fish account
     limitChanged: 'Changed 1 hour ago on Josh’s Mac',
     fishProvider: 'api',
     apiKeyConfigured: true,
-    apiKeySource: 'settings',
+    apiKeySource: 'ui',
     apiKeyError: '',
   });
   expect(settings.providers.find((p: any) => p.provider === 'openai')).toMatchObject({

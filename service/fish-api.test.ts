@@ -6,6 +6,7 @@ import {existsSync, mkdtempSync, readdirSync, readFileSync, rmSync} from 'node:f
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {createService} from './server';
+import {setLogSink} from './log';
 import {FISH_API_TTS_SCHEMA, FISH_TTS_URL, FishApi, fishApiKey, fishApiRequest} from './fish-api';
 import {speechArguments} from '../studio/script';
 
@@ -120,11 +121,11 @@ function setup(options: {envKey?: string; mcpDictionary?: boolean} = {}) {
     if (!r.isError) throw new Error(`${name} was not refused`);
     return r.structuredContent;
   };
-  const request = async (path: string, body?: unknown) => {
+  const request = async (path: string, body?: unknown, token = 'api-owner') => {
     const response = await app.fetch(
       new Request('http://127.0.0.1:4330' + path, {
         method: body === undefined ? 'GET' : 'POST',
-        headers: {Authorization: 'Bearer api-owner', 'Content-Type': 'application/json'},
+        headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'},
         ...(body === undefined ? {} : {body: JSON.stringify(body)}),
       }),
     );
@@ -627,11 +628,11 @@ test('the owner saves the API key sealed; it wins over the environment, is never
   try {
     let fish = await t.fishEntry();
     expect(fish.apiKeyConfigured).toBe(true);
-    expect(fish.apiKeySource).toBe('environment');
+    expect(fish.apiKeySource).toBe('env');
     const saved = await t.settings({key: {action: 'replace', value: 'test-fish-api-key-0002'}});
     expect(JSON.stringify(saved)).not.toContain('test-fish-api-key');
     fish = await t.fishEntry();
-    expect(fish.apiKeySource).toBe('settings');
+    expect(fish.apiKeySource).toBe('ui');
     expect(JSON.stringify(fish)).not.toContain('test-fish-api-key');
     // Sealed at rest: the settings row holds no plain key.
     const rows = t.app.store.db.query('SELECT * FROM settings').all();
@@ -649,7 +650,7 @@ test('the owner saves the API key sealed; it wins over the environment, is never
     // Removing it falls back to the environment's key.
     await t.settings({key: {action: 'remove'}});
     fish = await t.fishEntry();
-    expect(fish.apiKeySource).toBe('environment');
+    expect(fish.apiKeySource).toBe('env');
     expect(fish.apiKeyConfigured).toBe(true);
   } finally {
     await t.close();
@@ -905,3 +906,72 @@ test('the path is the show’s setting: a voice or take option cannot set fish_p
   const member = {name: 'Narrator', voiceId: 'v', personality: '', options: {fish_path: 'mcp'}} as any;
   expect(() => speechArguments('Hi.', member, FISH_API_TTS_SCHEMA, [], null)).toThrow('save_show fishProvider');
 });
+
+test('the Settings key is write-only, sealed at rest, owner-only, and never in a response, log or error', async () => {
+  const FAKE = 'test-fake-key-not-real',
+    ENV = 'test-fake-env-key-not-real',
+    lines: string[] = [];
+  const restore = setLogSink(line => lines.push(line));
+  const t = setup({envKey: ENV});
+  const everywhere = (text: string) => [text, retained(t), lines.join('\n')].join('\n');
+  try {
+    const seen: string[] = [];
+    const save = async (body: Record<string, unknown>, token?: string) => {
+      const fish = await t.fishEntry();
+      const r = await t.request(
+        '/v1/providers/settings',
+        {expectedRevision: t.app.providerConfig.revision(), provider: 'fish', cap: fish.cap, ...body},
+        token,
+      );
+      seen.push(JSON.stringify(r.body));
+      return r;
+    };
+    // Env only: the env key is in use.
+    expect((await t.fishEntry()).apiKeySource).toBe('env');
+
+    // Owner saves a key: sealed (the settings row holds an envelope, not the key), and it wins over env.
+    expect((await save({key: {action: 'replace', value: FAKE}})).status).toBe(200);
+    const fish = await t.fishEntry();
+    seen.push(JSON.stringify(fish));
+    expect(fish).toMatchObject({apiKeyConfigured: true, apiKeySource: 'ui', apiKeyError: ''});
+    const sealed = t.app.store.db
+      .query("SELECT value FROM settings WHERE key='provider.credential:fish-api'")
+      .get() as {
+      value: string;
+    };
+    expect(sealed.value).toBeTruthy();
+    expect(sealed.value.includes(FAKE)).toBe(false);
+    expect(t.app.providerConfig.fishApiKey()).toBe(FAKE);
+    const caps = await t.ok('get_provider_capabilities', {provider: 'fish'});
+    seen.push(JSON.stringify(caps));
+    expect(caps).toMatchObject({apiKeyConfigured: true, apiKeySource: 'ui'});
+
+    // An agent can't change it (or the path), and nothing it can call returns it.
+    const agent = t.app.agentTokens.issue({label: 'Pod Bot', scopes: ['read', 'propose', 'generate'], days: 1});
+    expect((await save({key: {action: 'replace', value: 'test-fake-agent-key'}}, agent.token)).status).toBe(403);
+    expect((await save({key: {action: 'keep'}, fishProvider: 'api'}, agent.token)).status).toBe(403);
+    expect((await t.request('/v1/providers', undefined, agent.token)).status).toBe(403);
+    expect(t.app.providerConfig.fishApiKey()).toBe(FAKE);
+    expect((await t.fishEntry()).fishProvider).toBe('mcp');
+
+    // A malformed replacement is refused without echoing it, and the saved key stays.
+    const bad = await save({key: {action: 'replace', value: `${FAKE} with space`}});
+    expect(bad.status).toBe(400);
+    expect(JSON.stringify(bad.body).includes(FAKE)).toBe(false);
+    expect(t.app.providerConfig.fishApiKey()).toBe(FAKE);
+
+    // Replace, then remove: removal falls back to the env key.
+    expect((await save({key: {action: 'replace', value: `${FAKE}-2`}})).status).toBe(200);
+    expect(t.app.providerConfig.fishApiKey()).toBe(`${FAKE}-2`);
+    expect((await save({key: {action: 'remove'}})).status).toBe(200);
+    expect(t.app.providerConfig.fishApiKey()).toBe(ENV);
+    expect((await t.fishEntry()).apiKeySource).toBe('env');
+
+    // Never anywhere: responses, the database and files, or the log.
+    const all = everywhere(seen.join('\n'));
+    for (const key of [FAKE, `${FAKE}-2`, ENV]) expect([key, all.includes(key)]).toEqual([key, false]);
+  } finally {
+    restore();
+    await t.close();
+  }
+}, 30000);

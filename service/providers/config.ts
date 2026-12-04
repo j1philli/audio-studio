@@ -109,9 +109,10 @@ export class ProviderConfig {
       );
     return parsed.data;
   }
-  private fishApiKeySource(): 'settings' | 'environment' | null {
-    if (this.store.get<unknown>(FISH_API_PURPOSE) !== undefined) return 'settings';
-    return this.environment.fishApi ? 'environment' : null;
+  /** Where the key in use comes from: `ui` (saved in Settings, sealed), `env` (AUDIO_STUDIO_FISH_API_KEY) or null. */
+  private fishApiKeySource(): 'ui' | 'env' | null {
+    if (this.store.get<unknown>(FISH_API_PURPOSE) !== undefined) return 'ui';
+    return this.environment.fishApi ? 'env' : null;
   }
   revision() {
     return this.store.get<number>('provider.configuration-revision') ?? 0;

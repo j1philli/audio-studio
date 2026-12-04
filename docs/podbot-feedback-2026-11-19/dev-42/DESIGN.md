@@ -41,7 +41,7 @@
 ### The API key (scope added Dec 4: Settings UI)
 - **Sources:** a key the owner saves in Settings wins. Otherwise the service reads `AUDIO_STUDIO_FISH_API_KEY`.
 - **Storage:** the saved key is sealed with the service's credential key (`Credentials`, purpose `provider.credential:fish-api`), like the OpenAI and xAI keys. It is never returned by any route, tool, receipt or log.
-- **Reporting:** `GET /v1/providers` (fish) and `get_provider_capabilities` report `apiKeyConfigured`, `apiKeySource` (`settings` or `environment`) and `apiKeyError`. This lets the owner check the key without a Fish call.
+- **Reporting:** `GET /v1/providers` (fish) and `get_provider_capabilities` report `apiKeyConfigured`, `apiKeySource` (`ui` for a key saved in Settings, `env` for the environment variable, or null) and `apiKeyError`. This lets the owner check the key without a Fish call.
 - **Who can change it:** only the owner, through `POST /v1/providers/settings` with `provider: "fish"` and `key: keep | remove | replace`. This is the same owner-only route as the limit; agents get 403. A malformed key (whitespace or control characters) is refused.
 - **App:** Settings › Providers › Fish Audio has a new **HTTP API** card. It appears only when the service reports `fishProvider`, so an older service hides it.
   - **Path picker:** "Send voices through": Fish connection or HTTP API.
@@ -49,7 +49,10 @@
   - **Key field:** a write-only "New key" password field ("Unchanged" when one is saved), cleared after a save and when leaving Settings.
   - **Buttons:** Save, and "Remove saved key".
   - **Warning:** choosing HTTP API with no key says Fish voices will be refused, not sent another way.
+  - **Check key:** re-reads the key's status on the service (format and whether it can be opened); it never calls Fish.
+  - **Footer:** the key is used only when voices go through the HTTP API.
   - **Limit card:** its Save always keeps the key and path. "Remove saved key" keeps the saved path (it sends none), and waits for the form to load.
+- **Web console** (the service's own page at the service address, owner session): a "Fish HTTP API" section with the same path picker, a write-only key field, Save, Check key and Remove saved key. It needs no app release.
 - **Options:** `fish_path` is refused as a voice or take option, like `pronunciation_dictionary`.
 
 ### Rollback to 0.16.1 (corrects D11)
