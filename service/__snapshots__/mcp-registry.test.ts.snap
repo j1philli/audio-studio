@@ -2058,6 +2058,21 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                     ],
                     "description": "DEV-41: the pronunciation dictionary {id, version} this job sent Fish (jobs.args.pronunciation_dictionary); null when none was sent or there is no job. verified is always false: Fish skips an id or version it cannot resolve and still returns audio.",
                   },
+                  "fishProvider": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "mcp",
+                          "api",
+                        ],
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "DEV-42: the Fish path this job was submitted on (jobs.args.fish_path): "api" for Fish’s HTTP API, "mcp" for the subscription connection; null when there is no Fish job.",
+                  },
                   "heldReason": {
                     "anyOf": [
                       {
@@ -3505,7 +3520,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "List a provider’s models, operations and the exact input schema for each. Call this before queue_provider_task (openai/xai) or search_fish_voices (fish). Fish schemas come live from the connected Fish service; an \`error\` explains a missing connection. For fish, directions lists each live model’s retake direction support {model, mode, inlineTags, pairedTags, example}: mode instructions takes a freeform direction, inline only [tags] (computed from the live schema’s instructions field, so a model that gains one upgrades by itself). A connected key never overrides the owner’s spending limits.",
+    "description": "List a provider’s models, operations and the exact input schema for each. Call this before queue_provider_task (openai/xai) or search_fish_voices (fish). Fish schemas come live from the connected Fish service; an \`error\` explains a missing connection. For fish it also reports fishProvider (the owner’s global path, "mcp" or "api"; a show’s save_show fishProvider overrides it), apiKeyConfigured (whether a Fish HTTP API key is set; the key itself is never shown) and api {url, modelHeader, models, defaultModel, schema, billing}: Fish’s HTTP API, which needs no MCP connection. For fish, directions lists each live model’s retake direction support {model, mode, inlineTags, pairedTags, example}: mode instructions takes a freeform direction, inline only [tags] (computed from the live schema’s instructions field, so a model that gains one upgrades by itself). A connected key never overrides the owner’s spending limits.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5782,6 +5797,21 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                     ],
                     "description": "DEV-41: the pronunciation dictionary {id, version} this job sent Fish (jobs.args.pronunciation_dictionary); null when none was sent or there is no job. verified is always false: Fish skips an id or version it cannot resolve and still returns audio.",
                   },
+                  "fishProvider": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "mcp",
+                          "api",
+                        ],
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "DEV-42: the Fish path this job was submitted on (jobs.args.fish_path): "api" for Fish’s HTTP API, "mcp" for the subscription connection; null when there is no Fish job.",
+                  },
                   "id": {
                     "type": "string",
                   },
@@ -6673,6 +6703,22 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                       "low",
                       "normal",
                       "balanced",
+                    ],
+                    "type": "string",
+                  },
+                  "fishProvider": {
+                    "description": "DEV-42: this show’s own Fish path override; absent means the owner’s global setting.",
+                    "enum": [
+                      "mcp",
+                      "api",
+                    ],
+                    "type": "string",
+                  },
+                  "fishProviderEffective": {
+                    "description": "DEV-42: the Fish path this show’s quotes, lines and retakes use now: fishProvider, else the owner’s global setting (get_provider_capabilities fish fishProvider).",
+                    "enum": [
+                      "mcp",
+                      "api",
                     ],
                     "type": "string",
                   },
@@ -10353,7 +10399,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     },
   },
   {
-    "description": "Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. musicReuseWindow (0–20, default 1; 0 turns it off) is how many previous episodes of the show the recently used music guard checks (musicReuse in lint_script_markup, prepare_episode, get_episode and quote_episode); omit to keep, null restores the default. fishDictionary {id, version, covered, label?} attaches a Fish pronunciation dictionary to the show: every Fish quote, line and retake of every episode of the show then sends pronunciation_dictionary: [{id, version}] (read when each call is made, like the picks; episodes keep no copy). version must be the version ID Fish shows when you copy a version, never its display number (V1) or "latest": Fish has no implicit latest, and it silently skips an id or version it cannot resolve while still returning audio, so a take that succeeds does not prove the dictionary was applied. covered lists the keys the version defines (the service cannot read a version’s rules back from Fish; send the list you published, and replace it when you pin a new version). On Fish lines a show pick whose term equals a covered key (ignoring case) is not applied: the name is sent as written so the dictionary’s key matches (Teferi, not Tehfairee); picks for other names still respell as before, and OpenAI and xAI lines keep every pick. The markup lint does not ask for a pick for a covered name on a Fish line. Each line (get_episode lines[].fishDictionary) and take (list_line_takes takes[].fishDictionary) reports the {id, version, verified: false} it was sent with (jobs.args.pronunciation_dictionary), else null; list_stale_pronunciations lists audio sent with another version, or with a respelling of a now-covered name. Attaching or changing the dictionary changes every Fish line’s arguments, so earlier takes are no longer reused and cached quotes no longer match. fishLatency (low, normal or balanced) is sent as latency with every Fish line (a voice’s own latency option wins). Omit either to keep it; null removes it, and with neither set Fish requests are exactly as before. If Fish’s live text_to_speech schema (get_provider_capabilities, provider fish) has no pronunciation_dictionary (or latency) field, saving one is refused when the schema is known, and quote_episode, generate_episode and request_line_retake refuse with code fish_dictionary_unsupported (or fish_latency_unsupported) before anything is quoted, reserved or queued. Inline dictionaries are not supported: pronunciation_dictionary is never a voice or take option. Returns the saved show. Deprecated but still accepted: \`id\` → use \`showId\`.",
+    "description": "Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. musicReuseWindow (0–20, default 1; 0 turns it off) is how many previous episodes of the show the recently used music guard checks (musicReuse in lint_script_markup, prepare_episode, get_episode and quote_episode); omit to keep, null restores the default. fishDictionary {id, version, covered, label?} attaches a Fish pronunciation dictionary to the show: every Fish quote, line and retake of every episode of the show then sends pronunciation_dictionary: [{id, version}] (read when each call is made, like the picks; episodes keep no copy). version must be the version ID Fish shows when you copy a version, never its display number (V1) or "latest": Fish has no implicit latest, and it silently skips an id or version it cannot resolve while still returning audio, so a take that succeeds does not prove the dictionary was applied. covered lists the keys the version defines (the service cannot read a version’s rules back from Fish; send the list you published, and replace it when you pin a new version). On Fish lines a show pick whose term equals a covered key (ignoring case) is not applied: the name is sent as written so the dictionary’s key matches (Teferi, not Tehfairee); picks for other names still respell as before, and OpenAI and xAI lines keep every pick. The markup lint does not ask for a pick for a covered name on a Fish line. Each line (get_episode lines[].fishDictionary) and take (list_line_takes takes[].fishDictionary) reports the {id, version, verified: false} it was sent with (jobs.args.pronunciation_dictionary), else null; list_stale_pronunciations lists audio sent with another version, or with a respelling of a now-covered name. Attaching or changing the dictionary changes every Fish line’s arguments, so earlier takes are no longer reused and cached quotes no longer match. fishLatency (low, normal or balanced) is sent as latency with every Fish line (a voice’s own latency option wins). Omit either to keep it; null removes it, and with neither set Fish requests are exactly as before. If Fish’s live text_to_speech schema (get_provider_capabilities, provider fish) has no pronunciation_dictionary (or latency) field, saving one is refused when the schema is known, and quote_episode, generate_episode and request_line_retake refuse with code fish_dictionary_unsupported (or fish_latency_unsupported) before anything is quoted, reserved or queued. Inline dictionaries are not supported: pronunciation_dictionary is never a voice or take option. DEV-42: fishProvider "api" (this show) or the owner’s global setting "api" sends the show’s Fish lines through Fish’s HTTP API (POST /v1/tts), which takes pronunciation_dictionary and latency, so a dictionary is accepted there and refused only on the MCP path; quotes on the API path are byte estimates (it has no free dry run), and an API show with no Fish API key configured is refused with code fish_api_key_missing before anything is quoted, reserved or queued (never sent over MCP instead). Each line and take reports fishProvider, the path its job used. The MTG Lore rules are IPA, which Fish applies on drama-3 only: give the show’s Fish voices model "drama-3" (the API path’s default when a voice names none). Returns the saved show. Deprecated but still accepted: \`id\` → use \`showId\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10545,6 +10591,21 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             },
           ],
           "description": "Fish latency for every Fish line (normal: best quality; balanced: less latency; low: least). Omit to keep; null removes it (not sent).",
+        },
+        "fishProvider": {
+          "anyOf": [
+            {
+              "enum": [
+                "mcp",
+                "api",
+              ],
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "DEV-42: this show’s Fish path: "mcp" (the Fish subscription connection) or "api" (Fish’s HTTP API, which sends fishDictionary). Omit to keep; null removes the override so the owner’s global setting applies.",
         },
         "musicLevel": {
           "anyOf": [

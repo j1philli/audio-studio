@@ -16,6 +16,14 @@ import type {CreativeApi} from './creative-api';
 import {Conflict, DomainError, Invalid, NotFound} from './errors';
 import {directionSupport} from '../studio/model-capabilities';
 import {fishModelChoices} from '../studio/script';
+import {
+  FISH_API_DEFAULT_MODEL,
+  FISH_API_MODELS,
+  FISH_API_TTS_SCHEMA,
+  FISH_PATH_KEY,
+  FISH_TTS_URL,
+  globalFishPath,
+} from './fish-api';
 
 /** Nudges background work after a mutation: `jobs` = Fish jobs and provider tasks (default), `provider`, or `voices`. Failures are logged. */
 export type Kick = (target?: 'jobs' | 'provider' | 'voices') => void;
@@ -179,13 +187,41 @@ export class ProviderTasks {
       );
     return file;
   }
+  /**
+   * DEV-42: the Fish path settings and Fish's HTTP API, reported whether or not the MCP connection answers.
+   * Never the key: only whether one is configured, and where it comes from.
+   */
+  private fishApiCapabilities() {
+    const fish = this.deps.config.status().providers.find(p => p.provider === 'fish') as
+      | {apiKeyConfigured?: boolean; apiKeySource?: string | null; apiKeyError?: string}
+      | undefined;
+    return {
+      fishProvider: globalFishPath(this.deps.production.store),
+      apiKeyConfigured: fish?.apiKeyConfigured ?? false,
+      apiKeySource: fish?.apiKeySource ?? null,
+      ...(fish?.apiKeyError ? {apiKeyError: fish.apiKeyError} : {}),
+      api: {
+        url: FISH_TTS_URL,
+        modelHeader: 'model',
+        models: [...FISH_API_MODELS],
+        defaultModel: FISH_API_DEFAULT_MODEL,
+        schema: FISH_API_TTS_SCHEMA,
+        internalFields: [FISH_PATH_KEY],
+        billing:
+          'credits = UTF-8 bytes of the text sent (tags included). Fish bills its HTTP API in USD per million UTF-8 bytes; it has no free quote, so API quotes are estimates.',
+        note: 'A show uses the API when its save_show fishProvider is "api", else when the owner’s global setting is "api". The API path sends the show’s fishDictionary and fishLatency; it needs no MCP connection.',
+      },
+    };
+  }
   async capabilities(name: string) {
     if (name === 'fish') {
+      const pathInfo = this.fishApiCapabilities();
       try {
         const tools = await this.deps.fish.tools(),
           speech = tools.find(t => t.name === 'text_to_speech')?.inputSchema ?? null;
         return {
           provider: 'fish',
+          ...pathInfo,
           billingUnit: 'subscription credits',
           operations: tools.map(tool => ({
             ...tool,
@@ -199,6 +235,7 @@ export class ProviderTasks {
       } catch {
         return {
           provider: 'fish',
+          ...pathInfo,
           billingUnit: 'subscription credits',
           operations: [],
           error: 'Connect the Fish subscription to discover its live tools and model controls.',
@@ -262,6 +299,9 @@ export class TrialJobs {
     if (!key || key.length > 128) throw new Invalid('A request key is required.');
     if (/^(episode|retake):/.test(key))
       throw new Invalid('This request key prefix is reserved for episode production.');
+    // DEV-42: this owner-only legacy entry point always speaks over MCP; it never queues an API job.
+    if (Object.hasOwn(args, FISH_PATH_KEY))
+      throw new Invalid(`${FISH_PATH_KEY} is internal; this legacy tool always uses the Fish MCP connection.`);
     const schema = (await this.liveTool('text_to_speech', 'Fish text_to_speech tool unavailable.')).inputSchema;
     const validate = new Ajv({strict: false}).compile(schema);
     if (!validate(args))

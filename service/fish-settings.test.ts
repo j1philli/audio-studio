@@ -89,6 +89,11 @@ test('an existing install keeps the 10,000-credit Fish limit until the owner set
       limitChangedBy: null,
       account: null,
       accountError: '',
+      // DEV-42: the global Fish path (MCP until the owner chooses the API) and whether an API key is set.
+      fishProvider: 'mcp',
+      apiKeyConfigured: false,
+      apiKeySource: null,
+      apiKeyError: '',
     });
     expect((await t.request('/v1/status')).body.budget).toBe(10000);
     expect(t.app.store.fishLimit()).toBe(10000);
@@ -97,7 +102,7 @@ test('an existing install keeps the 10,000-credit Fish limit until the owner set
   }
 });
 
-test('Fish settings round-trip through the shared revision, refuse keys and bound the limit', async () => {
+test('Fish settings round-trip through the shared revision, refuse bad keys and bound the limit', async () => {
   const t = service();
   try {
     const saved = await t.request('/v1/providers/settings', {
@@ -124,9 +129,11 @@ test('Fish settings round-trip through the shared revision, refuse keys and boun
     });
     expect(stale.status).toBeGreaterThanOrEqual(400);
     expect(stale.body.error).toContain('changed on another device');
+    // DEV-42: Fish's key is now its optional HTTP API key (fish-api.test.ts covers saving it); a malformed
+    // key and an unknown path are still refused.
     for (const bad of [
-      {expectedRevision: 1, provider: 'fish', key: {action: 'replace', value: 'secret'}, cap: 1},
-      {expectedRevision: 1, provider: 'fish', key: {action: 'remove'}, cap: 1},
+      {expectedRevision: 1, provider: 'fish', key: {action: 'replace', value: 'two words'}, cap: 1},
+      {expectedRevision: 1, provider: 'fish', key: {action: 'keep'}, cap: 1, fishProvider: 'http'},
       {expectedRevision: 1, provider: 'fish', key: {action: 'keep'}, cap: 1000000001},
       {expectedRevision: 1, provider: 'fish', key: {action: 'keep'}, cap: -1},
       {expectedRevision: 1, provider: 'fish', key: {action: 'keep'}, cap: 1.5},

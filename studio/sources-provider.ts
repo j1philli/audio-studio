@@ -114,17 +114,24 @@ export const providerSources = {
       return refuse(e);
     }
   },
-  saveProviderSettings: async ([endpoint, token, revision, provider, keyAction, key, capText], store, storage) => {
+  saveProviderSettings: async (
+    [endpoint, token, revision, provider, keyAction, key, capText, fishProvider],
+    store,
+    storage,
+  ) => {
     try {
       if (!['fish', 'openai', 'xai'].includes(provider) || !['keep', 'remove', 'replace'].includes(keyAction))
         throw new Error('Choose a provider and key action.');
-      // Fish signs in on fish.audio, so it has no key to change, and its limit is in credits.
-      if (provider === 'fish' && keyAction !== 'keep') throw new Error('Fish Audio has no key to change.');
+      // Fish's key is its optional HTTP API key (DEV-42); its limit is in credits. `fishProvider` is the global
+      // path to save ("mcp" or "api"), or empty to leave it (a service without the API path takes neither).
+      if (fishProvider !== '' && (provider !== 'fish' || !['mcp', 'api'].includes(fishProvider)))
+        throw new Error('Choose how Fish voices are sent.');
       const status = await api(endpoint, '/v1/providers/settings', token, store, {
         expectedRevision: revision,
         provider,
         key: keyAction === 'replace' ? {action: keyAction, value: key} : {action: keyAction},
         cap: provider === 'fish' ? fishCredits(capText) : providerBudget(capText),
+        ...(fishProvider ? {fishProvider} : {}),
       });
       await saveProviderAvailability(storage, status);
       return {ok: true, error: ''};

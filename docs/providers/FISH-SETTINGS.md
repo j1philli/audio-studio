@@ -36,3 +36,12 @@ shows the real Fish account from the MCP tool `get_credit_balance`.
     time> on <device>" once the limit has changed.
   - **Usage**: Used, Reserved, Available under the limit.
 - Replace "trial credits" wording everywhere (e.g. the Draft Generate checklist's Fish row).
+
+## HTTP API path (DEV-42, MCP 0.17.0)
+
+Fish voices can go out through Fish's HTTP API (`POST https://api.fish.audio/v1/tts`) instead of the Fish MCP connection. Design and outcomes: [DEV-42 DESIGN.md](../podbot-feedback-2026-11-19/dev-42/DESIGN.md).
+
+- **Path:** the owner's global path is `fishProvider` (`mcp` by default) on `POST /v1/providers/settings` (`provider: "fish"`). A show's `save_show` `fishProvider` overrides it, and `null` clears the override.
+- **Key:** `key: {action: "replace", value}` seals a Fish API key with the service's credential key, and `remove` deletes it. A saved key wins over `AUDIO_STUDIO_FISH_API_KEY`. The key is never returned. The fish entry reports `apiKeyConfigured`, `apiKeySource` (`settings` or `environment`) and `apiKeyError`, so the key can be checked without a Fish call.
+- **App:** an **HTTP API** card under Connection, shown only when the service reports `fishProvider`. It holds the path picker, the key status, a write-only key field, Save and "Remove saved key". The limit card's Save never changes the key or path.
+- **No key:** an API show with no key is refused (`fish_api_key_missing`) on quote, generate and retake. It is never sent over MCP instead.

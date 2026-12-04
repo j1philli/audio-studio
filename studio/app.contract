@@ -2734,6 +2734,36 @@ component Studio
                     text fishDisconnectError role="alert" font="-exact-subheadline" color="ink.warning" testId=routeControl(e.id, top(nav).id, "provider-fish-disconnect-error")
                   footer
                     text (fishConnected ? "Reconnect if Fish Audio stops accepting requests. Disconnect signs your service out of Fish Audio; your takes and receipts stay." : "Opens fish.audio to approve access to your subscription. Generation then runs on your service, even while the app is closed.")
+                for p in providerSettings.providers.filter(p => p.provider == "fish" and p.fishProvider != "") key=p.provider
+                  section class=(hostCards ? HostCard : GroupedCard)
+                    header
+                      text "HTTP API"
+                    row
+                      text "Send voices through"
+                      select value=fishPath change=setFishPath aria-label="Send Fish voices through" testId=routeControl(e.id, top(nav).id, "provider-fish-path")
+                        option value="mcp"
+                          text "Fish connection"
+                        option value="api"
+                          text "HTTP API"
+                    row
+                      text "API key"
+                      text (p.apiKeyError != "" ? "Can’t be read" : not p.apiKeyConfigured ? "Not set" : p.apiKeySource == "environment" ? "Set on the server" : "Saved") color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "provider-fish-api-key-status")
+                    row
+                      text "New key"
+                      input id=routeControl(e.id, top(nav).id, "edit-provider-fish-api-key") type="password" value=providerKey input=setProviderKey placeholder=(p.apiKeySource == "settings" ? "Unchanged" : "Paste a key") aria-label="Fish API key" testId=routeControl(e.id, top(nav).id, "provider-fish-api-key")
+                    if p.apiKeyError != ""
+                      text p.apiKeyError role="alert" font="-exact-subheadline" color="ink.warning" testId=routeControl(e.id, top(nav).id, "provider-fish-api-key-error")
+                    if fishPath == "api" and not p.apiKeyConfigured and providerKey == ""
+                      text "Add a key before choosing the HTTP API: without one, Fish voices are refused, not sent another way." role="status" font="-exact-subheadline" color="ink.warning" testId=routeControl(e.id, top(nav).id, "provider-fish-api-needs-key")
+                    if providerError != "" and providerSaveFrom == "api" and not pending(providerSaved)
+                      text providerError role="alert" font="-exact-subheadline" color="ink.warning" testId=routeControl(e.id, top(nav).id, "provider-fish-api-error")
+                    button press=saveFishApi("save") disabled=(pending(providerSaved) or providerLoaded != `${providerName}-${providerSettings.revision}` or (providerKey == "" and fishPath == p.fishProvider)) class=RowAction testId=routeControl(e.id, top(nav).id, "save-provider-fish-api")
+                      text (pending(providerSaved) and providerSaveFrom == "api" ? "Saving…" : "Save")
+                    if p.apiKeySource == "settings"
+                      button press=saveFishApi("remove") disabled=pending(providerSaved) destructive=true min-height=44 testId=routeControl(e.id, top(nav).id, "remove-provider-fish-api-key")
+                        text "Remove saved key"
+                    footer
+                      text "Shows use this unless a show sets its own. The HTTP API spends your Fish API credit, priced per character sent; the spending limit below still applies. A key saved here is stored encrypted, replaces one set on the server, and is never shown again."
                 for p in providerSettings.providers.filter(p => p.provider == "fish") key=p.provider
                   if fishConnected
                     section class=(hostCards ? HostCard : GroupedCard)
@@ -2760,10 +2790,10 @@ component Studio
                       text "Limit"
                       input id=routeControl(e.id, top(nav).id, "edit-provider-cap") type="text" inputmode="numeric" value=providerCap input=setProviderCap aria-label="Credit limit" text-align="end" flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "provider-cap")
                       text "credits" color="-exact-secondary-label"
-                    if providerError != "" and not pending(providerSaved)
+                    if providerError != "" and providerSaveFrom != "api" and not pending(providerSaved)
                       text providerError role="alert" font="-exact-subheadline" color="ink.warning" testId=routeControl(e.id, top(nav).id, "provider-error")
                     button press=saveProvider("save") disabled=(pending(providerSaved) or providerLoaded != `${providerName}-${providerSettings.revision}` or providerCap.trim() == providerCapNow) class=RowAction testId=routeControl(e.id, top(nav).id, "save-provider")
-                      text (pending(providerSaved) ? "Saving…" : "Save")
+                      text (pending(providerSaved) and providerSaveFrom != "api" ? "Saving…" : "Save")
                     footer
                       text (p.limitChanged == "" ? "The most this service may spend on Fish Audio, separate from your Fish balance. Generation stops when it’s reached. A limit of 0 keeps Fish off." : `${p.limitChanged}. The most this service may spend on Fish Audio, separate from your Fish balance. Generation stops when it’s reached. A limit of 0 keeps Fish off.`) testId=routeControl(e.id, top(nav).id, "provider-fish-limit-note")
                   section class=(hostCards ? HostCard : GroupedCard)

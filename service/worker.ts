@@ -1,5 +1,5 @@
 import {rm, writeFile} from 'node:fs/promises';
-import {existsSync, renameSync} from 'node:fs';
+import {existsSync, renameSync, statSync} from 'node:fs';
 import {downloadMedia, processMedia} from './media';
 import {resolve} from 'node:path';
 import type {Store, Job} from './store';
@@ -14,6 +14,15 @@ import {
   supportsDryRun,
 } from './fish-credits';
 import {assets} from './env';
+import {
+  FISH_API_TTS_SCHEMA,
+  type FishApi,
+  errorDetail,
+  fishApiRequest,
+  fishPathOf,
+  isAudioType,
+  receiptHeaders,
+} from './fish-api';
 import {log, logFailure} from './log';
 export class Worker {
   busy = false;
@@ -31,6 +40,8 @@ export class Worker {
   ) => Promise<{metadata: {duration: number; peaks: number[]}; text?: string}> = async (_job, _wav, metadata) => ({
     metadata,
   });
+  /** DEV-42: Fish's HTTP API, for jobs marked `fish_path: 'api'` (set by the service; none in bare workers). */
+  fishApi: FishApi | null = null;
   constructor(
     public store: Store,
     public fish: Fish,
@@ -140,6 +151,16 @@ export class Worker {
       throw new Error('A background audio task is active. Try the download repair again shortly.');
     if (!['failed', 'needs_review', 'succeeded', 'downloading'].includes(job.status))
       throw new Error('This task is not ready for download repair.');
+    // DEV-42: an API job has no provider address to fetch again; its audio exists only as `<id>.download`.
+    // Repair reprocesses that retained file locally; it never sends another request.
+    if (this.isApiJob(job)) {
+      if (!existsSync(resolve(this.store.dir, `${id}.download`)))
+        throw new Error(
+          'Fish’s audio for this line is not retained here. Restore it from the server backup; the line is not resent.',
+        );
+      this.update(id, 'downloading', {error: '', retry_count: 0, next_attempt: 0});
+      return this.store.job(id);
+    }
     const receipt =
       this.store.get<unknown>('job.provider-receipt:' + id) ?? (job.result ? JSON.parse(job.result) : undefined);
     if (!receipt)
@@ -159,6 +180,184 @@ export class Worker {
       poll_started: this.now(),
     });
     return this.store.job(id);
+  }
+  private isApiJob(job: Job) {
+    try {
+      return fishPathOf(JSON.parse(job.args)) === 'api';
+    } catch {
+      return false;
+    }
+  }
+  /** A definite refusal before or without synthesis: the job fails and its reservation is released, together. */
+  private failReleased(id: string, error: string) {
+    (this.runOwnership ?? this.ownership)(() =>
+      this.store.db.transaction(() => {
+        this.store.update(id, 'failed', {error});
+        this.store.settleFish(id, 0);
+      })(),
+    );
+  }
+  /** An uncertain outcome: Fish may have synthesized and charged. Kept reserved for review, never resent. */
+  private review(id: string, error: string) {
+    this.update(id, 'needs_review', {error: error.slice(0, 1000)});
+  }
+  /** Retains a bounded excerpt of a non-audio answer for the receipt and the job's error. */
+  private async answerDetail(response: Response) {
+    try {
+      const text = (await response.text()).slice(0, 4096);
+      return errorDetail(text);
+    } catch {
+      return '';
+    }
+  }
+  /**
+   * DEV-42: one step of a Fish HTTP API job. Queued: check the key and arguments (definite failures release
+   * the reservation), mark `submitting`, POST once, and keep `submitting` until the whole answer is stored as
+   * `<id>.download`, so a crash or broken stream ends in `needs_review`, never in a second POST. Downloading:
+   * process the stored audio locally (retried, never resubmitted), then publish the take and settle its charge
+   * at the billed bytes (×2 for a known foreign PVC, as reserved) in one transaction.
+   */
+  private async runApi(job: Job, guard: typeof this.ownership) {
+    const args = JSON.parse(job.args) as Record<string, unknown>,
+      raw = resolve(this.store.dir, `${job.id}.download`);
+    if (job.status === 'queued') {
+      try {
+        fishApiRequest(args);
+      } catch (error) {
+        return this.failReleased(job.id, `Fish API request not sent: ${(error as Error).message}`);
+      }
+      let key: string | undefined;
+      try {
+        key = this.fishApi?.key();
+      } catch {
+        key = undefined;
+      }
+      if (!this.fishApi || !key)
+        return this.failReleased(
+          job.id,
+          'Fish API key not configured, so this line was not sent (nothing was charged). The owner adds the key in Settings (Fish Audio) or on the server; then retake the line or generate it again.',
+        );
+      // A job cancelled meanwhile (its episode deleted) is never submitted.
+      if (this.store.job(job.id)?.status !== 'queued') return;
+      this.update(job.id, 'submitting');
+      let response: Response;
+      try {
+        response = await this.fishApi.speak(args, key);
+      } catch (error) {
+        await this.retainReceipt(job.id, {path: 'api', error: String(error).slice(0, 300)}).catch(() => {});
+        return this.review(
+          job.id,
+          `The Fish API request may have reached Fish but no answer arrived (${String(error).slice(0, 200)}). Fish may have charged for it. Check Fish’s usage before a new take; this line is not resent automatically.`,
+        );
+      }
+      const receipt = {path: 'api', status: response.status, headers: receiptHeaders(response.headers)};
+      if (response.status >= 200 && response.status < 300) {
+        if (!isAudioType(response.headers.get('content-type'))) {
+          const detail = await this.answerDetail(response);
+          await this.retainReceipt(job.id, {...receipt, detail}).catch(() => {});
+          return this.review(
+            job.id,
+            `Fish answered ${response.status} without audio (${response.headers.get('content-type')}${detail ? `: ${detail}` : ''}). Fish may have charged for it; this line is not resent automatically.`,
+          );
+        }
+        const staged = raw + '.worker-' + crypto.randomUUID();
+        try {
+          await downloadMedia(response, staged);
+          if (!statSync(staged).size) throw new Error('Fish sent an empty answer.');
+          guard(() => renameSync(staged, raw));
+        } catch (error) {
+          await rm(staged, {force: true}).catch(() => {});
+          await this.retainReceipt(job.id, {...receipt, error: String(error).slice(0, 300)}).catch(() => {});
+          return this.review(
+            job.id,
+            `Fish answered with audio, but it did not arrive whole (${String(error).slice(0, 200)}). Fish has likely charged for it; this line is not resent automatically.`,
+          );
+        }
+        const stored = {...receipt, bytes: statSync(raw).size};
+        await this.retainReceipt(job.id, stored).catch(
+          logFailure('Could not retain a Fish API receipt file.', {task: job.id}),
+        );
+        this.update(job.id, 'downloading', {result: stored, retry_count: 0, next_attempt: 0});
+        job = this.store.job(job.id);
+      } else {
+        const detail = await this.answerDetail(response);
+        await this.retainReceipt(job.id, {...receipt, detail}).catch(() => {});
+        const said = detail ? `: ${detail}` : '';
+        if (response.status === 401)
+          return this.failReleased(
+            job.id,
+            `Fish refused the API key (HTTP 401${said}). Nothing was synthesized or charged. Replace the Fish API key in Settings.`,
+          );
+        if (response.status === 402)
+          return this.failReleased(
+            job.id,
+            `Fish refused the request: the account has no API credit (HTTP 402${said}). Nothing was synthesized or charged. Add API credit on fish.audio, then retake the line.`,
+          );
+        if (response.status === 403)
+          return this.failReleased(
+            job.id,
+            `Fish refused the request (HTTP 403${said}). Nothing was synthesized or charged.`,
+          );
+        if (response.status === 429)
+          return this.failReleased(
+            job.id,
+            `Fish refused the request: too many requests at once on this account (HTTP 429${said}). Nothing was synthesized or charged; retake the line or generate it again shortly.`,
+          );
+        // 3xx (never followed), other 4xx and 5xx: not documented as unbilled, so a person decides.
+        return this.review(
+          job.id,
+          `Fish answered HTTP ${response.status}${said}. Fish may or may not have charged for it; this line is not resent automatically.`,
+        );
+      }
+    }
+    if (job.status !== 'downloading') return;
+    if (!existsSync(raw))
+      return this.review(
+        job.id,
+        'The audio Fish returned for this line is no longer retained. Restore it from the server backup; the line is not resent automatically.',
+      );
+    const wav = resolve(this.store.dir, `${job.id}.wav`),
+      staged = wav + '.worker-' + crypto.randomUUID() + '.wav';
+    let finished: Awaited<ReturnType<typeof this.finishAudio>>;
+    try {
+      finished = await this.finishAudio(job, staged, await this.processAudio(raw, staged));
+      guard(() => renameSync(staged, wav));
+    } catch (error) {
+      await rm(staged, {force: true}).catch(() => {});
+      guard(() => {});
+      const retries = job.retry_count + 1;
+      // The audio is paid for and kept: retry locally, then leave it for review rather than fail it.
+      if (retries > 5)
+        return this.review(
+          job.id,
+          `Fish’s audio for this line is stored (${job.id}.download) but could not be processed: ${String(error).slice(0, 300)}`,
+        );
+      return this.update(job.id, 'downloading', {
+        error: String(error).slice(0, 1000),
+        retry_count: retries,
+        next_attempt: this.now() + Math.min(60000, 1000 * 2 ** (retries - 1)),
+      });
+    }
+    const metadata = finished.metadata,
+      project = {
+        ...metadata,
+        title: 'Signal & Sound',
+        episode: 'Fish generation trial',
+        provenance: 'Generated through the Fish Audio API',
+        segments: [
+          {id: '1', speaker: 'Fish cast', text: finished.text ?? args.text, start: 0, end: metadata.duration, gain: 1},
+        ],
+      },
+      billed = fishBilledBytes(args, fishBilledFields(FISH_API_TTS_SCHEMA)),
+      charged = billed * (this.store.fishPvcVoices().has(fishVoiceOf(args)) ? 2 : 1);
+    (this.runOwnership ?? this.ownership)(() =>
+      this.store.db.transaction(() => {
+        this.store.update(job.id, 'succeeded', {result: {project}, retry_count: 0, next_attempt: 0, error: ''});
+        this.store.settleFish(job.id, charged);
+      })(),
+    );
+    this.onSucceeded?.(job.id);
+    await rm(raw, {force: true}).catch(logFailure('Could not remove a processed download.', {task: job.id}));
   }
   tick(): Promise<void> {
     if (!this.inflight) {
@@ -205,6 +404,8 @@ export class Worker {
       }
       let result: any;
       try {
+        // DEV-42: an API job never touches the MCP connection (no dry run, no text_to_speech, no get_speech).
+        if (this.isApiJob(job)) return await this.runApi(job, guard);
         if (job.status === 'queued') {
           const quoted = this.quote(job);
           if (quoted !== true && !(await quoted)) return;

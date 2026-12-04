@@ -1,0 +1,678 @@
+// DEV-42: Fish's HTTP text-to-speech API as an alternative path to the Fish MCP connection. Every request goes
+// to a recording fake `fetch`; nothing here reaches the network, and the key is a fixed test string that is
+// compared, never printed. The MCP connection is a recording fixture too, so a test can prove it was not used.
+import {test, expect} from 'bun:test';
+import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {createService} from './server';
+import {FISH_TTS_URL, fishApiRequest} from './fish-api';
+
+const KEY = 'test-fish-api-key-0001';
+const MTG = {id: '5fc5fd398b0943cba3a0b9f7244dd666', version: '3edd6300ea474c89a765b7257e88b392'};
+// The 23 keys of the published MTG Lore v1 (docs/podbot-feedback-2026-11-19/dev-42/fish-dictionary.md).
+const COVERED = [
+  'Teferi',
+  'Zhalfir',
+  'Zhalfirin',
+  'Zhalfirins',
+  'Jamuraa',
+  'Kaervek',
+  'Subira',
+  'Akosa',
+  'Jhoira',
+  'Jeska',
+  'Ugin',
+  'Serra',
+  'Maket',
+  'Sewa',
+  'Tehfairee',
+  'zhalFEER',
+  'juhMOORuh',
+  'KAIRvek',
+  'sooBEERuh',
+  'ahKOHsuh',
+  'JOYruh',
+  'OO-gin',
+  'OOgin',
+];
+const DICT = {...MTG, covered: COVERED, label: 'MTG Lore'};
+const source = {title: 'Official trailer', excerpt: 'Said aloud.', retrieved: 1, kind: 'owner' as const};
+
+type Sent = {url: string; init: RequestInit; headers: Record<string, string>; body: Record<string, any>};
+type Answer = (sent: Sent) => Response | Promise<Response>;
+const audio = (bytes = 64, type = 'audio/mpeg') =>
+  new Response(new Uint8Array(bytes).fill(7), {status: 200, headers: {'content-type': type}});
+const refusal = (status: number, message = 'Refused', reason = 'test') =>
+  new Response(JSON.stringify({status, message, reason}), {status, headers: {'content-type': 'application/json'}});
+
+function setup(options: {envKey?: string; mcpDictionary?: boolean} = {}) {
+  const dir = mkdtempSync(`${tmpdir()}/studio-fish-api-`),
+    mcpCalls: Record<string, any>[] = [],
+    sent: Sent[] = [],
+    answers: Answer[] = [];
+  const properties: Record<string, unknown> = {
+    text: {type: 'string'},
+    voice_id: {type: 'string'},
+    dry_run: {type: 'boolean'},
+    latency: {type: 'string', enum: ['low', 'normal', 'balanced']},
+  };
+  if (options.mcpDictionary)
+    properties.pronunciation_dictionary = {
+      type: 'array',
+      maxItems: 3,
+      items: {
+        type: 'object',
+        required: ['id', 'version'],
+        properties: {id: {type: 'string'}, version: {type: 'string'}},
+        additionalProperties: false,
+      },
+    };
+  const tools = [
+    {
+      name: 'text_to_speech',
+      inputSchema: {type: 'object', required: ['text', 'voice_id'], properties, additionalProperties: false},
+    },
+  ];
+  const fish = {
+    tools: async () => tools,
+    knownTools: () => tools,
+    call: async (name: string, args: Record<string, any>) => {
+      if (name !== 'text_to_speech') throw new Error('Unexpected Fish tool ' + name);
+      mcpCalls.push(structuredClone(args));
+      return args.dry_run
+        ? {content: [], structuredContent: {credits: Buffer.byteLength(args.text)}}
+        : {content: [], structuredContent: {audio_url: 'https://audio.test/take.wav'}};
+    },
+  };
+  const http = async (url: string, init: RequestInit) => {
+    const headers = Object.fromEntries(new Headers(init.headers).entries()),
+      record = {url, init, headers, body: JSON.parse(String(init.body))};
+    sent.push(record);
+    const answer = answers.shift() ?? (() => audio());
+    return await answer(record);
+  };
+  const app = createService({
+    dir,
+    token: 'api-owner',
+    origin: 'http://127.0.0.1:4330',
+    fish: fish as any,
+    providerKeys: options.envKey ? {fishApi: options.envKey} : {},
+    recognizer: null,
+    fishApiHttp: http,
+  });
+  app.worker.processAudio = async (raw, staged) => {
+    await Bun.write(staged, Bun.file(raw));
+    return {duration: 1, peaks: [0, 1]} as any;
+  };
+  app.worker.download = async () => new Response('fixture audio');
+  (app.production as any).loudness.measure = async () => ({integrated: -20, truePeak: -1, lra: 1});
+  const owner = async (name: string, args: Record<string, unknown>) =>
+    (await app.registry.call(name, args, {owner: true, principal: null, requestId: 'api'})) as any;
+  const ok = async (name: string, args: Record<string, unknown>) => {
+    const r = await owner(name, args);
+    if (r.isError) throw new Error(`${name}: ${JSON.stringify(r.structuredContent ?? r.content)}`);
+    return r.structuredContent;
+  };
+  const refused = async (name: string, args: Record<string, unknown>) => {
+    const r = await owner(name, args);
+    if (!r.isError) throw new Error(`${name} was not refused`);
+    return r.structuredContent;
+  };
+  const request = async (path: string, body?: unknown) => {
+    const response = await app.fetch(
+      new Request('http://127.0.0.1:4330' + path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: {Authorization: 'Bearer api-owner', 'Content-Type': 'application/json'},
+        ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+      }),
+    );
+    return {status: response.status, body: (await response.json()) as any};
+  };
+  const fishEntry = async () => (await request('/v1/providers')).body.providers.find((p: any) => p.provider === 'fish');
+  /** Saves the owner's Fish settings (global path and/or API key), keeping the current limit. */
+  const settings = async (change: {fishProvider?: 'mcp' | 'api'; key?: Record<string, unknown>}) => {
+    const current = await fishEntry(),
+      saved = await request('/v1/providers/settings', {
+        expectedRevision: app.providerConfig.revision(),
+        provider: 'fish',
+        key: change.key ?? {action: 'keep'},
+        cap: current.cap,
+        ...(change.fishProvider ? {fishProvider: change.fishProvider} : {}),
+      });
+    if (saved.status !== 200) throw new Error('settings: ' + JSON.stringify(saved.body));
+    return saved.body;
+  };
+  const jobs = () =>
+    app.store.db.query('SELECT id,status,reserved,charged,args,error FROM jobs ORDER BY created').all() as {
+      id: string;
+      status: string;
+      reserved: number;
+      charged: number | null;
+      args: string;
+      error: string;
+    }[];
+  const drain = async () => {
+    for (let i = 0; i < 500; i++) {
+      const open = app.store.db
+        .query(
+          "SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','submitting','waiting','downloading') AND next_attempt<=?",
+        )
+        .get(Date.now()) as {n: number};
+      if (!open.n) return;
+      await app.worker.tick();
+    }
+    throw new Error('Jobs did not settle.');
+  };
+  const pick = async (showId: string, term: string, rendering: string) => {
+    const m = await ok('get_show_pronunciations', {showId}),
+      alternatives = [{id: crypto.randomUUID(), rendering, notation: 'respelling', note: '', sources: [source]}];
+    return await ok('select_show_pronunciation', {
+      showId,
+      expectedRevision: m.revision,
+      requestKey: crypto.randomUUID(),
+      entry: {
+        id: crypto.randomUUID(),
+        term,
+        locale: 'en-US',
+        meaning: '',
+        alternatives,
+        chosen: alternatives[0].id,
+        revision: 0,
+      },
+    });
+  };
+  const show = (extra: Record<string, unknown> = {}) =>
+    ok('save_show', {
+      name: 'MTG Lore',
+      cast: [{name: 'Narrator', voiceId: '6176f2a6031141c2a0764649b56ab644', personality: ''}],
+      ...extra,
+    });
+  const resave = async (s: {id: string}, extra: Record<string, unknown>) => {
+    const current = (await ok('list_shows', {})).items.find((x: any) => x.id === s.id);
+    return ok('save_show', {
+      showId: s.id,
+      expectedRevision: current.revision,
+      name: current.name,
+      cast: current.cast,
+      ...extra,
+    });
+  };
+  const episode = (showId: string, script = 'Narrator: Teferi waits for Jace.\nNarrator: The sea is calm.') =>
+    ok('prepare_episode', {requestKey: crypto.randomUUID(), showId, title: 'One', script, pause: 0});
+  return {
+    app,
+    dir,
+    mcpCalls,
+    sent,
+    answers,
+    ok,
+    refused,
+    request,
+    fishEntry,
+    settings,
+    jobs,
+    drain,
+    pick,
+    show,
+    resave,
+    episode,
+    close: async () => {
+      await app.closeMcp();
+      app.store.db.close();
+      rmSync(dir, {recursive: true, force: true});
+    },
+  };
+}
+type T = ReturnType<typeof setup>;
+/** An API show with the MTG Lore dictionary and a Teferi pick, and a two-line episode on it. */
+async function apiEpisode(t: T, script?: string) {
+  const s = await t.show({fishProvider: 'api', fishDictionary: DICT, fishLatency: 'balanced'});
+  await t.pick(s.id, 'Teferi', 'Tehfairee');
+  await t.pick(s.id, 'Jace', 'Jayss');
+  return {show: s, episode: await t.episode(s.id, script)};
+}
+const generate = async (t: T, ep: {id: string; revision: number}) =>
+  t.ok('generate_episode', {episodeId: ep.id, revision: ep.revision});
+
+test('the path resolves from the show, else the owner’s global setting, else MCP; null clears an override', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const s = await t.show();
+    expect(s.fishProvider ?? null).toBeNull();
+    expect(s.fishProviderEffective).toBe('mcp');
+    expect((await t.fishEntry()).fishProvider).toBe('mcp');
+    expect((await t.ok('get_provider_capabilities', {provider: 'fish'})).fishProvider).toBe('mcp');
+
+    await t.settings({fishProvider: 'api'});
+    expect((await t.fishEntry()).fishProvider).toBe('api');
+    expect((await t.ok('list_shows', {})).items.find((x: any) => x.id === s.id).fishProviderEffective).toBe('api');
+
+    const pinned = await t.resave(s, {fishProvider: 'mcp'});
+    expect(pinned.fishProvider).toBe('mcp');
+    expect(pinned.fishProviderEffective).toBe('mcp');
+    const cleared = await t.resave(s, {fishProvider: null});
+    expect(cleared.fishProvider ?? null).toBeNull();
+    expect(cleared.fishProviderEffective).toBe('api');
+    const listed = (await t.ok('list_shows', {})).items.find((x: any) => x.id === s.id);
+    expect(listed.fishProviderEffective).toBe('api');
+
+    // An episode's show snapshot never keeps the path: it is read from the show when lines go out.
+    const ep = await t.episode(s.id);
+    const stored = JSON.parse((t.app.store.db.query('SELECT data FROM episodes WHERE id=?').get(ep.id) as any).data);
+    expect(stored.show.fishProvider).toBeUndefined();
+    expect((await t.ok('get_episode', {episodeId: ep.id})).fishProvider).toBe('api');
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('without a key an API show refuses quote, generate and retake before anything is reserved or sent', async () => {
+  const t = setup();
+  try {
+    const s = await t.show({fishProvider: 'api'});
+    const ep = await t.episode(s.id);
+    const caps = await t.ok('get_provider_capabilities', {provider: 'fish'});
+    const fishCaps = JSON.stringify(caps);
+    expect(fishCaps).toContain('"apiKeyConfigured":false');
+    for (const [name, args] of [
+      ['quote_episode', {episodeId: ep.id}],
+      ['generate_episode', {episodeId: ep.id, revision: ep.revision}],
+    ] as const) {
+      const r = await t.refused(name, args);
+      expect(r.code).toBe('fish_api_key_missing');
+    }
+    expect(t.jobs()).toHaveLength(0);
+    expect(t.mcpCalls).toHaveLength(0);
+    expect(t.sent).toHaveLength(0);
+    expect(t.app.store.used()).toBe(0);
+
+    // A line generated on MCP, then the show moved to API without a key: the retake is refused the same way.
+    const mcp = await t.show();
+    const mep = await t.episode(mcp.id, 'Narrator: Hello there.');
+    await generate(t, mep);
+    await t.drain();
+    const before = t.jobs().length,
+      calls = t.mcpCalls.length;
+    await t.resave(mcp, {fishProvider: 'api'});
+    const r = await t.refused('request_line_retake', {
+      episodeId: mep.id,
+      lineId: '1',
+      requestKey: 'k1',
+      text: 'Hello there.',
+    });
+    expect(r.code).toBe('fish_api_key_missing');
+    expect(t.jobs()).toHaveLength(before);
+    expect(t.mcpCalls).toHaveLength(calls);
+    expect(t.sent).toHaveLength(0);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('an API line sends exactly the documented request: Bearer key, model header, reference_id, dictionary', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {episode: ep} = await apiEpisode(t, 'Narrator: Teferi’s ship waits for Jace.\nNarrator: The sea is calm.');
+    const quote = await t.ok('quote_episode', {episodeId: ep.id});
+    expect(quote.fishProvider).toBe('api');
+    expect(quote.quoted).toBe(false);
+    expect(quote.unit).toContain('UTF-8 bytes');
+    expect(t.sent).toHaveLength(0);
+    await generate(t, ep);
+    await t.drain();
+    expect(t.mcpCalls).toHaveLength(0);
+    expect(t.sent).toHaveLength(2);
+    for (const r of t.sent) {
+      expect(r.url).toBe(FISH_TTS_URL);
+      expect(r.init.method).toBe('POST');
+      expect(r.init.redirect).toBe('manual');
+      expect(r.headers.authorization === `Bearer ${KEY}`).toBe(true);
+      expect(r.headers.model).toBe('drama-3');
+      expect(r.headers['content-type']).toBe('application/json');
+      expect(Object.keys(r.body).sort()).toEqual([
+        'format',
+        'latency',
+        'pronunciation_dictionary',
+        'reference_id',
+        'text',
+      ]);
+      expect(r.body.reference_id).toBe('6176f2a6031141c2a0764649b56ab644');
+      expect(r.body.pronunciation_dictionary).toEqual([MTG]);
+      expect(r.body.latency).toBe('balanced');
+      expect(r.body.format).toBe('mp3');
+    }
+    // Teferi is covered (sent as written, possessive included); Jace is not (its pick still respells it).
+    expect(t.sent.map(r => r.body.text)).toEqual(['Teferi’s ship waits for Jayss.', 'The sea is calm.']);
+    // The job keeps MCP argument names plus the path marker; the marker never reaches Fish.
+    const args = JSON.parse(t.jobs()[0].args);
+    expect(args.fish_path).toBe('api');
+    expect(args.model).toBe('drama-3');
+    expect(args.voice_id).toBe('6176f2a6031141c2a0764649b56ab644');
+    expect(fishApiRequest(args).body.fish_path).toBeUndefined();
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('a successful API line stores the take and settles at the billed bytes', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {episode: ep} = await apiEpisode(t);
+    await generate(t, ep);
+    const reserved = t.jobs().map(j => j.reserved);
+    await t.drain();
+    const done = t.jobs();
+    expect(done.map(j => j.status)).toEqual(['succeeded', 'succeeded']);
+    // Settled at the UTF-8 bytes of the text sent (no margin); the reservation was the estimate plus a margin.
+    for (const [i, j] of done.entries()) {
+      expect(j.charged).toBe(Buffer.byteLength(t.sent[i].body.text));
+      expect(reserved[i]).toBeGreaterThanOrEqual(j.charged!);
+      expect(existsSync(resolve(t.dir, `${j.id}.wav`))).toBe(true);
+      expect(existsSync(resolve(t.dir, `${j.id}.download`))).toBe(false);
+    }
+    const read = await t.ok('get_episode', {episodeId: ep.id});
+    expect(read.lines.map((l: any) => l.fishProvider)).toEqual(['api', 'api']);
+    expect(read.lines[0].fishDictionary).toMatchObject({...MTG, verified: false});
+    const takes = await t.ok('list_line_takes', {episodeId: ep.id, lineId: '1'});
+    expect(takes.fishProvider).toBe('api');
+    expect(takes.takes[0].fishProvider).toBe('api');
+    expect(t.app.store.used()).toBe(done.reduce((s, j) => s + j.charged!, 0));
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('401, 402, 403 and 429 fail the line and release its reservation; nothing is resent', async () => {
+  for (const status of [401, 402, 403, 429]) {
+    const t = setup({envKey: KEY});
+    try {
+      const {episode: ep} = await apiEpisode(t, 'Narrator: The sea is calm.');
+      t.answers.push(() => refusal(status, 'No', 'refused'));
+      await generate(t, ep);
+      await t.drain();
+      const [job] = t.jobs();
+      expect(job.status).toBe('failed');
+      expect(job.charged).toBe(0);
+      expect(job.error).toContain(`HTTP ${status}`);
+      expect(t.sent).toHaveLength(1);
+      expect(t.app.store.used()).toBe(0);
+      const takes = await t.ok('list_line_takes', {episodeId: ep.id, lineId: '1'});
+      expect(takes.takes[0].providerError).toMatchObject({status});
+    } finally {
+      await t.close();
+    }
+  }
+}, 60000);
+
+test('uncertain answers go to needs_review with the reservation kept, and are never resent', async () => {
+  const cases: [string, Answer][] = [
+    ['500', () => refusal(500, 'Internal')],
+    ['503', () => refusal(503, 'Busy')],
+    ['400', () => refusal(400, 'Bad')],
+    ['redirect', () => new Response(null, {status: 307, headers: {location: 'https://elsewhere.test/'}})],
+    ['timeout', () => Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'))],
+    ['connection drop', () => Promise.reject(new TypeError('fetch failed'))],
+    ['non-audio 200', () => new Response('<html>hi</html>', {status: 200, headers: {'content-type': 'text/html'}})],
+    ['empty 200', () => new Response(new Uint8Array(0), {status: 200, headers: {'content-type': 'audio/mpeg'}})],
+    [
+      'broken stream',
+      () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new Uint8Array([1, 2, 3]));
+              c.error(new Error('socket hang up'));
+            },
+          }),
+          {status: 200, headers: {'content-type': 'audio/mpeg'}},
+        ),
+    ],
+  ];
+  for (const [name, answer] of cases) {
+    const t = setup({envKey: KEY});
+    try {
+      const {episode: ep} = await apiEpisode(t, 'Narrator: The sea is calm.\nNarrator: Teferi waits.');
+      t.answers.push(answer);
+      await generate(t, ep);
+      await t.drain();
+      const [first, second] = t.jobs();
+      expect([name, first.status]).toEqual([name, 'needs_review']);
+      expect(first.charged).toBeNull();
+      expect(first.reserved).toBeGreaterThan(0);
+      // The sibling line is held, not sent: one request in all.
+      expect([name, second.status]).toEqual([name, 'held']);
+      expect([name, t.sent.length]).toEqual([name, 1]);
+      expect(existsSync(resolve(t.dir, `${first.id}.download`))).toBe(false);
+      // More ticks never send it again.
+      for (let i = 0; i < 5; i++) await t.app.worker.tick();
+      expect(t.sent).toHaveLength(1);
+      expect(t.mcpCalls).toHaveLength(0);
+    } finally {
+      await t.close();
+    }
+  }
+}, 120000);
+
+test('a restart while a request is in flight leaves the line for review, never resent', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {episode: ep} = await apiEpisode(t, 'Narrator: The tide turns.');
+    t.answers.push(() => new Promise<Response>(() => {}));
+    await generate(t, ep);
+    void t.app.worker.tick();
+    const job = () => t.jobs()[0];
+    for (let i = 0; i < 100 && job().status !== 'submitting'; i++) await Bun.sleep(5);
+    expect(job().status).toBe('submitting');
+    expect(t.sent).toHaveLength(1);
+    // The lane recovery a restarted service runs: the POST may have been billed, so a person decides.
+    expect(t.app.worker.recoverInFlight()).toBe(1);
+    expect(job().status).toBe('needs_review');
+    expect(job().charged).toBeNull();
+    expect(job().reserved).toBeGreaterThan(0);
+    expect(t.sent).toHaveLength(1);
+  } finally {
+    t.app.store.db.close();
+    rmSync(t.dir, {recursive: true, force: true});
+  }
+}, 30000);
+
+test('a stored download that fails processing is retried locally, then published and settled, with one request', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {episode: ep} = await apiEpisode(t, 'Narrator: Waves.');
+    let failures = 1;
+    const process = t.app.worker.processAudio;
+    t.app.worker.processAudio = async (raw, staged) => {
+      if (failures-- > 0) throw new Error('ffmpeg crashed');
+      return process(raw, staged);
+    };
+    await generate(t, ep);
+    await t.app.worker.tick();
+    const job = () => t.jobs()[0];
+    expect(job().status).toBe('downloading');
+    expect(job().error).toContain('ffmpeg crashed');
+    expect(existsSync(resolve(t.dir, `${job().id}.download`))).toBe(true);
+    t.app.store.db.query('UPDATE jobs SET next_attempt=0').run();
+    await t.app.worker.tick();
+    expect(job().status).toBe('succeeded');
+    expect(job().charged).toBe(Buffer.byteLength('Waves.'));
+    expect(t.sent).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('download repair on an API line reprocesses the retained file and never sends a request', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {episode: ep} = await apiEpisode(t, 'Narrator: The sea is calm.');
+    t.app.worker.processAudio = async () => {
+      throw new Error('ffmpeg crashed');
+    };
+    await generate(t, ep);
+    for (let i = 0; i < 10; i++) {
+      t.app.store.db.query('UPDATE jobs SET next_attempt=0').run();
+      await t.app.worker.tick();
+    }
+    const [job] = t.jobs();
+    expect(job.status).toBe('needs_review');
+    expect(job.charged).toBeNull();
+    expect(existsSync(resolve(t.dir, `${job.id}.download`))).toBe(true);
+    t.app.worker.processAudio = async (raw, staged) => {
+      await Bun.write(staged, Bun.file(raw));
+      return {duration: 1, peaks: [0, 1]} as any;
+    };
+    expect(t.app.worker.repairDownload(job.id).status).toBe('downloading');
+    await t.app.worker.tick();
+    expect(t.jobs()[0].status).toBe('succeeded');
+    expect(t.sent).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('save_show takes the dictionary on API and refuses it on MCP; a save can switch and pin at once', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const mcp = await t.show();
+    const refused = await t.refused('save_show', {
+      showId: mcp.id,
+      expectedRevision: mcp.revision,
+      name: mcp.name,
+      cast: mcp.cast,
+      fishDictionary: DICT,
+    });
+    expect(String(refused.code)).toContain('fish_');
+    // One save that moves the show to the API and pins the dictionary.
+    const both = await t.resave(mcp, {fishProvider: 'api', fishDictionary: DICT, fishLatency: 'low'});
+    expect(both.fishDictionary).toEqual(DICT);
+    expect(both.fishLatency).toBe('low');
+    expect(both.fishProviderEffective).toBe('api');
+    // Moving back to MCP (no dictionary field there) is refused while the pin stays; clearing it in the same save works.
+    const back = await t.refused('save_show', {
+      showId: mcp.id,
+      expectedRevision: both.revision,
+      name: both.name,
+      cast: both.cast,
+      fishProvider: 'mcp',
+    });
+    expect(String(back.code)).toContain('fish_');
+    const cleared = await t.resave(mcp, {fishProvider: 'mcp', fishDictionary: null, fishLatency: null});
+    expect(cleared.fishProviderEffective).toBe('mcp');
+    expect(cleared.fishDictionary ?? null).toBeNull();
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('MCP lines are unchanged: no path marker, and a take on one path is never reused on the other', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const s = await t.show();
+    const script = 'Narrator: The sea is calm.';
+    const ep = await t.episode(s.id, script);
+    await t.ok('quote_episode', {episodeId: ep.id});
+    await generate(t, ep);
+    await t.drain();
+    for (const c of t.mcpCalls)
+      expect(Object.keys(c).sort()).toEqual(c.dry_run ? ['dry_run', 'text', 'voice_id'] : ['text', 'voice_id']);
+    expect(JSON.parse(t.jobs()[0].args).fish_path).toBeUndefined();
+    expect((await t.ok('get_episode', {episodeId: ep.id})).lines[0].fishProvider).toBe('mcp');
+
+    // The same line on an API show: the MCP take is not reused, so the API is called.
+    await t.resave(s, {fishProvider: 'api'});
+    const again = await t.episode(s.id, script);
+    const quote = await t.ok('quote_episode', {episodeId: again.id});
+    expect(quote.reuse.lines).toBe(0);
+    await generate(t, again);
+    await t.drain();
+    expect(t.sent).toHaveLength(1);
+    // And an API take is reused by a later API episode with the same line (no new request).
+    const third = await t.episode(s.id, script);
+    expect((await t.ok('quote_episode', {episodeId: third.id})).reuse.lines).toBe(1);
+    await generate(t, third);
+    await t.drain();
+    expect(t.sent).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('a retake on an API show goes over the API with the dictionary; an earlier MCP take keeps its path', async () => {
+  const t = setup({envKey: KEY, mcpDictionary: true});
+  try {
+    const s = await t.show();
+    const ep = await t.episode(s.id, 'Narrator: Teferi waits.');
+    await generate(t, ep);
+    await t.drain();
+    const mcpCalls = t.mcpCalls.length;
+    await t.resave(s, {fishProvider: 'api', fishDictionary: DICT});
+    await t.ok('request_line_retake', {episodeId: ep.id, lineId: '1', requestKey: 'r1', text: 'Teferi waits.'});
+    await t.drain();
+    expect(t.mcpCalls).toHaveLength(mcpCalls);
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0].body.pronunciation_dictionary).toEqual([MTG]);
+    expect(t.sent[0].body.text).toBe('Teferi waits.');
+    const takes = await t.ok('list_line_takes', {episodeId: ep.id, lineId: '1'});
+    expect(takes.takes.map((x: any) => x.fishProvider).sort()).toEqual(['api', 'mcp']);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('the owner saves the API key sealed; it wins over the environment, is never returned, and can be removed', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    let fish = await t.fishEntry();
+    expect(fish.apiKeyConfigured).toBe(true);
+    expect(fish.apiKeySource).toBe('environment');
+    const saved = await t.settings({key: {action: 'replace', value: 'test-fish-api-key-0002'}});
+    expect(JSON.stringify(saved)).not.toContain('test-fish-api-key');
+    fish = await t.fishEntry();
+    expect(fish.apiKeySource).toBe('settings');
+    expect(JSON.stringify(fish)).not.toContain('test-fish-api-key');
+    // Sealed at rest: the settings row holds no plain key.
+    const rows = t.app.store.db.query('SELECT * FROM settings').all();
+    expect(JSON.stringify(rows)).not.toContain('test-fish-api-key-0002');
+    const caps = JSON.stringify(await t.ok('get_provider_capabilities', {provider: 'fish'}));
+    expect(caps).toContain('"apiKeyConfigured":true');
+    expect(caps).not.toContain('test-fish-api-key');
+
+    // The saved key is the one sent.
+    const {episode: ep} = await apiEpisode(t, 'Narrator: The sea is calm.');
+    await generate(t, ep);
+    await t.drain();
+    expect(t.sent[0].headers.authorization === 'Bearer test-fish-api-key-0002').toBe(true);
+
+    // Removing it falls back to the environment's key.
+    await t.settings({key: {action: 'remove'}});
+    fish = await t.fishEntry();
+    expect(fish.apiKeySource).toBe('environment');
+    expect(fish.apiKeyConfigured).toBe(true);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('with no key anywhere, the API path is reported unconfigured without any Fish call', async () => {
+  const t = setup();
+  try {
+    const fish = await t.fishEntry();
+    expect(fish.apiKeyConfigured).toBe(false);
+    expect(fish.apiKeySource).toBeNull();
+    await t.settings({fishProvider: 'api'});
+    expect((await t.fishEntry()).fishProvider).toBe('api');
+    expect(t.sent).toHaveLength(0);
+    // A key with whitespace is refused as input.
+    const bad = await t.request('/v1/providers/settings', {
+      expectedRevision: t.app.providerConfig.revision(),
+      provider: 'fish',
+      key: {action: 'replace', value: 'two words'},
+      cap: fish.cap,
+    });
+    expect(bad.status).toBe(400);
+  } finally {
+    await t.close();
+  }
+}, 30000);

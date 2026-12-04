@@ -946,6 +946,12 @@ shape ProviderStatus
   updated: string
   accountError: string
   limitChanged: string
+  // DEV-42, Fish only: the owner's global path ("mcp" or "api"; empty from a service without the API path),
+  // whether an HTTP API key is set and where ("settings", "environment" or empty). The key is never sent here.
+  fishProvider: string
+  apiKeyConfigured: bool
+  apiKeySource: string
+  apiKeyError: string
 
 shape ProviderSettings
   ok: bool

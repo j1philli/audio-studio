@@ -56,6 +56,7 @@ import {directionSupport, effectiveFishModel} from '../studio/model-capabilities
 import {fishBilledFields, fishCallEstimate, fishVoiceOf} from './fish-credits';
 import {cachedQuote, episodeCredits, insufficientCredits, selectLines, type LineRange} from './credit-plan';
 import {Conflict, Forbidden, Invalid, NotFound} from './errors';
+import {FISH_API_TTS_SCHEMA, FishApi, fishPath, globalFishPath, type FishPath, type FishSpeech} from './fish-api';
 import type {MusicCredit} from '../studio/creative-resources';
 import type {MarkupLintEntry} from '../studio/markup-lint';
 import {
@@ -197,6 +198,11 @@ export const showInput = z
     fishDictionary: fishDictionaryInput.nullable().optional(),
     /** DEV-41: Fish `latency` sent with every Fish line. Omitted keeps it; null removes it (not sent). */
     fishLatency: z.enum(FISH_LATENCIES).nullable().optional(),
+    /**
+     * DEV-42: this show's Fish path, `mcp` (the subscription connection) or `api` (Fish's HTTP API), over the
+     * owner's global setting. Omitted keeps it; null removes the override (the global setting applies).
+     */
+    fishProvider: fishPath.nullable().optional(),
   })
   .strict();
 export const episodeInput = z
@@ -258,13 +264,15 @@ export type Show = {
   fishDictionary?: FishDictionary;
   /** DEV-41: sent with every Fish quote, line and retake as `latency`; absent means not sent. */
   fishLatency?: FishLatency;
+  /** DEV-42: the show's Fish path override; absent means the owner's global setting. */
+  fishProvider?: FishPath;
 };
 /**
- * The show as an episode keeps it: without the DEV-41 Fish settings, which are read live (`Episode.fishSend`),
- * so no stale copy of a dictionary pin is ever sent.
+ * The show as an episode keeps it: without the DEV-41/42 Fish settings, which are read live (`Episode.fishSend`,
+ * `fishProviderOf`), so no stale copy of a dictionary pin or path is ever used.
  */
 export function episodeShow(show: Show): Show {
-  const {fishDictionary: _d, fishLatency: _l, ...rest} = show;
+  const {fishDictionary: _d, fishLatency: _l, fishProvider: _p, ...rest} = show;
   return rest;
 }
 export type Episode = {
@@ -433,6 +441,46 @@ export class Production {
       ...(row?.d ? {dictionary: JSON.parse(row.d) as FishDictionary} : {}),
       ...(row?.l ? {latency: row.l as FishLatency} : {}),
     };
+  }
+  /** DEV-42: Fish's HTTP API client (the service wires the owner's key; none by default). */
+  fishApi = new FishApi(() => undefined);
+  /** DEV-42: the show's Fish path: its own `fishProvider`, else the owner's global setting (default `mcp`). */
+  fishProviderOf(show: string): FishPath {
+    const row = this.store.db
+      .query("SELECT json_extract(data,'$.fishProvider') AS p FROM shows WHERE id=?")
+      .get(show) as {
+      p: string | null;
+    } | null;
+    return row?.p === 'api' || row?.p === 'mcp' ? row.p : globalFishPath(this.store);
+  }
+  /**
+   * DEV-42: the schema a show's Fish lines are built against and the path they go out on. MCP: the live
+   * `text_to_speech` schema (`live`), else the last discovered one, exactly as before; undefined when none.
+   * API: the static schema of Fish's HTTP API, with no MCP connection needed.
+   */
+  fishSpeech(show: string): FishSpeech | undefined;
+  fishSpeech(show: string, options: {live: true}): Promise<FishSpeech | undefined>;
+  fishSpeech(show: string, options: {live?: boolean} = {}): FishSpeech | undefined | Promise<FishSpeech | undefined> {
+    if (this.fishProviderOf(show) === 'api') {
+      const api = {path: 'api' as const, schema: FISH_API_TTS_SCHEMA};
+      return options.live ? Promise.resolve(api) : api;
+    }
+    const mcp = (tools: {name: string; inputSchema: unknown}[] | undefined) => {
+      const schema = tools?.find(t => t.name === 'text_to_speech')?.inputSchema as Record<string, any> | undefined;
+      return schema ? {path: 'mcp' as const, schema} : undefined;
+    };
+    return options.live ? this.fish.tools().then(mcp) : mcp(this.fish.knownTools?.());
+  }
+  /**
+   * DEV-42: new Fish work on the API path needs a key; refused before anything is quoted, reserved or queued,
+   * and never sent over MCP instead.
+   */
+  assertFishPathReady(path: FishPath) {
+    if (path === 'api' && !this.fishApi.configured())
+      throw new Invalid(
+        'This show uses Fish’s HTTP API (fishProvider "api"), but no Fish API key is configured. The owner adds one in Settings (Fish Audio) or sets AUDIO_STUDIO_FISH_API_KEY on the server; or switch the show to fishProvider "mcp". Nothing was quoted, reserved or queued.',
+        {code: 'fish_api_key_missing'},
+      );
   }
   /** R6 #1: the show's current pronunciation memory (terms, alternatives, chosen pick) for the markup lint. */
   showPronunciations: (show: string) => MarkupLintEntry[] = () => [];
@@ -634,6 +682,11 @@ export class Production {
   showDeleted(id: string) {
     return !!this.store.db.query('SELECT 1 FROM show_tombstones WHERE show=?').get(id);
   }
+  /** The stored show, or undefined when there is none (saveShow's pre-checks; the transaction re-reads it). */
+  private storedShow(id: string): Show | undefined {
+    const row = this.store.db.query('SELECT data FROM shows WHERE id=?').get(id) as {data: string} | null;
+    return row ? readCast(JSON.parse(row.data)) : undefined;
+  }
   private assertLiveShow(id: string) {
     if (this.showDeleted(id))
       throw new NotFound('This show was deleted. Create a new show to keep working.', {code: 'show_deleted'});
@@ -693,8 +746,12 @@ export class Production {
     if (!row) throw new Error('Show not found.');
     return readCast(JSON.parse(row.data));
   }
-  /** Fish models allowed now: the live text_to_speech enum from the last tool discovery, else the known list. */
-  fishModels(): string[] {
+  /**
+   * Fish models allowed now: on MCP the live text_to_speech enum from the last tool discovery, else the known
+   * list; on the API path (DEV-42) the HTTP API's documented models.
+   */
+  fishModels(path: FishPath = 'mcp'): string[] {
+    if (path === 'api') return fishModelChoices(FISH_API_TTS_SCHEMA);
     const tool = this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech');
     return fishModelChoices(tool?.inputSchema);
   }
@@ -702,7 +759,11 @@ export class Production {
     const input = showInput.parse(raw);
     const names = input.cast.map(c => c.name.toLocaleLowerCase());
     if (new Set(names).size !== names.length) throw new Error('Cast names must be unique.');
-    const models = input.cast.some(c => c.model !== undefined) ? this.fishModels() : [];
+    // DEV-42: models, dictionary and latency are checked against the path this save leaves the show on.
+    const stored = input.id ? this.storedShow(input.id) : undefined,
+      overridePath = input.fishProvider === undefined ? stored?.fishProvider : (input.fishProvider ?? undefined),
+      path: FishPath = overridePath ?? globalFishPath(this.store);
+    const models = input.cast.some(c => c.model !== undefined) ? this.fishModels(path) : [];
     for (const member of input.cast)
       if (member.model !== undefined) {
         try {
@@ -711,19 +772,22 @@ export class Production {
           throw new Error(`${member.name}: ${(error as Error).message}`);
         }
       }
-    if (input.fishDictionary || input.fishLatency) {
-      const issue = fishSendIssue(
-        this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech')?.inputSchema as
-          | Record<string, any>
-          | undefined,
-        {
-          ...(input.fishDictionary ? {dictionary: input.fishDictionary} : {}),
-          ...(input.fishLatency ? {latency: input.fishLatency} : {}),
-        },
-      );
-      // With no schema discovered yet the setting is kept; each quote, generation and retake checks it again.
-      if (issue && this.fish.knownTools?.()?.some(t => t.name === 'text_to_speech'))
-        throw new Invalid(issue.message, {code: issue.code});
+    // A save that sets a dictionary or latency, or moves a show that keeps one to MCP, is checked against the
+    // resulting path's schema: the API path takes both; MCP is checked against its last discovered schema.
+    const pinned = {
+      dictionary: input.fishDictionary === undefined ? stored?.fishDictionary : (input.fishDictionary ?? undefined),
+      latency: input.fishLatency === undefined ? stored?.fishLatency : (input.fishLatency ?? undefined),
+    };
+    const movesToMcp = input.fishProvider !== undefined && path === 'mcp' && stored?.fishProvider === 'api';
+    if ((input.fishDictionary || input.fishLatency || movesToMcp) && (pinned.dictionary || pinned.latency)) {
+      const mcpSchema = this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech')?.inputSchema,
+        schema = path === 'api' ? FISH_API_TTS_SCHEMA : (mcpSchema as Record<string, any> | undefined),
+        issue = fishSendIssue(schema, {
+          ...(pinned.dictionary ? {dictionary: pinned.dictionary} : {}),
+          ...(pinned.latency ? {latency: pinned.latency} : {}),
+        });
+      // With no MCP schema discovered yet the setting is kept; each quote, generation and retake checks it again.
+      if (issue && schema) throw new Invalid(issue.message, {code: issue.code});
     }
     return this.store.db.transaction(() => {
       if (input.id) this.assertLiveShow(input.id);
@@ -744,7 +808,8 @@ export class Production {
           input.musicReuseWindow === undefined ? previous?.musicReuseWindow : (input.musicReuseWindow ?? undefined),
         fishDictionary =
           input.fishDictionary === undefined ? previous?.fishDictionary : (input.fishDictionary ?? undefined),
-        fishLatency = input.fishLatency === undefined ? previous?.fishLatency : (input.fishLatency ?? undefined);
+        fishLatency = input.fishLatency === undefined ? previous?.fishLatency : (input.fishLatency ?? undefined),
+        fishProvider = input.fishProvider === undefined ? previous?.fishProvider : (input.fishProvider ?? undefined);
       if (
         previous &&
         previous.name === input.name &&
@@ -757,7 +822,8 @@ export class Production {
         (previous.agentsMaySelectPronunciations ?? true) === (agentsMaySelectPronunciations ?? true) &&
         (previous.musicReuseWindow ?? MUSIC_REUSE_DEFAULT) === (musicReuseWindow ?? MUSIC_REUSE_DEFAULT) &&
         JSON.stringify(previous.fishDictionary ?? null) === JSON.stringify(fishDictionary ?? null) &&
-        (previous.fishLatency ?? null) === (fishLatency ?? null)
+        (previous.fishLatency ?? null) === (fishLatency ?? null) &&
+        (previous.fishProvider ?? null) === (fishProvider ?? null)
       )
         return previous;
       if (previous && previous.revision !== input.expectedRevision)
@@ -778,6 +844,7 @@ export class Production {
         ...(musicReuseWindow === undefined ? {} : {musicReuseWindow}),
         ...(fishDictionary ? {fishDictionary} : {}),
         ...(fishLatency ? {fishLatency} : {}),
+        ...(fishProvider ? {fishProvider} : {}),
       };
       this.store.db
         .query('INSERT OR REPLACE INTO shows VALUES (?,?,?)')
@@ -1088,7 +1155,7 @@ export class Production {
       line: string;
       job: string;
     }[];
-    const fishSchema = this.takes.fishSchema();
+    const fishSchema = this.takes.fishSchema(episode.show.id);
     const lines = plan.lines.map(line => {
       const row = rows.find(r => r.line === line.id),
         job = row ? this.store.job(row.job) : undefined;
@@ -1108,11 +1175,12 @@ export class Production {
         provider = member?.provider ?? 'fish',
         // Round 6 #3: the model this line's retakes send and how it takes a direction.
         model = provider === 'fish' ? effectiveFishModel(member && normalizeCastModel(member).model, fishSchema) : null;
-      let sent: unknown, dictionary: unknown;
+      let sent: unknown, dictionary: unknown, path: unknown;
       try {
         const args = job ? JSON.parse(job.args) : undefined;
         sent = args?.text;
         dictionary = args?.pronunciation_dictionary;
+        path = args?.fish_path;
       } catch {}
       return {
         ...line,
@@ -1142,6 +1210,8 @@ export class Production {
         reusedFrom: this.store.reusedFrom(job),
         /** DEV-41: the dictionary this line's job was sent with (unverified: Fish skips unresolved refs). */
         fishDictionary: sentDictionary(dictionary),
+        /** DEV-42: the Fish path this line's job was submitted on; null before a job, or for other providers. */
+        fishProvider: provider === 'fish' && job ? (path === 'api' ? ('api' as const) : ('mcp' as const)) : null,
       };
     });
     const reuse = this.reuseEstimate(episode, lines),
@@ -1186,6 +1256,8 @@ export class Production {
           }
         : null,
       fishLatency: fishSend?.latency ?? null,
+      /** DEV-42: the Fish path new lines and retakes of this episode go out on (the show's, else the global). */
+      fishProvider: this.fishProviderOf(episode.show.id),
       deliveries: (
         this.store.db
           .query('SELECT payload,created,id FROM episode_delivery_receipts WHERE episode=? ORDER BY created')
@@ -1531,7 +1603,7 @@ export class Production {
         }
       return {lines: byLine.size, savedCredits: saved, byLine};
     }
-    const schema = this.fish.knownTools?.()?.find(t => t.name === 'text_to_speech')?.inputSchema;
+    const schema = this.fishSpeech(episode.show.id)?.schema;
     if (!schema) return {lines: 0, savedCredits: 0, byLine};
     for (const line of lines) {
       if (line.provider !== 'fish') continue;
@@ -1629,6 +1701,7 @@ export class Production {
         takesCharged: takesCharged.get(line.id) ?? 0,
         reusedFrom: line.reusedFrom,
         fishDictionary: line.fishDictionary,
+        fishProvider: line.fishProvider,
         ...(line.status === 'draft' ? {reusable: line.reusable} : {}),
         duration: line.project?.duration || 0,
         audioPath: line.jobId ? `/v1/audio/${line.jobId}` : '',
@@ -1737,7 +1810,11 @@ export class Production {
     const fishLines = open.filter(
       line => (episode.show.cast.find(c => c.name === line.speaker)?.provider ?? 'fish') === 'fish',
     );
-    const tool = fishLines.length ? (await this.fish.tools()).find(t => t.name === 'text_to_speech') : undefined;
+    // DEV-42: the show's path (MCP or Fish's HTTP API) decides the schema; an API show needs its key first.
+    const path = this.fishProviderOf(episode.show.id);
+    if (fishLines.length) this.assertFishPathReady(path);
+    const speech = fishLines.length ? await this.fishSpeech(episode.show.id, {live: true}) : undefined,
+      tool = speech ? {inputSchema: speech.schema} : undefined;
     if (fishLines.length && !tool)
       throw new Error('Fish text_to_speech is unavailable. Connect Fish and refresh its schema.');
     // DEV-41: a dictionary or latency Fish's live schema doesn't take refuses before anything is reserved.

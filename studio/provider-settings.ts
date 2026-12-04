@@ -53,6 +53,14 @@ export function providerRow(p: any, now: number) {
     updated: account ? accountUpdated(count(account.checkedAt), now) : '',
     accountError: typeof p.accountError === 'string' ? p.accountError : '',
     limitChanged: limitChanged(p.limitChangedAt, p.limitChangedBy, now),
+    // DEV-42: Fish's HTTP API path. A service without it sends none of these, which hides the API card.
+    fishProvider: p.provider === 'fish' && (p.fishProvider === 'mcp' || p.fishProvider === 'api') ? p.fishProvider : '',
+    apiKeyConfigured: p.provider === 'fish' && p.apiKeyConfigured === true,
+    apiKeySource:
+      p.provider === 'fish' && (p.apiKeySource === 'settings' || p.apiKeySource === 'environment')
+        ? p.apiKeySource
+        : '',
+    apiKeyError: p.provider === 'fish' && typeof p.apiKeyError === 'string' ? p.apiKeyError : '',
   };
 }
 

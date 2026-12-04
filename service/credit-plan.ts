@@ -26,6 +26,7 @@ import {Conflict, Invalid} from './errors';
 import {log} from './log';
 import type {Production} from './production';
 import type {Store} from './store';
+import type {FishPath} from './fish-api';
 
 /** A cached dry-run quote is reused for a day; Fish prices rarely change, and the worker re-quotes anyway. */
 export const QUOTE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -54,9 +55,10 @@ export function saveQuote(db: Database, args: Record<string, unknown>, quote: nu
  * not known as foreign PVCs. `default` (1.0, Fish's published rate) until 2,000 bytes are settled.
  */
 export function creditsPerByte(store: Pick<Store, 'db' | 'fishPvcVoices'>) {
+  // DEV-42: API jobs settle at their billed bytes by construction, so they never calibrate MCP estimates.
   const rows = store.db
     .query(
-      "SELECT length(CAST(json_extract(args,'$.text') AS BLOB)) AS bytes,charged,COALESCE(json_extract(args,'$.voice_id'),json_extract(args,'$.reference_id'),json_extract(args,'$.voice'),'') AS voice FROM jobs WHERE status='succeeded' AND charged>0 AND NOT EXISTS (SELECT 1 FROM provider_jobs p WHERE p.job=jobs.id) ORDER BY created DESC LIMIT 300",
+      "SELECT length(CAST(json_extract(args,'$.text') AS BLOB)) AS bytes,charged,COALESCE(json_extract(args,'$.voice_id'),json_extract(args,'$.reference_id'),json_extract(args,'$.voice'),'') AS voice FROM jobs WHERE status='succeeded' AND charged>0 AND json_extract(args,'$.fish_path') IS NULL AND NOT EXISTS (SELECT 1 FROM provider_jobs p WHERE p.job=jobs.id) ORDER BY created DESC LIMIT 300",
     )
     .all() as {bytes: number | null; charged: number; voice: string}[];
   const pvc = store.fishPvcVoices();
@@ -72,6 +74,14 @@ export function creditsPerByte(store: Pick<Store, 'db' | 'fishPvcVoices'>) {
   if (bytes < CALIBRATION_MIN_BYTES) return {creditsPerByte: 1, source: 'default' as const, settledJobs: jobs};
   const ratio = Math.min(2, Math.max(0.5, charged / bytes));
   return {creditsPerByte: Math.round(ratio * 10000) / 10000, source: 'history' as const, settledJobs: jobs};
+}
+
+/**
+ * DEV-42: the estimate basis for a show's path. Fish's HTTP API bills exactly the UTF-8 bytes of the text, so
+ * API estimates are bytes × 1 (×2 for a known foreign PVC, kept conservative); MCP keeps its calibration.
+ */
+export function pathBasis(store: Pick<Store, 'db' | 'fishPvcVoices'>, path: FishPath) {
+  return path === 'api' ? {creditsPerByte: 1, source: 'api_bytes' as const, settledJobs: 0} : creditsPerByte(store);
 }
 
 /** Inclusive 1-based line numbers, as get_episode numbers its lines. */
@@ -121,14 +131,14 @@ function lineArgs(episode: CreditEpisode, line: {speaker: string; text: string},
  * cached quotes; `estimate` is the whole episode's expected charge.
  */
 export function episodeCredits(
-  production: Pick<Production, 'store' | 'fish'>,
+  production: Pick<Production, 'store' | 'fishSpeech' | 'fishProviderOf'>,
   episode: CreditEpisode,
   reusable: Map<string, string>,
 ) {
   const store = production.store,
-    schema = production.fish.knownTools?.()?.find(t => t.name === 'text_to_speech')?.inputSchema,
+    schema = production.fishSpeech(episode.show.id)?.schema,
     pvc = store.fishPvcVoices(),
-    basis = creditsPerByte(store),
+    basis = pathBasis(store, production.fishProviderOf(episode.show.id)),
     jobs = new Map(
       (
         store.db
@@ -317,7 +327,15 @@ export async function quoteEpisode(
   const open = episode.lines.filter(
     l => !l.jobId && (!options.lines || (Number(l.id) >= options.lines.from && Number(l.id) <= options.lines.to)),
   );
-  if (open.some(l => l.provider === 'fish'))
+  // DEV-42: the show's path. Fish's HTTP API has no free quote, so API lines are priced by their bytes
+  // (labelled estimates) and no Fish call is made; an API show without a key is refused like generation.
+  const path = production.fishProviderOf(episode.show.id);
+  if (open.some(l => l.provider === 'fish') && path === 'api') {
+    production.assertFishPathReady(path);
+    schema = production.fishSpeech(episode.show.id)?.schema;
+    quoteError =
+      'Fish’s HTTP API has no free quote: these are estimates from the bytes sent (1 credit = 1 UTF-8 byte of the text, tags included; Fish bills the API in USD per million UTF-8 bytes). No Fish call was made.';
+  } else if (open.some(l => l.provider === 'fish'))
     try {
       schema = (await production.fish.tools()).find(t => t.name === 'text_to_speech')?.inputSchema;
       if (!schema) quoteError = 'Fish text_to_speech is unavailable. Connect Fish and refresh its schema.';
@@ -331,8 +349,8 @@ export async function quoteEpisode(
   const sendIssue = schema ? fishSendIssue(schema as Record<string, any>, episode.fishSend) : null;
   if (sendIssue) throw new Invalid(sendIssue.message, {code: sendIssue.code});
   const pvc = store.fishPvcVoices(),
-    basis = creditsPerByte(store),
-    canQuote = !!schema && supportsDryRun(schema);
+    basis = pathBasis(store, path),
+    canQuote = path === 'mcp' && !!schema && supportsDryRun(schema);
   type Row = {
     id: string;
     speaker: string;
@@ -407,6 +425,12 @@ export async function quoteEpisode(
     status: episode.status,
     quoted: rows.every(r => r.source !== 'estimate'),
     ...(quoteError ? {quoteError} : {}),
+    /** DEV-42: the path these lines would go out on, and what a credit means there. */
+    fishProvider: path,
+    unit:
+      path === 'api'
+        ? 'credits = UTF-8 bytes of the text sent (tags included); Fish bills its HTTP API in USD per million UTF-8 bytes. Estimates only: the API has no free quote.'
+        : 'Fish credits (1 per UTF-8 byte of the text sent, tags included).',
     total,
     reserved,
     lines: rows,

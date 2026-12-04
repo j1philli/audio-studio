@@ -26,6 +26,8 @@ const schema = z.object({
   TRUST_PROXY: z.preprocess(unset, z.coerce.number().int().min(0).max(10).default(0)),
   AUDIO_STUDIO_OPENAI_KEY: optional,
   AUDIO_STUDIO_XAI_KEY: optional,
+  /** DEV-42: Fish's HTTP API key (optional). A key saved in the owner's settings wins over it. */
+  AUDIO_STUDIO_FISH_API_KEY: optional,
   AUDIO_STUDIO_CREDENTIAL_KEY: optional,
   ASR_WHISPER_BIN: optional,
   ASR_WHISPER_MODEL: optional,
@@ -46,7 +48,8 @@ export type Env = {
   studioToken?: string;
   /** TRUST_PROXY: reverse proxies in front of the service whose X-Forwarded-For is trusted (default 0 = none). */
   trustProxy: number;
-  providerKeys: {openai?: string; xai?: string};
+  /** `fishApi`: AUDIO_STUDIO_FISH_API_KEY, the fallback when no Fish API key is saved in settings. */
+  providerKeys: {openai?: string; xai?: string; fishApi?: string};
   /** Raw AUDIO_STUDIO_CREDENTIAL_KEY; decoding belongs to the credentials module. */
   credentialKey?: string;
   /**
@@ -78,7 +81,11 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     dataDir: resolve(e.DATA_DIR),
     studioToken: e.STUDIO_TOKEN,
     trustProxy: e.TRUST_PROXY,
-    providerKeys: {openai: e.AUDIO_STUDIO_OPENAI_KEY, xai: e.AUDIO_STUDIO_XAI_KEY},
+    providerKeys: {
+      openai: e.AUDIO_STUDIO_OPENAI_KEY,
+      xai: e.AUDIO_STUDIO_XAI_KEY,
+      fishApi: e.AUDIO_STUDIO_FISH_API_KEY,
+    },
     credentialKey: e.AUDIO_STUDIO_CREDENTIAL_KEY,
     asr: {bin: e.ASR_WHISPER_BIN, model: e.ASR_WHISPER_MODEL, threads: e.ASR_THREADS, parallel: e.ASR_PARALLEL},
     assets,

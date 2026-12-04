@@ -4,6 +4,7 @@ import {TaskJournal} from './journal';
 import {Credentials, isEnvelope} from '../credentials';
 import {FISH_CREDIT_LIMIT_MAX} from '../limits';
 import type {FishAccountSnapshot} from '../fish-account';
+import {FISH_PROVIDER_SETTING, fishApiKey, fishPath, globalFishPath} from '../fish-api';
 /** Providers with an owner-supplied key and a dollar limit. */
 const provider = z.enum(['openai', 'xai']);
 const key = z
@@ -25,15 +26,22 @@ const dollarInput = z
     cap: z.number().int().min(0).max(1000000000),
   })
   .strict();
-/** Fish connects through OAuth, so its settings carry no key; `cap` is the owner's credit limit. */
+/**
+ * Fish's MCP connection signs in through OAuth; `key` is its optional HTTP API key (DEV-42), sealed like
+ * the other provider keys and never returned. `cap` is the owner's credit limit. `fishProvider` sets the
+ * global path (`mcp` default, or `api`); omitted keeps it.
+ */
 const fishInput = z
   .object({
     expectedRevision: z.number().int().nonnegative(),
     provider: z.literal('fish'),
-    key: z
-      .object({action: z.literal('keep')}, {message: 'Fish connects through Fish Audio sign-in; its key must be kept.'})
-      .strict(),
+    key: z.discriminatedUnion('action', [
+      z.object({action: z.literal('keep')}).strict(),
+      z.object({action: z.literal('remove')}).strict(),
+      z.object({action: z.literal('replace'), value: fishApiKey}).strict(),
+    ]),
     cap: z.number().int().min(0).max(FISH_CREDIT_LIMIT_MAX),
+    fishProvider: fishPath.optional(),
   })
   .strict();
 /** Fish settings when `provider` is "fish"; otherwise the dollar-provider schema and its errors. */
@@ -41,13 +49,15 @@ const parseUpdate = (value: unknown) =>
   (value as {provider?: unknown} | null)?.provider === 'fish' ? fishInput.parse(value) : dollarInput.parse(value);
 type Provider = z.infer<typeof provider>;
 const purpose = (name: Provider) => 'provider.credential:' + name;
+/** The sealed Fish HTTP API key (DEV-42). */
+const FISH_API_PURPOSE = 'provider.credential:fish-api';
 export class ProviderConfig {
   /** Cached Fish account (set by the service); without it Fish reports no account. */
   fishAccount?: {snapshot(): FishAccountSnapshot};
   constructor(
     private readonly store: Store,
     readonly journal: TaskJournal,
-    private readonly environment: Partial<Record<Provider, string>> = {},
+    private readonly environment: Partial<Record<Provider | 'fishApi', string>> = {},
     private readonly now: () => number = Date.now,
     private readonly credentials: Credentials = Credentials.forDir(store.dir),
   ) {
@@ -73,6 +83,29 @@ export class ProviderConfig {
         'The saved provider credential could not be opened. Restore the server key or replace this credential in settings.',
       );
     }
+  }
+  /**
+   * DEV-42: Fish's HTTP API key. A key saved in settings wins; AUDIO_STUDIO_FISH_API_KEY is the fallback.
+   * Never returned by any route or tool; only `apiKeyConfigured` and `apiKeySource` are reported.
+   */
+  fishApiKey(): string | undefined {
+    const envelope = this.store.get<unknown>(FISH_API_PURPOSE);
+    if (envelope !== undefined) {
+      try {
+        if (!isEnvelope(envelope)) throw new Error('Invalid credential');
+        return fishApiKey.parse(this.credentials.open(FISH_API_PURPOSE, envelope));
+      } catch {
+        throw new Error(
+          'The saved Fish API key could not be opened. Restore the server key or replace the Fish API key in settings.',
+        );
+      }
+    }
+    const env = this.environment.fishApi;
+    return env ? fishApiKey.parse(env) : undefined;
+  }
+  private fishApiKeySource(): 'settings' | 'environment' | null {
+    if (this.store.get<unknown>(FISH_API_PURPOSE) !== undefined) return 'settings';
+    return this.environment.fishApi ? 'environment' : null;
   }
   revision() {
     return this.store.get<number>('provider.configuration-revision') ?? 0;
@@ -120,6 +153,13 @@ export class ProviderConfig {
         ? (this.fishAccount?.snapshot() ?? {account: null, accountError: ''})
         : {account: null, accountError: ''},
       changed = this.store.fishLimitChange();
+    let apiKeyConfigured = false,
+      apiKeyError = '';
+    try {
+      apiKeyConfigured = !!this.fishApiKey();
+    } catch (error) {
+      apiKeyError = (error as Error).message;
+    }
     return {
       provider: 'fish' as const,
       configured,
@@ -136,6 +176,11 @@ export class ProviderConfig {
       limitChangedBy: changed?.by ?? null,
       account,
       accountError,
+      /** DEV-42: the global Fish path (a show may override it) and whether an HTTP API key is set (never the key). */
+      fishProvider: globalFishPath(this.store),
+      apiKeyConfigured,
+      apiKeySource: this.fishApiKeySource(),
+      apiKeyError,
     };
   }
   /** Owner settings only. Never expose this method as an agent tool. `by` names the owner's device, when known. */
@@ -146,7 +191,12 @@ export class ProviderConfig {
         const revision = this.revision();
         if (input.expectedRevision !== revision)
           throw new Error('Provider settings changed on another device. Refresh them before saving.');
-        if (input.provider !== 'fish') {
+        if (input.provider === 'fish') {
+          if (input.key.action === 'replace')
+            this.store.set(FISH_API_PURPOSE, this.credentials.seal(FISH_API_PURPOSE, input.key.value));
+          else if (input.key.action === 'remove') this.store.remove(FISH_API_PURPOSE);
+          if (input.fishProvider !== undefined) this.store.set(FISH_PROVIDER_SETTING, input.fishProvider);
+        } else {
           if (this.environment[input.provider] && input.key.action !== 'keep')
             throw new Error('This key is managed on the server. Change its deployment setting instead.');
           if (input.key.action === 'replace')

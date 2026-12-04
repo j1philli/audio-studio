@@ -356,9 +356,12 @@ export class Takes {
     const result = await spliceFiles(base, wav, splice.sourceStart, splice.sourceEnd);
     return {metadata: result.metadata, text: this.current(job.id)?.text, layout: result.layout};
   }
-  /** Fish's last discovered text_to_speech schema, without a network call; null before any discovery. */
-  fishSchema(): Record<string, any> | null {
-    return (this.production.fish.knownTools?.() ?? []).find(t => t.name === 'text_to_speech')?.inputSchema ?? null;
+  /**
+   * The schema `show`'s Fish lines are built against, without a network call: on MCP Fish's last discovered
+   * text_to_speech schema (null before any discovery); on the API path (DEV-42) the HTTP API's.
+   */
+  fishSchema(show: string): Record<string, any> | null {
+    return this.production.fishSpeech(show)?.schema ?? null;
   }
   list(id: string, lineId: string, limit = 3) {
     const ep = this.production.episode(id),
@@ -368,7 +371,7 @@ export class Takes {
       throw new Error('Use a take limit from 0 (all) to 5,000.');
     const rows = this.production.store.db
       .query(
-        "SELECT t.job AS id,t.text,t.direction,t.created,j.request_key,j.status,j.error,j.reserved,j.quoted,j.charged,j.result,json_extract(j.args,'$.pronunciation_dictionary') AS dictionary FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=? AND t.line=? ORDER BY t.created DESC,t.rowid DESC",
+        "SELECT t.job AS id,t.text,t.direction,t.created,j.request_key,j.status,j.error,j.reserved,j.quoted,j.charged,j.result,json_extract(j.args,'$.pronunciation_dictionary') AS dictionary,json_extract(j.args,'$.fish_path') AS fish_path FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=? AND t.line=? ORDER BY t.created DESC,t.rowid DESC",
       )
       .all(id, lineId) as {
       id: string;
@@ -383,11 +386,12 @@ export class Takes {
       result: string | null;
       request_key: string;
       dictionary: string | null;
+      fish_path: string | null;
     }[];
     const member = ep.show.cast.find(c => c.name === line.speaker),
       provider = member?.provider ?? 'fish',
       // Round 6 #3: the model a retake sends and how it takes a direction (from the last discovered Fish schema).
-      schema = provider === 'fish' ? this.fishSchema() : null,
+      schema = provider === 'fish' ? this.fishSchema(ep.show.id) : null,
       model = provider === 'fish' ? effectiveFishModel(member && normalizeCastModel(member).model, schema) : null;
     return {
       episodeId: id,
@@ -395,6 +399,8 @@ export class Takes {
       provider,
       model,
       directions: directionSupport(provider, model ?? undefined, schema),
+      /** DEV-42: the Fish path a new retake of this line goes out on (the show's, else the global setting). */
+      fishProvider: provider === 'fish' ? this.production.fishProviderOf(ep.show.id) : null,
       personality: member?.personality || '',
       audioRevision: this.revision(id),
       creditLimit: this.production.store.fishLimit(),
@@ -417,6 +423,8 @@ export class Takes {
         duration: r.status === 'succeeded' ? JSON.parse(r.result!).project.duration : 0,
         adopted: r.id === line.jobId,
         fishDictionary: sentDictionary(r.dictionary),
+        /** DEV-42: the Fish path this take was submitted on (its job's arguments); null for other providers. */
+        fishProvider: provider === 'fish' ? (r.fish_path === 'api' ? 'api' : 'mcp') : null,
         ...(r.status === 'failed' ? {providerError: this.providerError(r.id, r.result, r.error)} : {}),
         ...this.spliceView(r.id),
       })),
@@ -601,7 +609,11 @@ export class Takes {
         .immediate();
       return this.list(id, input.lineId, 0);
     }
-    const tool = (await this.production.fish.tools()).find(t => t.name === 'text_to_speech');
+    // DEV-42: the show's path (MCP or Fish's HTTP API) decides the schema; an API show needs its key first.
+    const path = this.production.fishProviderOf(ep.show.id);
+    this.production.assertFishPathReady(path);
+    const speech = await this.production.fishSpeech(ep.show.id, {live: true}),
+      tool = speech ? {inputSchema: speech.schema} : undefined;
     if (!tool) throw new Error('Fish speech generation is unavailable.');
     // DEV-41: a dictionary or latency Fish's live schema doesn't take refuses before anything is reserved.
     const fishSend = this.production.fishSendOf(id),
@@ -629,10 +641,11 @@ export class Takes {
     const validate = compiledValidator(tool.inputSchema);
     if (!validate(args)) throw new Error(`Retake arguments do not match Fish: ${JSON.stringify(validate.errors)}`);
     // R3a: the text as sent (wrapper, respellings and any inline direction) must fit Fish's span and call limits.
+    // The account limit comes from the MCP connection's balance; it governs MCP calls only.
     const sentIssues = sentTextIssues(
       String(args.text),
       `Line ${input.lineId} (${line.speaker})`,
-      this.production.perCallTextLimit(),
+      path === 'mcp' ? this.production.perCallTextLimit() : undefined,
     );
     if (sentIssues.length)
       throw new Invalid(`${sentIssues.join(' ')} No generation was queued.`, {code: 'text_too_long'});

@@ -23,6 +23,9 @@ members Studio
   state providerName = "fish"
   state providerKey = ""
   state providerCap = "0"
+  // DEV-42: Fish's global path as chosen on the HTTP API card, and which card's Save last ran ("limit" or "api").
+  state fishPath = "mcp"
+  state providerSaveFrom = ""
   state providerLoaded = ""
   state connectionLabel = ""
   state connectionGenerate = false
@@ -52,6 +55,8 @@ members Studio
   derive issuedAccess = issuedConnection.length > 0 ? issuedConnection.map(c => c.access).join("") : connectionAccess == "all" ? "All shows" : connectionPickedShows.map(s => s.name).join(", ")
   derive openConnection = agentConnections.items.filter(c => c.id == top(nav).params.connection)
   derive providerError = match providerSaved { case some(r) => r.error, case none => "" }
+  // The service's saved Fish path; empty from a service without the HTTP API path (the card stays hidden).
+  derive fishPathNow = providerSettings.providers.filter(p => p.provider == "fish").map(p => p.fishProvider).join("")
   // Fish (docs/providers/FISH-SETTINGS.md): its row on /v1/providers says whether the service is
   // signed in to fish.audio; a service without that row still answers it on /v1/status.
   derive fishListed = providerSettings.providers.filter(p => p.provider == "fish").length > 0
@@ -87,6 +92,7 @@ members Studio
     providerLoaded = `${providerName}-${providerSettings.revision}`
     providerCap = providerCapNow
     providerKey = ""
+    fishPath = fishPathNow == "" ? "mcp" : fishPathNow
   task clearSettingsSecrets when top(nav).name != "providers" and not agentConnectionRoute(top(nav).name) key=top(nav).url
     after(1, clearSettingsSecrets)
   action clearSettingsSecrets
@@ -117,8 +123,16 @@ members Studio
     providerKey = v
   action setProviderCap(v: string)
     providerCap = v
+  action setFishPath(v: string)
+    fishPath = v
+  // Fish's limit Save keeps its API key and path; only the HTTP API card changes those.
   action saveProvider(action: string)
-    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, providerName, action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerKey, providerCap)
+    providerSaveFrom = "limit"
+    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, providerName, providerName == "fish" ? "keep" : action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerName == "fish" ? "" : providerKey, providerCap, "")
+  // The HTTP API card: the path and a new or removed key, with the saved limit (not one being typed).
+  action saveFishApi(action: string)
+    providerSaveFrom = "api"
+    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, "fish", action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerKey, providerCapNow, fishPathNow == "" ? "" : fishPath)
   action afterProviderSaved
     match providerSaved
       case some(r)

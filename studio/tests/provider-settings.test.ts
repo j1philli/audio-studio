@@ -58,6 +58,10 @@ const fish = {
   accountError: '',
   limitChangedAt: NOW - 3600_000,
   limitChangedBy: 'Josh’s Mac',
+  fishProvider: 'api',
+  apiKeyConfigured: true,
+  apiKeySource: 'settings',
+  apiKeyError: '',
 };
 const openai = {
   provider: 'openai',
@@ -94,6 +98,10 @@ test('the provider rows carry exactly the view’s fields, with the Fish account
     updated: 'Updated 2 minutes ago',
     accountError: '',
     limitChanged: 'Changed 1 hour ago on Josh’s Mac',
+    fishProvider: 'api',
+    apiKeyConfigured: true,
+    apiKeySource: 'settings',
+    apiKeyError: '',
   });
   expect(settings.providers.find((p: any) => p.provider === 'openai')).toMatchObject({
     hasAccount: false,
@@ -101,7 +109,19 @@ test('the provider rows carry exactly the view’s fields, with the Fish account
     remaining: 0,
     updated: '',
     accountError: '',
+    fishProvider: '',
+    apiKeyConfigured: false,
+    apiKeySource: '',
   });
+});
+
+test('a service without the HTTP API path reports no Fish path, which hides the API card', async () => {
+  const {fishProvider: _p, apiKeyConfigured: _c, apiKeySource: _s, apiKeyError: _e, ...old} = fish;
+  serve(() => [200, {revision: 1, providers: [old, {...openai, fishProvider: 'api', apiKeyConfigured: true}]}]);
+  const rows = (await call('providerSettings', [E], store, memory())).providers;
+  expect(rows[0]).toMatchObject({fishProvider: '', apiKeyConfigured: false, apiKeySource: '', apiKeyError: ''});
+  // Only Fish's row carries them.
+  expect(rows[1]).toMatchObject({fishProvider: '', apiKeyConfigured: false});
 });
 
 test('a failed balance read keeps the last account and says why', async () => {
@@ -138,7 +158,7 @@ test('the Fish limit is whole credits, sent with the key kept', async () => {
   const seen = serve((method, path) =>
     method === 'POST' && path === '/v1/providers/settings' ? [200, {revision: 4, providers: [fish]}] : [404, {}],
   );
-  expect(await call('saveProviderSettings', [E, '', 3, 'fish', 'keep', '', '25,000'], store, memory())).toEqual({
+  expect(await call('saveProviderSettings', [E, '', 3, 'fish', 'keep', '', '25,000', ''], store, memory())).toEqual({
     ok: true,
     error: '',
   });
@@ -149,12 +169,36 @@ test('the Fish limit is whole credits, sent with the key kept', async () => {
       body: {expectedRevision: 3, provider: 'fish', key: {action: 'keep'}, cap: 25000},
     },
   ]);
-  expect((await call('saveProviderSettings', [E, '', 3, 'fish', 'remove', '', '1'], store, memory())).error).toBe(
-    'Fish Audio has no key to change.',
-  );
-  expect((await call('saveProviderSettings', [E, '', 3, 'fish', 'keep', '', '1.5'], store, memory())).error).toBe(
+  expect((await call('saveProviderSettings', [E, '', 3, 'fish', 'keep', '', '1.5', ''], store, memory())).error).toBe(
     'Enter the limit as a whole number of credits.',
   );
+});
+
+test('the HTTP API card sends the path and a new or removed Fish key, and nothing it was not given', async () => {
+  const seen = serve((method, path) =>
+    method === 'POST' && path === '/v1/providers/settings' ? [200, {revision: 5, providers: [fish]}] : [404, {}],
+  );
+  const save = (args: unknown[]) => call('saveProviderSettings', [E, '', 4, 'fish', ...args], store, memory());
+  expect(await save(['replace', 'test-fish-key-0003', '50,000', 'api'])).toEqual({ok: true, error: ''});
+  expect(await save(['remove', '', '50,000', 'mcp'])).toEqual({ok: true, error: ''});
+  expect(await save(['keep', '', '50,000', ''])).toEqual({ok: true, error: ''});
+  expect(seen.map(s => s.body)).toEqual([
+    {
+      expectedRevision: 4,
+      provider: 'fish',
+      key: {action: 'replace', value: 'test-fish-key-0003'},
+      cap: 50000,
+      fishProvider: 'api',
+    },
+    {expectedRevision: 4, provider: 'fish', key: {action: 'remove'}, cap: 50000, fishProvider: 'mcp'},
+    {expectedRevision: 4, provider: 'fish', key: {action: 'keep'}, cap: 50000},
+  ]);
+  // A path is Fish's only, and only mcp or api.
+  expect((await save(['keep', '', '1', 'http'])).error).toBe('Choose how Fish voices are sent.');
+  expect(
+    (await call('saveProviderSettings', [E, '', 4, 'openai', 'keep', '', '1', 'api'], store, memory())).error,
+  ).toBe('Choose how Fish voices are sent.');
+  expect(seen).toHaveLength(3);
 });
 
 test('Refresh asks the service for a fresh Fish balance', async () => {

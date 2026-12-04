@@ -24,6 +24,7 @@ import {Store} from './store';
 import {Fish} from './fish';
 import {FishAccount} from './fish-account';
 import {Worker} from './worker';
+import {FishApi} from './fish-api';
 import {Production} from './production';
 import {ProviderTasks, TrialJobs, type Kick} from './provider-tasks';
 import {loadEnv, type Env} from './env';
@@ -47,7 +48,10 @@ export type ServiceOptions = {
   token?: string;
   fish?: Fish;
   providerTransport?: Transport;
-  providerKeys?: Partial<Record<'openai' | 'xai', string>>;
+  /** `fishApi` (DEV-42): Fish's HTTP API key fallback, as AUDIO_STUDIO_FISH_API_KEY. */
+  providerKeys?: Partial<Record<'openai' | 'xai' | 'fishApi', string>>;
+  /** DEV-42: the HTTP client for Fish's API (tests pass a fake; nothing else is ever called). */
+  fishApiHttp?: (input: string, init: RequestInit) => Promise<Response>;
   musicTransport?: Transport;
   musicDownload?: (url: string) => Promise<Response>;
   voiceUpload?: (url: string, path: string, hash: string) => Promise<void>;
@@ -180,6 +184,10 @@ export function createService(options: ServiceOptions = {}) {
     call: (name, args, callOptions) => fish.call(name, args, callOptions),
   });
   providerConfig.fishAccount = fishAccount;
+  // DEV-42: Fish's HTTP API. The key is read per call (a key saved in settings wins over the environment).
+  const fishApi = new FishApi(() => providerConfig.fishApiKey(), options.fishApiHttp);
+  production.fishApi = fishApi;
+  worker.fishApi = fishApi;
   // R3a: prepare_episode and request_line_retake check sent text against the account's per-call limit.
   production.perCallTextLimit = () => fishAccount.snapshot().account?.perCallTextLimit;
   const provider = providerRuntime(

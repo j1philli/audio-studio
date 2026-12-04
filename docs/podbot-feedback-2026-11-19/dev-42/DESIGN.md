@@ -1,8 +1,67 @@
 # DEV-42: Fish provider toggle (MCP or API), with the dictionary on the API path (design)
 
-**Status:** draft for review, Dec 4 2026. Branch `fish-api-toggle-2026-12-04`, from `main` 269f0d2 (live MCP 0.16.1, schema 13).
+**Status:** built Dec 4 2026 after design reviews by Sol, Astra, Opus, Fable, Grok, Neon and Argon ([design-review-*.md](.)). **The "As built" section below overrides the draft that follows it wherever they differ.** Originally a draft for review, Dec 4 2026. Branch `fish-api-toggle-2026-12-04`, from `main` 269f0d2 (live MCP 0.16.1, schema 13).
 **Inputs:** the relayed spec (below), Pod Bot's dictionary handoff [fish-dictionary.md](fish-dictionary.md), and the DEV-41 records in [../dev-41/](../dev-41/RESPONSE.md).
 **Scope:** build only. No deploy, no key on any server, and no real Fish call (MCP or HTTP) in tests or anywhere else.
+
+
+## As built (after the design reviews)
+
+### Decisions
+- **API model default:** `drama-3`. The MTG Lore rules are IPA, which only drama-3 reads. All seven reviewers agreed. The draft's `s2.1-pro` is gone. A cast member may still pin another model from the API enum. If a show pins a dictionary while using a non-drama-3 model, its IPA rules are ignored by Fish. This is not refused yet (see "Not done").
+- **Path marker:** `fish_path` is a schema property `{const: 'api', default: 'api'}` in `FISH_API_TTS_SCHEMA`.
+  - `speechArguments` copies schema defaults, so every API line, reuse estimate, quote and retake gets the marker from the same builder. No call site adds it by hand.
+  - The marker validates against the API schema, and `fishApiRequest` strips it before sending.
+  - It is the only field besides `model` with a default, so latency and the other controls are sent only when set.
+- **Missing key:** refused with `fish_api_key_missing` on quote, generate and retake (only when the request has Fish lines, and after the retake replay check). Nothing is reserved, and nothing falls back to MCP.
+- **HTTP outcomes:** `fetch` uses `redirect: 'manual'`, so a 3xx is never followed or replayed.
+
+| Answer | Status | Reservation |
+|---|---|---|
+| 2xx with audio (or no or octet-stream type), stored whole as `<id>.download` | `downloading`, then processed locally; `succeeded` | Settled at billed bytes (×2 for a known foreign PVC, as reserved), in the same transaction as `succeeded` |
+| 401, 402, 403 | `failed` (401 says replace the key; 402 says add API credit) | Released (0), in the same transaction |
+| 429 | `failed` ("too many at once; retake shortly"). No automatic retry: an unverified 429 could come from a proxy. | Released (0) |
+| Any other status (3xx, other 4xx, 5xx incl. 503), transport error or timeout, a non-audio or empty 200, a broken stream | `needs_review`, with a bounded receipt (status, allow-listed headers, a bounded error excerpt) | Kept |
+| A restart while `submitting` | `needs_review` (`recoverInFlight`) | Kept |
+| Processing (ffmpeg) fails on a stored download | Retried locally up to 5 times with backoff, then `needs_review`. Never POSTed again; the download is kept. | Kept until success |
+
+- **Status ordering:** the job stays `submitting` until `<id>.download` is complete on disk. A crash or broken stream before then is reviewed, never resent.
+- **Download repair:** for an API job, repair reprocesses the retained `<id>.download` locally. If the file is gone, it says to restore from backup. It never sends a request.
+- **Calibration:** API rows are excluded from the MCP `creditsPerByte` calibration. API quotes use 1 credit per byte, labelled `source: 'api_bytes'`.
+- **Text limits:** the MCP account's `perCallTextLimit` applies only to MCP shows.
+- **`generate_trial`** (`FishTasks.queue`) stays MCP-only and refuses `fish_path`.
+- **`save_show`:** it resolves the path this save leaves the show on (the incoming override, else the stored one, else the global value) and the merged dictionary and latency, then checks them against that path's schema. One save can switch to `api` and pin a dictionary. A save that moves a pinned show to `mcp` is refused unless the same save clears the pin, or MCP's schema has the field. When no MCP schema has been discovered yet, DEV-41's rule still holds: the save is kept and checked again at quote, generate and retake.
+
+### The API key (scope added Dec 4: Settings UI)
+- **Sources:** a key the owner saves in Settings wins. Otherwise the service reads `AUDIO_STUDIO_FISH_API_KEY`.
+- **Storage:** the saved key is sealed with the service's credential key (`Credentials`, purpose `provider.credential:fish-api`), like the OpenAI and xAI keys. It is never returned by any route, tool, receipt or log.
+- **Reporting:** `GET /v1/providers` (fish) and `get_provider_capabilities` report `apiKeyConfigured`, `apiKeySource` (`settings` or `environment`) and `apiKeyError`. This lets the owner check the key without a Fish call.
+- **Who can change it:** only the owner, through `POST /v1/providers/settings` with `provider: "fish"` and `key: keep | remove | replace`. This is the same owner-only route as the limit; agents get 403. A malformed key (whitespace or control characters) is refused.
+- **App:** Settings › Providers › Fish Audio has a new **HTTP API** card. It appears only when the service reports `fishProvider`, so an older service hides it.
+  - **Path picker:** "Send voices through": Fish connection or HTTP API.
+  - **Key status:** Not set, Saved, Set on the server, or Can't be read.
+  - **Key field:** a write-only "New key" password field ("Unchanged" when one is saved), cleared after a save and when leaving Settings.
+  - **Buttons:** Save, and "Remove saved key".
+  - **Warning:** choosing HTTP API with no key says Fish voices will be refused, not sent another way.
+  - **Limit card:** its Save always keeps the key and path.
+
+### Rollback to 0.16.1 (corrects D11)
+D11 was wrong. On 0.16.1, a queued API job would go to MCP `text_to_speech` with `fish_path` in its arguments. A schema refusal there may land in `needs_review` with its reservation held, and an MCP server that ignores extra keys would bill it over MCP.
+
+Rollback therefore needs a gate first:
+1. Set the global path to `mcp` and clear every show's `fishProvider`.
+2. Wait until no job carrying `fish_path` is in `queued`, `held`, `submitting`, `waiting` or `downloading`. Check with `SELECT COUNT(*) FROM jobs WHERE json_extract(args,'$.fish_path') IS NOT NULL AND status IN ('queued','held','submitting','waiting','downloading')`, which must be 0. Cancel, or let finish, any that remain.
+3. Clear dictionary pins on shows returning to MCP if the MCP schema lacks the field.
+
+Finished API jobs are rollback-safe: their takes stay, and their marked arguments never match an MCP reuse key.
+
+### Not done (and why)
+- **Dictionary on a non-drama-3 API model:** no warning or refusal yet. The default is drama-3 and the MTG Lore narrator pins drama-3. A rule would need to know each dictionary's notation (IPA or CMU), which the pin does not record.
+- **Magic-byte audio check:** an `audio/*` 200 that isn't really audio fails ffmpeg processing, which retries locally and then goes to `needs_review`. That outcome is safe (nothing resent, reservation kept), so no separate check was added.
+- **`format: wav`** (Neon) instead of mp3: kept mp3 (Fish's default), since processing transcodes either way. Changing it later only changes the body.
+- **Bounded 429 backoff** (Neon, Sol): not built. 429 fails and releases, which is the safe choice when the rejection can't be verified as Fish's. A retake is one call.
+
+## Original draft
 
 ## Spec, in short
 1. **The toggle.** `fishProvider` is `mcp` or `api`.
