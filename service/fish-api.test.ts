@@ -1064,7 +1064,19 @@ test('an API take is stored and served like an MCP take: same store, audioUrl, a
         expect(got.cache).toBe(token === agent.token ? 'private, no-store' : 'private, max-age=31536000');
         expect(got.bytes!.equals(file)).toBe(true);
       }
-      expect((await fetchRaw(t, take.audioPath, agent.token, 'HEAD')).status).toBe(200);
+      const head = await t.app.fetch(
+        new Request('http://127.0.0.1:4330' + take.audioPath, {
+          method: 'HEAD',
+          headers: {Authorization: `Bearer ${agent.token}`},
+        }),
+      );
+      expect([head.status, head.headers.get('content-type'), head.headers.get('content-length')]).toEqual([
+        200,
+        'audio/wav',
+        String(file.length),
+      ]);
+      expect((await head.arrayBuffer()).byteLength).toBe(0);
+      expect((await fetchRaw(t, take.audioPath, 'api-owner', 'HEAD')).status).toBe(200);
       // Refused: no credential, an unknown credential, and any write method for an agent.
       expect((await fetchRaw(t, take.audioPath, null)).status).toBe(401);
       expect((await fetchRaw(t, take.audioPath, 'mcp_not-a-real-token')).status).toBe(401);
@@ -1130,6 +1142,18 @@ test('take audio for agents is limited to their shows, to episode takes, and to 
     release();
     await t.drain();
 
+    // A succeeded take whose WAV is gone is not found for agents (with a repair hint), never an error.
+    const wav = resolve(t.dir, `${apiTake.id}.wav`),
+      kept = readFileSync(wav);
+    rmSync(wav);
+    const gone = await t.app.fetch(
+      new Request('http://127.0.0.1:4330' + apiTake.audioPath, {headers: {Authorization: `Bearer ${agent.token}`}}),
+    );
+    expect(gone.status).toBe(404);
+    expect(((await gone.json()) as any).error).toContain('repair_job_audio');
+    await Bun.write(wav, kept);
+    expect((await fetchRaw(t, apiTake.audioPath, agent.token)).status).toBe(200);
+
     // A deleted episode keeps its audio for audit (the owner can still read it), but agents no longer can.
     await t.ok('delete_episode', {episodeId: mcp.episode.id});
     for (const token of [agent.token, scoped.token])
@@ -1176,6 +1200,7 @@ test('quote_episode prices already-generated lines only with includeGenerated, a
     expect(quote.fishProvider).toBe('api');
     expect(quote.unit).toContain('USD per million UTF-8 bytes');
     expect(quote.quoted).toBe(false);
+    expect(quote.quoteError).toContain('No Fish call was made');
     expect(quote.lines).toMatchObject([
       {
         id: '1',
@@ -1263,6 +1288,25 @@ test('on an MCP show, includeGenerated prices retakes as estimates without a dry
     // The cached quote for line 2 and the retake estimate for line 1: no further Fish call.
     expect(t.mcpCalls.length).toBe(calls + 1);
     expect(t.sent.length).toBe(0);
+
+    // With settled MCP history charging 0.5 credits per byte, the expected charge is calibrated; the
+    // reservation stays the cap-safe billed bytes +16 (what request_line_retake reserves).
+    for (let i = 0; i < 3; i++)
+      t.app.store.db
+        .query(
+          "INSERT INTO jobs(id,request_key,args,status,reserved,created,result,charged) VALUES (?,?,?,'succeeded',0,?,?,500)",
+        )
+        .run(crypto.randomUUID(), `history:${i}`, JSON.stringify({text: 'x'.repeat(1000), voice_id: 'other'}), 1, '{}');
+    const calibrated = await t.ok('quote_episode', {episodeId: ep.id, includeGenerated: true});
+    const rate = calibrated.estimateBasis.creditsPerByte;
+    expect([calibrated.estimateBasis.source, rate > 0.49 && rate < 0.51]).toEqual(['history', true]);
+    expect(calibrated.lines[0]).toMatchObject({
+      retake: true,
+      bytes: sent,
+      credits: Math.ceil(sent * rate),
+      reserved: sent + 16,
+    });
+    expect(t.mcpCalls.length).toBe(calls + 1);
   } finally {
     await t.close();
   }

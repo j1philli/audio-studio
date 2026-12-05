@@ -9060,7 +9060,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "string",
             },
             "quoted": {
-              "description": "Every Fish line has a Fish quote (none fell back to an estimate).",
+              "description": "Every priced Fish line has a Fish dry-run quote; false when any is an estimate (API lines, retakes, fallbacks).",
               "type": "boolean",
             },
             "quotedLines": {

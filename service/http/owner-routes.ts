@@ -1,4 +1,5 @@
 /** Public, shared (owner or agent) and owner-only HTTP routes, in dispatch order. Paths and success shapes are stable. */
+import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {z} from 'zod';
 import type {Fish} from '../fish';
@@ -122,6 +123,7 @@ function takeAudio(
   d: {store: Store; resources?: ResourceIndex},
   id: string,
   caller: {owner: boolean; principal: AgentPrincipal | null},
+  method = 'GET',
 ) {
   if (!caller.owner) {
     if (!d.resources || !caller.principal?.scopes.includes('read')) throw new Forbidden('Read scope is required.');
@@ -137,9 +139,16 @@ function takeAudio(
       throw new NotFound('Not found');
   }
   if (!/^[a-f0-9-]{36}$/.test(id) || d.store.job(id)?.status !== 'succeeded') throw new NotFound('Not found');
-  // The owner's (app) caching is unchanged; an agent's copy is not cached, so each read rechecks its access.
-  return new Response(Bun.file(resolve(d.store.dir, `${id}.wav`)), {
-    headers: caller.owner ? audioHeaders : {...audioHeaders, 'Cache-Control': 'private, no-store'},
+  const file = Bun.file(resolve(d.store.dir, `${id}.wav`));
+  // The owner's (app) response is unchanged.
+  if (caller.owner) return new Response(file, {headers: audioHeaders});
+  if (!existsSync(resolve(d.store.dir, `${id}.wav`)))
+    throw new NotFound(
+      'This take’s audio is not retained on the service. The owner can restore it (repair_job_audio); it is not regenerated.',
+    );
+  // An agent's copy is not cached, so each read rechecks its access; HEAD answers with the size and no body.
+  return new Response(method === 'HEAD' ? null : file, {
+    headers: {...audioHeaders, 'Cache-Control': 'private, no-store', 'Content-Length': String(file.size)},
   });
 }
 
@@ -159,8 +168,8 @@ export function principalRoutes(d: {
     // DEV-42 follow-up: agents read take audio here (audioUrl in list_line_takes and get_take_response), for
     // MCP and HTTP API takes alike. Other methods stay owner-only (the owner route below).
     ...['GET', 'HEAD'].map(method =>
-      route('principal', method, pattern(`/v1/audio/${ID}`), ({owner, principal, params: [id]}) =>
-        takeAudio(d, id, {owner, principal}),
+      route('principal', method, pattern(`/v1/audio/${ID}`), ({req, owner, principal, params: [id]}) =>
+        takeAudio(d, id, {owner, principal}, req.method),
       ),
     ),
     route('principal', '*', /^\/v1\/sync\/.*$/, ({req, url, owner, principal, requestId, device}) => {

@@ -1793,7 +1793,11 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         episodeId: id(),
         revision: z.number().int(),
         status: z.string(),
-        quoted: z.boolean().describe('Every Fish line has a Fish quote (none fell back to an estimate).'),
+        quoted: z
+          .boolean()
+          .describe(
+            'Every priced Fish line has a Fish dry-run quote; false when any is an estimate (API lines, retakes, fallbacks).',
+          ),
         quoteError: z.string().optional(),
         total: z.number().describe('Expected credits for the quoted lines.'),
         reserved: z

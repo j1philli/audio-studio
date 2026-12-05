@@ -316,7 +316,7 @@ async function pool<T, R>(items: T[], limit: number, task: (item: T) => Promise<
 /** Line states request_line_retake accepts (an in-flight line must finish first). */
 const RETAKEABLE = new Set(['succeeded', 'failed', 'needs_review']);
 export const RETAKE_QUOTE_NOTE =
-  'Already-generated lines (includeGenerated) are priced as request_line_retake would send their current text now (show wrapper, current picks and dictionary; no direction), on the show’s current Fish path: estimates from the billed UTF-8 bytes of that request (the text, tags included, plus any field the schema bills; 1 credit per byte, ×2 for a known foreign professional clone; on MCP the expected charge also applies the observed credits per byte). No Fish call or dry run is made for them. A retake reserves `reserved` (billed bytes, ×2 for a known foreign clone, +16) when it is queued and settles at its actual charge; generate_episode never regenerates these lines.';
+  'Already-generated lines (includeGenerated) are priced as request_line_retake would send their current text now (show wrapper, current picks and dictionary; no direction), on the show’s current Fish path: estimates from the billed UTF-8 bytes of that request (the text, tags included, plus any field the schema bills; 1 credit per byte, ×2 for a known foreign professional clone; on MCP the expected charge also applies the observed credits per byte). No Fish call or dry run is made for them. A retake reserves `reserved` (billed bytes, ×2 for a known foreign clone, +16) when it is queued (on MCP the worker then reserves Fish’s free dry-run quote instead, just before sending) and settles at its actual charge; generate_episode never regenerates these lines.';
 
 /**
  * quote_episode: Fish's free dry-run quote for every Fish line not generated yet (or `lines`), reusing
@@ -357,7 +357,12 @@ export async function quoteEpisode(
     // A retake on this path would be refused without a key, and is checked against the last known schema
     // (no network call: retake quotes never contact Fish).
     production.assertFishPathReady(path);
-    if (!open.some(l => l.provider === 'fish')) schema = production.fishSpeech(episode.show.id)?.schema;
+    if (!open.some(l => l.provider === 'fish')) {
+      schema = production.fishSpeech(episode.show.id)?.schema;
+      if (path === 'api')
+        quoteError =
+          'Fish’s HTTP API has no free quote: these are estimates from the bytes sent (1 credit = 1 UTF-8 byte of the text, tags included; Fish bills the API in USD per million UTF-8 bytes). No Fish call was made.';
+    }
   }
   if (open.some(l => l.provider === 'fish') && path === 'api') {
     production.assertFishPathReady(path);
