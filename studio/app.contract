@@ -13,6 +13,7 @@ routes nav
   shows "/shows"
     newShow "/library/new-show"
     show "/shows/:show"
+      archived "/shows/:show/archived"
       production "/shows/:show/drafts/:draft"
       home "/shows/:show/episodes/:source"
         performance "/shows/:show/episodes/:source/passage/:clip"
@@ -186,6 +187,9 @@ component Studio
   action browseShow(id: string)
     rememberListeningPlace()
     visit(path("show", id))
+  // DEV-43: a show's Archived list (Library › show › Archived).
+  action openArchived(id: string)
+    visit(path("archived", id))
   action chooseEpisode(show: string, source: string, cached: bool)
     if cached
       browseEpisode(show, source)
@@ -454,11 +458,11 @@ component Studio
                     text "Your saved workspace couldn’t be opened. Your files are safe." role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "workspace-load-error")
                     button press=retryWorkspace class=RowAction testId=routeControl(e.id, top(nav).id, "retry-workspace")
                       text "Try again"
-                if libraryQuery.trim() == "" and navigation.items.filter(item => item.current).length > 0
+                if libraryQuery.trim() == "" and navigation.items.filter(item => item.current and not item.archived).length > 0
                   section class=(hostCards ? HostCard : GroupedCard)
                     header
                       text "Continue editing"
-                    for item in navigation.items.filter(item => item.current) key=item.id
+                    for item in navigation.items.filter(item => item.current and not item.archived) key=item.id
                       EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
                 if navigation.shows.filter(show => show.name.toLowerCase().includes(libraryQuery.toLowerCase())).length > 0
                   section class=(hostCards ? HostCard : GroupedCard)
@@ -469,9 +473,9 @@ component Studio
                         // Long press (right click) for Delete…, or swipe; both ask first. Not while searching:
                         // iOS cannot present the confirmation over the active system search.
                         row delete=askDeleteShow(show.id, show.name) contextmenu=aimShow(show.id, show.name) contextPopover=routeControl(e.id, top(nav).id, "show-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `show-row-${show.id}`)
-                          ShowLibraryRow(controlsActive=(e.id == top(nav).id), id=show.id, name=show.name, episodeCount=show.episodeCount, draftCount=show.draftCount, cloud=(production.shows.filter(p => p.id == show.id).length == 0), choose=browseShow)
+                          ShowLibraryRow(controlsActive=(e.id == top(nav).id), id=show.id, name=show.name, episodeCount=show.episodeCount, draftCount=show.draftCount, archivedCount=show.archivedCount, cloud=(production.shows.filter(p => p.id == show.id).length == 0), choose=browseShow)
                       else
-                        ShowLibraryRow(controlsActive=(e.id == top(nav).id), id=show.id, name=show.name, episodeCount=show.episodeCount, draftCount=show.draftCount, cloud=(production.shows.filter(p => p.id == show.id).length == 0), choose=browseShow)
+                        ShowLibraryRow(controlsActive=(e.id == top(nav).id), id=show.id, name=show.name, episodeCount=show.episodeCount, draftCount=show.draftCount, archivedCount=show.archivedCount, cloud=(production.shows.filter(p => p.id == show.id).length == 0), choose=browseShow)
                     if showDeleteError != ""
                       text showDeleteError role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "show-delete-error")
                 if productionResult != ""
@@ -483,7 +487,7 @@ component Studio
                       text "Episodes & drafts"
                     for item in navigation.items.filter(item => `${item.title} ${item.showName}`.toLowerCase().includes(libraryQuery.toLowerCase())) key=item.id
                       // Drafts are deleted from their show (swipe or long press): iOS cannot present the confirmation over the active system search here.
-                      EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=`${item.title} · ${item.showName}`, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                      EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=`${item.title} · ${item.showName}`, showId=item.showId, status=(item.archived ? item.archivedNote : item.status), draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
                 if openedError != "" or draftDeleteError != ""
                   section class=(hostCards ? HostCard : GroupedCard)
                     if openedError != ""
@@ -516,7 +520,7 @@ component Studio
               section class=(hostCards ? HostCard : GroupedCard)
                 header
                   text "Episodes"
-                for item in navigation.items.filter(item => item.showId == e.params.show and item.kind != "draft" and item.title.toLowerCase().includes(showQuery.toLowerCase())) key=item.id
+                for item in navigation.items.filter(item => item.showId == e.params.show and item.kind != "draft" and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())) key=item.id
                   if item.episodeId != ""
                     // A cloud episode: long press (right click) for Delete…, or swipe; both ask first.
                     row delete=askDeleteEpisode(item.episodeId, item.title) contextmenu=aimEpisode(item.episodeId, item.title) contextPopover=routeControl(e.id, top(nav).id, "episode-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `episode-row-${item.episodeId}`)
@@ -525,17 +529,21 @@ component Studio
                     EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
                 if episodeDeleteError != ""
                   text episodeDeleteError role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "episode-delete-error")
-                if navigation.items.filter(item => item.showId == e.params.show and item.kind != "draft").length == 0
+                if episodeArchiveError != ""
+                  text episodeArchiveError role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "episode-archive-error")
+                if navigation.items.filter(item => item.showId == e.params.show and item.kind != "draft" and not item.archived).length == 0 and navigation.items.filter(item => item.showId == e.params.show and item.archived).length > 0
+                  text "Every episode of this show is archived. Open Archived below to see them." font="-exact-subheadline" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "show-all-archived")
+                else if navigation.items.filter(item => item.showId == e.params.show and item.kind != "draft" and not item.archived).length == 0
                   text "No episodes yet. Start one from a script you supply." font="-exact-subheadline" color="-exact-secondary-label"
                   button press=newCatalogDraft(e.params.show) disabled=(pending(catalogDraftCreated) or production.shows.filter(show => show.id == e.params.show).length == 0) class=RowAction testId=routeControl(e.id, top(nav).id, "empty-new-episode")
                     text "New episode"
-                else if showQuery.trim() != "" and navigation.items.filter(item => item.showId == e.params.show and item.title.toLowerCase().includes(showQuery.toLowerCase())).length == 0
+                else if showQuery.trim() != "" and navigation.items.filter(item => item.showId == e.params.show and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())).length == 0
                   text `Nothing in this show matches “${showQuery.trim()}”.` font="-exact-subheadline" color="-exact-secondary-label"
-              if navigation.items.filter(item => item.showId == e.params.show and item.kind == "draft" and item.title.toLowerCase().includes(showQuery.toLowerCase())).length > 0
+              if navigation.items.filter(item => item.showId == e.params.show and item.kind == "draft" and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())).length > 0
                 section class=(hostCards ? HostCard : GroupedCard)
                   header
                     text "Drafts"
-                  for item in navigation.items.filter(item => item.showId == e.params.show and item.kind == "draft" and item.title.toLowerCase().includes(showQuery.toLowerCase())) key=item.id
+                  for item in navigation.items.filter(item => item.showId == e.params.show and item.kind == "draft" and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())) key=item.id
                     // A local draft: long press (right click) for Delete…, or swipe; both ask first.
                     row delete=askDeleteDraft(item.showId, item.draftId, item.title, item.episodeId != "") contextmenu=aimDraft(item.showId, item.draftId, item.title, item.episodeId != "") contextPopover=routeControl(e.id, top(nav).id, "draft-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `draft-row-${item.draftId}`)
                       EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
@@ -547,11 +555,15 @@ component Studio
                     text "This show"
                   NavigationRow(controlsActive=(e.id == top(nav).id), ident="show-cast", title="Script & cast", detail="", icon="symbol:people", perform=openProduction)
                   NavigationRow(controlsActive=(e.id == top(nav).id), ident="show-voices", title="Voices", detail="", icon="symbol:waveform", perform=openVoiceWorkshop)
+                  if navigation.shows.filter(show => show.id == e.params.show and show.archivedCount > 0).length > 0
+                    NavigationRow(controlsActive=(e.id == top(nav).id), ident="show-archived", title="Archived", detail=navigation.shows.filter(show => show.id == e.params.show).map(show => `${show.archivedCount}`).join(""), icon="symbol:sf/archivebox", perform=openArchived(e.params.show))
               else
                 section class=(hostCards ? HostCard : GroupedCard)
                   header
                     text "This show"
                   NavigationRow(controlsActive=(e.id == top(nav).id), ident="show-voices", title="Voices", detail="", icon="symbol:waveform", perform=openVoiceWorkshop)
+                  if navigation.shows.filter(show => show.id == e.params.show and show.archivedCount > 0).length > 0
+                    NavigationRow(controlsActive=(e.id == top(nav).id), ident="show-archived", title="Archived", detail=navigation.shows.filter(show => show.id == e.params.show).map(show => `${show.archivedCount}`).join(""), icon="symbol:sf/archivebox", perform=openArchived(e.params.show))
                   footer
                     text "This show is in the cloud. To edit its script, open an episode and choose Produce › Copy script & cast."
               if productionResult != ""
@@ -564,6 +576,11 @@ component Studio
                   if catalogDraftError != ""
                     text catalogDraftError role="alert" color="ink.warning"
             column id=routeControl(e.id, top(nav).id, "episode-row-menu") popover="auto" role="menu" aria-label=deleteEpisodeTitle
+              // DEV-43: reversible and nothing is deleted, so no confirmation. Only a service that archives offers it.
+              if navigation.archiving
+                button press=archiveEpisode(deleteEpisodeAim) disabled=pending(episodeArchived) popovertarget=routeControl(e.id, top(nav).id, "episode-row-menu") popovertargetaction="hide" testId=routeControl(e.id, top(nav).id, "episode-menu-archive")
+                  image "symbol:sf/archivebox"
+                  text "Archive episode"
               button press=askDeleteEpisode(deleteEpisodeAim, deleteEpisodeTitle) destructive=true popovertarget=routeControl(e.id, top(nav).id, "episode-row-menu") popovertargetaction="hide" testId=routeControl(e.id, top(nav).id, "episode-menu-delete")
                 image "symbol:delete"
                 text "Delete episode…"
@@ -574,6 +591,30 @@ component Studio
                 text "Delete"
               button commandfor="delete-episode" command="close" testId="delete-episode-cancel"
                 text "Cancel"
+            RouteFooter(entry=e.id, current=top(nav).id, url=e.url, name=e.name, source=e.params.source, show=e.params.show)
+        if e.name == "archived"
+          // DEV-43: a show's archived episodes. Still readable and playable here; Unarchive returns one to Episodes.
+          column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "archived-list") position="absolute" inset=0 background-color="ground.page"
+            header
+              text "Archived" role="heading" aria-level=1 testId=routeControl(e.id, top(nav).id, "archived-title")
+            list id=routeControl(e.id, top(nav).id, "archived-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshCloud refreshing=pending(productionAction)
+              section class=(hostCards ? HostCard : GroupedCard)
+                header
+                  text navigation.shows.filter(show => show.id == e.params.show).map(show => show.name).join("")
+                for item in navigation.items.filter(item => item.showId == e.params.show and item.archived) key=item.id
+                  // Long press (right click) for Unarchive.
+                  row contextmenu=aimEpisode(item.episodeId, item.title) contextPopover=routeControl(e.id, top(nav).id, "archived-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `archived-row-${item.episodeId}`)
+                    EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.archivedNote, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                if navigation.items.filter(item => item.showId == e.params.show and item.archived).length == 0
+                  text "No archived episodes." font="-exact-subheadline" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "archived-empty")
+                if episodeArchiveError != ""
+                  text episodeArchiveError role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "archived-error")
+                footer
+                  text "Archived episodes stay on your service with all their audio and history, and you can open and play them. Nothing new can be generated for them, and agents can’t change them, until you unarchive."
+            column id=routeControl(e.id, top(nav).id, "archived-row-menu") popover="auto" role="menu" aria-label=deleteEpisodeTitle
+              button press=unarchiveEpisode(deleteEpisodeAim) disabled=pending(episodeArchived) popovertarget=routeControl(e.id, top(nav).id, "archived-row-menu") popovertargetaction="hide" testId=routeControl(e.id, top(nav).id, "archived-menu-unarchive")
+                image "symbol:sf/tray.and.arrow.up"
+                text "Unarchive episode"
             RouteFooter(entry=e.id, current=top(nav).id, url=e.url, name=e.name, source=e.params.source, show=e.params.show)
         if e.name == "newShow"
           column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium large" navigationScroll=routeControl(e.id, top(nav).id, "new-show-form") position="absolute" inset=0 background-color="ground.page"
@@ -1058,6 +1099,15 @@ component Studio
                             text saveError role="alert" margin="0 16px" color="studio.warning"
                   else if e.name == "produce"
                     list id=routeControl(e.id, top(nav).id, "produce-content") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page"
+                      // DEV-43: an archived episode plays and edits here, but generating and retakes wait for unarchive.
+                      if navigation.items.filter(item => item.source == project.src and item.archived).length > 0
+                        section class=(hostCards ? HostCard : GroupedCard) testId=routeControl(e.id, top(nav).id, "produce-archived")
+                          text navigation.items.filter(item => item.source == project.src and item.archived).map(item => item.archivedNote).join("") font="-exact-headline"
+                          text "Generating, retakes and agent changes are paused until you unarchive it. Playing, editing, export and sync work as usual." color="-exact-secondary-label"
+                          button press=unarchiveEpisode(navigation.items.filter(item => item.source == project.src and item.archived).map(item => item.episodeId).join("")) disabled=pending(episodeArchived) class=RowAction testId=routeControl(e.id, top(nav).id, "produce-unarchive")
+                            text "Unarchive"
+                          if episodeArchiveError != ""
+                            text episodeArchiveError role="alert" color="ink.warning"
                       section class=(hostCards ? HostCard : GroupedCard)
                         header
                           text "Selected clip"

@@ -31,7 +31,7 @@ fn compactTransportRoute(route: string): bool = ["proposal","providerTask","gene
 fn auditionTransportRoute(route: string): bool = ["home","performance","note","receipt","review","history","revision","proposal","sync","syncCompare","transcription","pronunciation","music","quality","clipMix","voices"].includes(route)
 // Routes outside the open episode where the mini-player may continue the episode's audio.
 // Nothing under Settings plays: its pages are forms, not places to listen.
-fn browserTransportRoute(route: string): bool = ["shows","show","production","storage","voices","home","produce","performance","agent","providerTask","generation","review","history","revision","quality","music","pronunciation","transcription","sync","syncCompare","note","receipt","proposal","clipMix"].includes(route)
+fn browserTransportRoute(route: string): bool = ["shows","show","archived","production","storage","voices","home","produce","performance","agent","providerTask","generation","review","history","revision","quality","music","pronunciation","transcription","sync","syncCompare","note","receipt","proposal","clipMix"].includes(route)
 // The keyboard bar offers Play/Pause only where the open episode's full transport would stand.
 fn keyboardTransportRoute(route: string, owned: bool): bool = owned and fullTransportRoute(route)
 // Routes whose preview failure offers to repair the episode's audio.

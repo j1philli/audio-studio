@@ -65,7 +65,14 @@ export type Library = {
     completed: number;
     reserved: number;
     created: number;
+    /** DEV-43 (absent from older services). */
+    archived?: boolean;
+    archivedAt?: number | null;
+    archivedBy?: string | null;
+    heldCredits?: number | null;
   }[];
+  /** DEV-43: the service archives episodes (its last /v1/library said so). */
+  archiving?: boolean;
   connected: boolean;
   remaining: number;
   sessions: Session[];

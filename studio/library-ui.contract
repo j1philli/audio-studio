@@ -19,7 +19,7 @@ style LibraryRow
 // What a Library or Show row says under its title: where the episode is and how
 // long it runs, a draft's stage, or a generation's progress. Never the app's own
 // bookkeeping ("Current", "Local draft").
-fn catalogSubtitle(kind: string, status: string, cached: bool, progress: number, duration: number): string = kind == "draft" ? (status == "Cloud draft" ? "Cloud script · copy to edit" : status == "Saved draft" ? "Script & cast · generated" : "Script & cast · not generated yet") : kind == "job" ? (status == "Generating" ? `Generating · ${round(progress * 100)}%` : status == "Cloud draft" ? "Cloud script · copy to edit" : status) : (not cached ? "In the cloud · download to edit" : duration > 0 ? `${status} · ${stamp(duration)}` : status)
+fn catalogSubtitle(kind: string, status: string, cached: bool, progress: number, duration: number): string = status.startsWith("Archived") ? status : kind == "draft" ? (status == "Cloud draft" ? "Cloud script · copy to edit" : status == "Saved draft" ? "Script & cast · generated" : "Script & cast · not generated yet") : kind == "job" ? (status == "Generating" ? `Generating · ${round(progress * 100)}%` : status == "Cloud draft" ? "Cloud script · copy to edit" : status) : (not cached ? "In the cloud · download to edit" : duration > 0 ? `${status} · ${stamp(duration)}` : status)
 
 component ShowLibraryRow
   props
@@ -27,12 +27,14 @@ component ShowLibraryRow
     name: string
     episodeCount: number
     draftCount: number
+    archivedCount: number
     cloud: bool
     choose: action
     controlsActive: bool
   derive episodes = `${episodeCount} ${episodeCount == 1 ? "episode" : "episodes"}`
   derive drafts = `${draftCount} ${draftCount == 1 ? "draft" : "drafts"}`
-  derive counts = episodeCount == 0 and draftCount == 0 ? "No episodes yet" : draftCount == 0 ? episodes : episodeCount == 0 ? drafts : `${episodes} · ${drafts}`
+  derive active = episodeCount == 0 and draftCount == 0 ? (archivedCount == 0 ? "No episodes yet" : "") : draftCount == 0 ? episodes : episodeCount == 0 ? drafts : `${episodes} · ${drafts}`
+  derive counts = archivedCount == 0 ? active : active == "" ? `${archivedCount} archived` : `${active} · ${archivedCount} archived`
   // A cloud show and a local one can share a name: the cloud one says where it lives.
   derive summary = id.startsWith("remote:") ? `${counts} · In the cloud` : counts
   view

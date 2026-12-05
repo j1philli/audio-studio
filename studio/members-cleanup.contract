@@ -5,6 +5,15 @@ members Studio
   // Its copy on this device goes too; an open copy closes and the sample opens, so playback stops then.
   mutation episodeDeleted as shape Reply queue refreshes production, navigation, project, workspace then afterEpisodeDeleted
   mutation agentNoteDismissed as shape Reply queue refreshes agentNotes
+  // DEV-43: archive or unarchive a cloud episode (online only, like delete; nothing on this device is removed).
+  mutation episodeArchived as shape Reply queue refreshes production, navigation
+  derive episodeArchiveError = pending(episodeArchived) ? "" : match episodeArchived { case some(r) => r.error, case none => "" }
+  action archiveEpisode(id: string)
+    if id != "" and not pending(episodeArchived)
+      send episodeArchived = setEpisodeArchived(endpoint, token, id, true, clientStamp)
+  action unarchiveEpisode(id: string)
+    if id != "" and not pending(episodeArchived)
+      send episodeArchived = setEpisodeArchived(endpoint, token, id, false, clientStamp)
   resource agentNotes = agentNotes(project.src, endpoint) when top(nav).name == "review" and project.src.startsWith("episode:") as shape AgentNotes else empty()
   state deleteEpisodeAim = ""
   state deleteEpisodeTitle = ""

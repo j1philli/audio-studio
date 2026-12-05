@@ -158,6 +158,8 @@ export const productionSources = {
       await saveProviderAvailability(storage, providers);
       return changeLibrary(storage, stamp, l => ({
         ...l,
+        // DEV-43: set on every refresh, so a service rolled back to one without archiving clears it.
+        archiving: remote.archiving === true,
         cloudShows: remote.shows,
         episodes: remote.episodes.map((e: any) => ({
           ...e,
@@ -235,6 +237,41 @@ export const productionSources = {
       }));
       if (changed.ok) for (const path of removed) await storage.fs.rm(path).catch(() => {});
       return changed;
+    } catch (e) {
+      return refuse(e);
+    }
+  },
+  /**
+   * DEV-43: archives (or unarchives) a cloud episode on the service, then updates this device's cached library
+   * so the lists move it at once. Online only, like delete: offline it says so and changes nothing. Nothing
+   * on this device is removed: an archived episode stays readable and downloadable.
+   */
+  setEpisodeArchived: async ([endpoint, token, id, archived, stamp], store, storage) => {
+    try {
+      if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('Choose a cloud episode.');
+      let result: {archived: boolean; archivedAt: number | null; archivedBy: string | null; heldCredits: number};
+      try {
+        result = await api(endpoint, `/v1/episodes/${id}/${archived ? 'archive' : 'unarchive'}`, token, store, {});
+      } catch (e) {
+        const message = (e as Error).message || '';
+        if (/\b404\b|not found/i.test(message) && !/episode/i.test(message))
+          throw new Error('Update your service to archive episodes. Nothing was changed.');
+        throw e;
+      }
+      return await changeLibrary(storage, stamp, l => ({
+        ...l,
+        episodes: l.episodes.map(e =>
+          e.id === id
+            ? {
+                ...e,
+                archived: result.archived,
+                archivedAt: result.archivedAt,
+                archivedBy: result.archivedBy,
+                heldCredits: result.archived ? result.heldCredits : null,
+              }
+            : e,
+        ),
+      }));
     } catch (e) {
       return refuse(e);
     }

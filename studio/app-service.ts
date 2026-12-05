@@ -91,13 +91,15 @@ export async function dated(endpoint: string, path: string, token: string, store
 /**
  * A request `api` may send again after the network dropped it: every GET, and a POST the service
  * replays by its `requestKey` (`/v1/episodes`, `Production.submitDraft`, returns the same episode), and
- * a show delete (`Production.deleteShow` replays).
+ * a show delete (`Production.deleteShow` replays), and archive/unarchive (target states).
  * Every other POST is sent once.
  */
 function replaySafe(path: string, body: unknown) {
   if (body === undefined) return true;
   // Deleting a show replays: the service answers a second delete with the first one's result.
   if (/^\/v1\/shows\/[a-f0-9-]{36}\/delete$/.test(path)) return true;
+  // DEV-43: archive and unarchive set a target state, so a repeat changes nothing.
+  if (/^\/v1\/episodes\/[a-f0-9-]{36}\/(archive|unarchive)$/.test(path)) return true;
   return path === '/v1/episodes' && typeof (body as {requestKey?: unknown} | null)?.requestKey === 'string';
 }
 /** A request that never reached the service, in words a person can act on. */

@@ -45,7 +45,7 @@ test('the bundled audio and the editable script are separate, actionable rows on
     draftId: library.draft.id,
   });
   expect(items[0].id).not.toBe(items[1].id);
-  expect(shows).toEqual([{id: '1', name: 'Signal & Sound', episodeCount: 1, draftCount: 1}]);
+  expect(shows).toEqual([{id: '1', name: 'Signal & Sound', episodeCount: 1, draftCount: 1, archivedCount: 0}]);
   expect(episodes).toHaveLength(1);
   expect(episodes[0].status).toBe('Current episode');
   expect(JSON.stringify(library)).toBe(before);
@@ -139,8 +139,8 @@ test('show ownership and explicit bindings survive duplicate titles, local copie
   expect(items.find(item => item.id === 'episode:another')?.progress).toBe(0);
   expect(new Set(items.map(item => item.id)).size).toBe(items.length);
   expect(shows).toEqual([
-    {id: '1', name: 'Signal & Sound', episodeCount: 1, draftCount: 1},
-    {id: '2', name: 'Signal & Sound', episodeCount: 2, draftCount: 1},
-    {id: 'remote:empty', name: 'Empty show', episodeCount: 0, draftCount: 0},
+    {id: '1', name: 'Signal & Sound', episodeCount: 1, draftCount: 1, archivedCount: 0},
+    {id: '2', name: 'Signal & Sound', episodeCount: 2, draftCount: 1, archivedCount: 0},
+    {id: 'remote:empty', name: 'Empty show', episodeCount: 0, draftCount: 0, archivedCount: 0},
   ]);
 });

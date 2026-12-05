@@ -32,7 +32,25 @@ export type CatalogItem = {
   progress: number;
   duration: number;
   current: boolean;
+  /** DEV-43: archived on the service (matched by episode id, so downloaded copies and drafts follow). */
+  archived: boolean;
+  /** "Archived Dec 5, 2026 · by Owner" (empty when not archived). */
+  archivedNote: string;
 };
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** What an archived row says under its title: when, by whom, and any credits still held for review. */
+export function archivedNote(episode: {
+  archivedAt?: number | null;
+  archivedBy?: string | null;
+  heldCredits?: number | null;
+}) {
+  const at = typeof episode.archivedAt === 'number' ? new Date(episode.archivedAt) : null,
+    when = at && Number.isFinite(at.getTime()) ? ` ${MONTHS[at.getMonth()]} ${at.getDate()}, ${at.getFullYear()}` : '',
+    by = episode.archivedBy ? ` · by ${episode.archivedBy}` : '',
+    held = episode.heldCredits ? ` · ${episode.heldCredits.toLocaleString('en-US')} credits held for review` : '';
+  return `Archived${when}${by}${held}`;
+}
 
 type NavigationEpisode = {
   source: string;
@@ -56,6 +74,10 @@ function catalogItems(
   showNames: Map<string, string>,
 ) {
   const jobs = new Map(library.episodes.map(job => [job.id, job]));
+  const archiveOf = (episodeId: string) => {
+    const job = episodeId ? jobs.get(episodeId) : undefined;
+    return job?.archived ? {archived: true, archivedNote: archivedNote(job)} : {archived: false, archivedNote: ''};
+  };
   const bySource = new Map<string, CatalogItem>();
   for (const episode of episodes) {
     if (!episode.source || bySource.has(episode.source)) continue;
@@ -80,6 +102,7 @@ function catalogItems(
       progress: playable ? 1 : Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0,
       duration: current && Number.isFinite(project.duration) ? Math.max(0, project.duration) : 0,
       current,
+      ...archiveOf(episodeId),
     });
   }
 
@@ -116,6 +139,7 @@ function catalogItems(
         progress: 0,
         duration: 0,
         current: false,
+        ...archiveOf(draft.episodeId),
       });
     }
   }
@@ -175,15 +199,18 @@ export function navigationIndex(project: Project, library: Library) {
     if (!showNames.has(owner)) showNames.set(owner, show.name);
   }
   const items = catalogItems(project, library, episodes, showNames);
-  const shows = [...showNames].map(([id, name]) => ({id, name, episodeCount: 0, draftCount: 0}));
+  const shows = [...showNames].map(([id, name]) => ({id, name, episodeCount: 0, draftCount: 0, archivedCount: 0}));
   const showsById = new Map(shows.map(show => [show.id, show]));
   for (const item of items) {
     const show = showsById.get(item.showId);
     if (!show) continue;
-    if (item.kind === 'draft' || (item.kind === 'job' && item.status === 'Cloud draft')) show.draftCount++;
+    // DEV-43: archived episodes (and their drafts) count only in the show's Archived list.
+    if (item.archived) show.archivedCount++;
+    else if (item.kind === 'draft' || (item.kind === 'job' && item.status === 'Cloud draft')) show.draftCount++;
     else show.episodeCount++;
   }
-  return {activeShow, shows, episodes, items};
+  // DEV-43: the service can archive (it said so in its last library); older services show no archive controls.
+  return {activeShow, shows, episodes, items, archiving: !!library.archiving};
 }
 export const episodePath = (show: string, source: string) =>
   `/shows/${encodeURIComponent(show)}/episodes/${encodeURIComponent(source)}`;

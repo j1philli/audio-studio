@@ -414,12 +414,15 @@ shape Navigation
   shows: NavigationShow[]
   episodes: CatalogEpisode[]
   items: CatalogItem[]
+  // DEV-43: the service archives episodes (older services: false, and no archive controls show).
+  archiving: bool
 
 shape NavigationShow
   id: string
   name: string
   episodeCount: number
   draftCount: number
+  archivedCount: number
 
 shape CatalogItem
   id: string
@@ -435,6 +438,8 @@ shape CatalogItem
   progress: number
   duration: number
   current: bool
+  archived: bool
+  archivedNote: string
 
 shape ShowSearch
   show: string
