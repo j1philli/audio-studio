@@ -44,12 +44,16 @@ export function archivedNote(episode: {
   archivedAt?: number | null;
   archivedBy?: string | null;
   heldCredits?: number | null;
+  heldProviderMicroUSD?: number | null;
 }) {
   const at = typeof episode.archivedAt === 'number' ? new Date(episode.archivedAt) : null,
     when = at && Number.isFinite(at.getTime()) ? ` ${MONTHS[at.getMonth()]} ${at.getDate()}, ${at.getFullYear()}` : '',
     by = episode.archivedBy ? ` · by ${episode.archivedBy}` : '',
-    held = episode.heldCredits ? ` · ${episode.heldCredits.toLocaleString('en-US')} credits held for review` : '';
-  return `Archived${when}${by}${held}`;
+    held = episode.heldCredits ? ` · ${episode.heldCredits.toLocaleString('en-US')} credits held for review` : '',
+    // Provider tasks reserve micro-dollars, not credits.
+    dollars = episode.heldProviderMicroUSD ? (episode.heldProviderMicroUSD / 1e6).toFixed(2) : '',
+    provider = dollars ? ` · US$${dollars} of provider work held` : '';
+  return `Archived${when}${by}${held}${provider}`;
 }
 
 type NavigationEpisode = {
@@ -210,7 +214,17 @@ export function navigationIndex(project: Project, library: Library) {
     else show.episodeCount++;
   }
   // DEV-43: the service can archive (it said so in its last library); older services show no archive controls.
-  return {activeShow, shows, episodes, items, archiving: !!library.archiving};
+  // DEV-43: one archive state for the open episode (a recording and a linked draft copy can both match it).
+  const open = items.find(item => item.archived && item.episodeId && item.source === project.src);
+  return {
+    activeShow,
+    shows,
+    episodes,
+    items,
+    archiving: !!library.archiving,
+    openArchived: open?.episodeId ?? '',
+    openArchivedNote: open?.archivedNote ?? '',
+  };
 }
 export const episodePath = (show: string, source: string) =>
   `/shows/${encodeURIComponent(show)}/episodes/${encodeURIComponent(source)}`;

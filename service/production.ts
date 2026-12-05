@@ -56,7 +56,17 @@ import {directionSupport, effectiveFishModel} from '../studio/model-capabilities
 import {fishBilledFields, fishCallEstimate, fishVoiceOf} from './fish-credits';
 import {cachedQuote, episodeCredits, insufficientCredits, selectLines, type LineRange} from './credit-plan';
 import {Conflict, Forbidden, Invalid, NotFound} from './errors';
-import {archiveFields, assertMayStart, EpisodeArchives, HELD_CREDITS_SQL, type ArchiveFilter} from './episode-archive';
+import {
+  archiveFields,
+  assertAgentMayChange,
+  assertMayStart,
+  EpisodeArchives,
+  HELD_CREDITS_SQL,
+  HELD_PROVIDER_SQL,
+  heldCredits,
+  heldProviderMicroUSD,
+  type ArchiveFilter,
+} from './episode-archive';
 import {FISH_API_TTS_SCHEMA, FishApi, fishPath, globalFishPath, type FishPath, type FishSpeech} from './fish-api';
 import type {MusicCredit} from '../studio/creative-resources';
 import type {MarkupLintEntry} from '../studio/markup-lint';
@@ -431,6 +441,7 @@ export type EpisodeSummary = {
   archivedAt: number | null;
   archivedBy: string | null;
   heldCredits: number | null;
+  heldProviderMicroUSD: number | null;
 };
 export class Production {
   takes: Takes;
@@ -937,7 +948,12 @@ export class Production {
    * `overrides` (MCP prepare_episode's acceptMarkup) is stored with a new episode only; a repeated prepare
    * returns the episode as it is.
    */
-  prepare(raw: unknown, overrides?: MarkupOverrides): ReturnType<Production['episode']> {
+  prepare(
+    raw: unknown,
+    overrides?: MarkupOverrides,
+    /** An agent creating the episode: recorded with the insert only, so a replay never claims an episode. */
+    creator?: {id: string; label: string},
+  ): ReturnType<Production['episode']> {
     const input = episodeInput.parse(raw);
     const previous = this.store.db.query('SELECT data FROM episodes WHERE request_key=?').get(input.requestKey) as {
       data: string;
@@ -984,6 +1000,7 @@ export class Production {
     this.store.db.transaction(() => {
       this.store.db.query('INSERT INTO episodes VALUES (?,?,?)').run(ep.id, ep.requestKey, JSON.stringify(ep));
       if (overrides) this.writeMarkupOverrides(ep.id, overrides);
+      if (creator) this.recordCreator(ep.id, creator);
     })();
     this.store.event(ep.id, 'episode_prepared');
     return this.episode(ep.id);
@@ -1272,7 +1289,7 @@ export class Production {
         : null,
       fishLatency: fishSend?.latency ?? null,
       /** DEV-43: archived episodes stay readable; new paid work and agent changes wait for unarchive. */
-      ...archiveFields(this.archives.state(id)),
+      ...this.archiveDetail(id),
       /** DEV-42: the Fish path new lines and retakes of this episode go out on (the show's, else the global). */
       fishProvider: this.fishProviderOf(episode.show.id),
       deliveries: (
@@ -1757,7 +1774,7 @@ export class Production {
     if (limit !== undefined) params.push(limit);
     const rows = this.store.db
       .query(
-        `SELECT e.id,e.data,a.archived,a.label AS archivedBy,CASE WHEN a.episode IS NULL THEN NULL ELSE ${HELD_CREDITS_SQL} END AS held,(SELECT json_group_array(json_array(l.line,j.status)) FROM episode_lines l LEFT JOIN jobs j ON j.id=l.job WHERE l.episode=e.id) AS lines,(SELECT value FROM settings WHERE key='${FISH_PVC_VOICES}') AS pvc FROM episodes e LEFT JOIN episode_archives a ON a.episode=e.id${where} ORDER BY e.rowid DESC${limit === undefined ? '' : ' LIMIT ?'}`,
+        `SELECT e.id,e.data,a.archived,a.label AS archivedBy,CASE WHEN a.episode IS NULL THEN NULL ELSE ${HELD_CREDITS_SQL} END AS held,CASE WHEN a.episode IS NULL THEN NULL ELSE ${HELD_PROVIDER_SQL} END AS heldProvider,(SELECT json_group_array(json_array(l.line,j.status)) FROM episode_lines l LEFT JOIN jobs j ON j.id=l.job WHERE l.episode=e.id) AS lines,(SELECT value FROM settings WHERE key='${FISH_PVC_VOICES}') AS pvc FROM episodes e LEFT JOIN episode_archives a ON a.episode=e.id${where} ORDER BY e.rowid DESC${limit === undefined ? '' : ' LIMIT ?'}`,
       )
       .all(...params) as {
       id: string;
@@ -1765,6 +1782,7 @@ export class Production {
       archived: number | null;
       archivedBy: string | null;
       held: number | null;
+      heldProvider: number | null;
       lines: string;
       pvc: string | null;
     }[];
@@ -1808,8 +1826,10 @@ export class Production {
         archived: row.archived !== null,
         archivedAt: row.archived,
         archivedBy: row.archivedBy,
-        // Archived only (null otherwise): credits still held by lines awaiting review, so a hold stays visible.
+        // Archived only (null otherwise): Fish credits still held by lines awaiting review, and provider
+        // micro-dollars still held, so a hold stays visible.
         heldCredits: row.held,
+        heldProviderMicroUSD: row.heldProvider,
       };
     });
   }
@@ -1832,7 +1852,15 @@ export class Production {
       gate?: (episode: ReturnType<Production['episode']>, lines: {id: string}[]) => void;
     } = {},
   ) {
-    // DEV-43: refuse before anything is written or Fish is asked; checked again where lines are queued.
+    // DEV-43: refuse before anything is written or Fish is asked; checked again where lines are queued. A
+    // repeated call on an archived episode whose lines are all queued already returns it, as before.
+    if (this.archives.state(id)) {
+      const queued = (
+          this.store.db.query('SELECT COUNT(*) AS n FROM episode_lines WHERE episode=?').get(id) as {n: number}
+        ).n,
+        current = queued ? this.episode(id) : null;
+      if (current && current.revision === revision && queued >= current.lines.length) return current;
+    }
     this.assertMayStart(id, 'generating');
     this.livePronunciations(id);
     const episode = this.episode(id),
@@ -1956,6 +1984,19 @@ export class Production {
     return this.episode(id);
   }
   /** DEV-43: refuses new paid or provider work on a deleted or archived episode (`episode_archived`). */
+  /** DEV-43: the archive fields of an episode read; the holds only when archived (as in the list). */
+  archiveDetail(id: string) {
+    const fields = archiveFields(this.archives.state(id));
+    return {
+      ...fields,
+      heldCredits: fields.archived ? heldCredits(this.store.db, id) : null,
+      heldProviderMicroUSD: fields.archived ? heldProviderMicroUSD(this.store.db, id) : null,
+    };
+  }
+  /** DEV-43: an agent's write after an await re-checks the archive in the turn that writes. */
+  assertAgentMayChange(id: string) {
+    assertAgentMayChange(this.store.db, id);
+  }
   assertMayStart(id: string, action: string) {
     assertMayStart(this.store.db, id, action);
   }

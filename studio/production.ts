@@ -70,9 +70,16 @@ export type Library = {
     archivedAt?: number | null;
     archivedBy?: string | null;
     heldCredits?: number | null;
+    heldProviderMicroUSD?: number | null;
   }[];
   /** DEV-43: the service archives episodes (its last /v1/library said so). */
   archiving?: boolean;
+  /**
+   * DEV-43: a counter bumped by each archive or unarchive made here, and the count at each episode's last one, so
+   * a library refresh that started before it keeps the newer archive state instead of the stale list's.
+   */
+  archiveSeq?: number;
+  archiveEdits?: Record<string, number>;
   connected: boolean;
   remaining: number;
   sessions: Session[];

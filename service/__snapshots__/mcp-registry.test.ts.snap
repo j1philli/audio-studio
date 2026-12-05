@@ -334,7 +334,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "string",
             },
             "heldCredits": {
-              "description": "Credits still held by lines awaiting the owner’s review.",
+              "description": "Fish credits still reserved by lines awaiting the owner’s review (or held alternate takes).",
+              "type": "number",
+            },
+            "heldProviderMicroUSD": {
+              "description": "Micro-dollars (1,000,000 = $1) still reserved by unsettled OpenAI or xAI provider tasks.",
               "type": "number",
             },
           },
@@ -345,6 +349,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "archivedBy",
             "changed",
             "heldCredits",
+            "heldProviderMicroUSD",
           ],
           "type": "object",
         },
@@ -2085,6 +2090,17 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               },
               "type": "array",
             },
+            "heldCredits": {
+              "anyOf": [
+                {
+                  "type": "number",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Archived episodes only (null otherwise): Fish credits still reserved by lines awaiting the owner’s review.",
+            },
             "heldForCredits": {
               "anyOf": [
                 {
@@ -2120,6 +2136,17 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 },
               ],
               "description": "Lines held unsubmitted because Fish’s quote no longer fit a limit; null when none.",
+            },
+            "heldProviderMicroUSD": {
+              "anyOf": [
+                {
+                  "type": "number",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Archived episodes only (null otherwise): micro-dollars still reserved by unsettled OpenAI or xAI provider tasks.",
             },
             "id": {
               "type": "string",
@@ -3088,6 +3115,8 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "archived",
             "archivedAt",
             "archivedBy",
+            "heldCredits",
+            "heldProviderMicroUSD",
             "markupFindings",
             "markupSummary",
             "acceptMarkup",
@@ -5669,7 +5698,18 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                         "type": "null",
                       },
                     ],
-                    "description": "Archived episodes only (null otherwise): credits still held by lines awaiting the owner’s review.",
+                    "description": "Archived episodes only (null otherwise): Fish credits still reserved by lines awaiting the owner’s review.",
+                  },
+                  "heldProviderMicroUSD": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "Archived episodes only (null otherwise): micro-dollars still reserved by unsettled OpenAI or xAI provider tasks.",
                   },
                   "id": {
                     "type": "string",
@@ -5707,6 +5747,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   "archivedAt",
                   "archivedBy",
                   "heldCredits",
+                  "heldProviderMicroUSD",
                 ],
                 "type": "object",
               },
@@ -11519,7 +11560,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "string",
             },
             "heldCredits": {
-              "description": "Credits still held by lines awaiting the owner’s review.",
+              "description": "Fish credits still reserved by lines awaiting the owner’s review (or held alternate takes).",
+              "type": "number",
+            },
+            "heldProviderMicroUSD": {
+              "description": "Micro-dollars (1,000,000 = $1) still reserved by unsettled OpenAI or xAI provider tasks.",
               "type": "number",
             },
           },
@@ -11530,6 +11575,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "archivedBy",
             "changed",
             "heldCredits",
+            "heldProviderMicroUSD",
           ],
           "type": "object",
         },

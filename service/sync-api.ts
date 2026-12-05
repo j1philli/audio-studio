@@ -297,6 +297,8 @@ export class SyncApi {
   async prepare(episode: string, owner: boolean, onHead?: (generation: string) => void) {
     const prepared = await this.prepareGeneration(episode, owner);
     if (!prepared.ready || !('version' in prepared)) return prepared;
+    // DEV-43: an agent's marker backfill and rebase move the head: an archive made while it awaited wins.
+    if (!owner) this.production.assertAgentMayChange(episode);
     const generation = prepared.version;
     onHead?.(generation);
     const head = this.versions.head(episode);
@@ -355,6 +357,8 @@ export class SyncApi {
       }
       snapshot = {format: 1, document: packDocument(openDocument(project)), review: emptyReview(), media};
     }
+    // DEV-43: an archive made while an agent's preparation awaited wins over its publish.
+    if (!owner) this.production.assertAgentMayChange(episode);
     // A generation builds on the newest earlier recorded one (revisions skip: 1, 14, 21, 27), so a retake
     // branch shares a base with a head on an earlier generation and can merge.
     const parent =
@@ -502,6 +506,8 @@ export class SyncApi {
       p = currentProject(doc),
       device = principal?.id ?? v.device;
     if (!device) throw new Invalid('Owner MCP clients must persist and provide a device UUID.');
+    // DEV-43: match_music_levels calls this after awaiting measurements; an archive made meanwhile wins.
+    if (principal) this.production.assertAgentMayChange(branch.episode);
     const settled = this.anchors.settle(branch.episode, p, this.applyOperations(p, v.label, v.operations)),
       after = commit(doc, settled.project, v.label);
     if (after === doc) throw new Invalid('These operations make no change.', {status: 422, code: 'no_change'});

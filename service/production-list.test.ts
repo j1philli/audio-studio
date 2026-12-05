@@ -1,4 +1,3 @@
-import {heldCredits} from './episode-archive';
 import {test, expect} from 'bun:test';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -39,7 +38,8 @@ function legacyList(p: Production) {
       archived: e.archived,
       archivedAt: e.archivedAt,
       archivedBy: e.archivedBy,
-      heldCredits: e.archived ? heldCredits(p.store.db, id) : null,
+      heldCredits: e.heldCredits,
+      heldProviderMicroUSD: e.heldProviderMicroUSD,
     };
   });
 }

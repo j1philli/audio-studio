@@ -151,8 +151,15 @@ component DraftDeletion
     ask: action
     perform: action
     controlsActive: bool
+    // DEV-43: the draft's cloud episode can be archived (the service archives and the draft was prepared).
+    archivable: bool
+    archive: action
   view
     column id=componentControl(controlsActive,"draft-row-menu") popover="auto" role="menu" aria-label=title
+      if archivable
+        button press=archive popovertarget=componentControl(controlsActive,"draft-row-menu") popovertargetaction="hide" testId=componentControl(controlsActive,"draft-menu-archive")
+          image "symbol:sf/archivebox"
+          text "Archive episode"
       button press=ask destructive=true popovertarget=componentControl(controlsActive,"draft-row-menu") popovertargetaction="hide" testId=componentControl(controlsActive,"draft-menu-delete")
         image "symbol:delete"
         text "Delete draft…"

@@ -429,15 +429,27 @@ test('show-wide stale pronunciation scans leave archived episodes out; one named
     const a = await t.prepare('a'),
       b = await t.prepare('b');
     const entry = {id: 'e1', term: 'One', chosen: 'Wun', alternatives: ['Wun'], earlier: ['Won']};
+    // Both episodes' lines were generated with the earlier rendering, so each has stale audio to find.
+    for (const id of [a, b]) {
+      await t.call(null, 'generate_episode', {episodeId: id, revision: 1});
+      for (const job of t.jobs(id)) {
+        t.app.store.db.query("UPDATE jobs SET args=json_set(args,'$.text','Won.') WHERE id=?").run(job);
+        t.app.store.update(job, 'succeeded', {result: {project: {duration: makeProject().duration, peaks: [0.1]}}});
+        t.app.store.settleFish(job, 5);
+      }
+    }
+    const before = t.app.staleAudit.scan(t.show.id, [entry as any]);
+    expect(new Set(before.items.map(i => i.episodeId))).toEqual(new Set([a, b]));
     await t.http(`/v1/episodes/${a}/archive`, {});
     // The scans run (no SQL error) with and without an episode id.
     expect(() => t.app.staleAudit.scan(t.show.id, [entry as any])).not.toThrow();
     expect(() => t.app.staleAudit.scan(t.show.id, [entry as any], a)).not.toThrow();
     const all = t.app.staleAudit.scan(t.show.id, [entry as any]),
       one = t.app.staleAudit.scan(t.show.id, [entry as any], a);
-    for (const item of [...all.items, ...all.unusedTakes]) expect(item.episodeId).not.toBe(a);
+    expect(all.items.length).toBeGreaterThan(0);
+    expect(one.items.length).toBeGreaterThan(0);
+    for (const item of [...all.items, ...all.unusedTakes]) expect(item.episodeId).toBe(b);
     for (const item of [...one.items, ...one.unusedTakes]) expect(item.episodeId).toBe(a);
-    expect(b).toBeTruthy();
   } finally {
     await t.close();
   }
@@ -493,6 +505,196 @@ test('list_episodes filters before paging, for unscoped and SEC-7 scoped callers
       expect(await walk('include')).toEqual([...ids].reverse());
       await t.http(`/v1/episodes/${ids[3]}/unarchive`, {});
     }
+  } finally {
+    await t.close();
+  }
+});
+
+test('review fixes: an agent replaying an owner’s prepare_episode never becomes its creator (so cannot delete it)', async () => {
+  const t = setup();
+  try {
+    const a = await t.prepare('owner-key');
+    await t.http(`/v1/episodes/${a}/archive`, {});
+    const bot = t.agent('Pod Bot', ['read', 'propose']);
+    const replay = (
+      await t.call(bot, 'prepare_episode', {
+        requestKey: 'owner-key',
+        showId: t.show.id,
+        title: 'Ep owner-key',
+        script: 'Maya: One.\nMaya: Two.',
+      })
+    ).structuredContent;
+    expect(replay.id).toBe(a);
+    expect(t.app.production.creator(a)).toBeNull();
+    expect((await t.call(bot, 'delete_episode', {episodeId: a})).isError).toBe(true);
+    expect(t.app.production.tombstone(a)).toBeNull();
+    // A new episode an agent prepares is its own, recorded with the insert.
+    const own = (
+      await t.call(bot, 'prepare_episode', {
+        requestKey: 'agent-key',
+        showId: t.show.id,
+        title: 'Own',
+        script: 'Maya: Hi.',
+      })
+    ).structuredContent.id;
+    expect(t.app.production.creator(own)).toEqual({principal: bot.id, label: 'Pod Bot'});
+  } finally {
+    await t.close();
+  }
+});
+
+test('review fixes: an agent write that lands after an archive made while it awaited is refused, head unchanged', async () => {
+  const t = setup();
+  try {
+    const a = await t.prepare('a');
+    const bot = t.agent('Pod Bot', ['read', 'propose']);
+    // A version to edit (the owner's device publishes one).
+    const file = `${t.app.store.dir}/input.wav`;
+    await Bun.write(file, Bun.file('studio/assets/trial.wav'));
+    const audio = await t.app.sync.audio.registerFile(file, makeProject().assets[0].duration);
+    const first = t.app.sync.publish(
+      {
+        episode: a,
+        device: crypto.randomUUID(),
+        requestKey: 'one',
+        base: null,
+        snapshot: {
+          format: 1,
+          document: packDocument(openDocument({...makeProject(), src: 'episode:' + a})),
+          review: emptyReview(),
+          media: [{src: 'assets/trial.wav', hash: audio.hash, bytes: audio.bytes, duration: audio.duration}],
+        },
+      },
+      true,
+    );
+    const versions = () => t.app.store.db.query('SELECT COUNT(*) AS n FROM cloud_versions').get();
+    const before = versions();
+    // The registry's check passed before the archive; the write itself (after the await) is refused.
+    await t.http(`/v1/episodes/${a}/archive`, {});
+    expect(() =>
+      t.app.sync.proposeEdits(
+        {
+          baseVersion: first.version,
+          requestKey: 'late',
+          label: 'Late gain',
+          operations: [{kind: 'gain', clip: '1', gain: 0.5}],
+        },
+        bot,
+      ),
+    ).toThrow('Agents can read an archived episode but not change it');
+    // prepare_sync_episode: a generated episode, archived while its preparation awaited, publishes nothing.
+    await t.http(`/v1/episodes/${a}/unarchive`, {});
+    await t.call(null, 'generate_episode', {episodeId: a, revision: 1});
+    for (const job of t.jobs(a)) {
+      await Bun.write(`${t.app.store.dir}/${job}.wav`, Bun.file('studio/assets/trial.wav'));
+      t.app.store.update(job, 'succeeded', {result: {project: {duration: makeProject().duration, peaks: [0.1]}}});
+      t.app.store.settleFish(job, 5);
+    }
+    const register = t.app.sync.audio.registerFile.bind(t.app.sync.audio);
+    t.app.sync.audio.registerFile = async (...args: Parameters<typeof register>) => {
+      t.app.production.archives.archive(a, {owner: true});
+      return register(...args);
+    };
+    await expect(t.app.sync.prepare(a, false)).rejects.toThrow('Agents can read an archived episode');
+    expect(versions()).toEqual(before);
+    expect(t.app.sync.versions.head(a)).toBe(first.version);
+  } finally {
+    await t.close();
+  }
+});
+
+test('review fixes: a held alternate take does not block archive; its credits are reported in Fish credits', async () => {
+  const t = setup();
+  try {
+    const a = await t.prepare('a');
+    await t.call(null, 'generate_episode', {episodeId: a, revision: 1});
+    const [one, two] = t.jobs(a);
+    t.app.store.update(one, 'failed');
+    t.app.store.settleFish(one, 0);
+    t.app.store.update(two, 'succeeded', {result: {project: {duration: makeProject().duration, peaks: [0.1]}}});
+    t.app.store.settleFish(two, 12);
+    // A retake of line 1 (an alternate take; the line's current job stays the original), then held.
+    const retake = await t.http(`/v1/episodes/${a}/retake`, {lineId: '1', requestKey: 'r1', text: 'One.'});
+    expect([retake.status, retake.body.error]).toEqual([202, undefined]);
+    const alternate = (
+      t.app.store.db.query('SELECT job FROM episode_takes WHERE episode=? AND job NOT IN (?,?)').get(a, one, two) as {
+        job: string;
+      }
+    ).job;
+    t.app.store.update(alternate, 'held');
+    const ok = await t.http(`/v1/episodes/${a}/archive`, {});
+    expect(ok.status).toBe(200);
+    expect(ok.body.heldCredits).toBe(t.app.store.job(alternate).reserved);
+    expect(ok.body.heldProviderMicroUSD).toBe(0);
+    // A held current line still refuses.
+    await t.http(`/v1/episodes/${a}/unarchive`, {});
+    t.app.store.update(one, 'held');
+    expect((await t.http(`/v1/episodes/${a}/archive`, {})).body.code).toBe('episode_held');
+  } finally {
+    await t.close();
+  }
+});
+
+test('review fixes: provider holds are micro-dollars, reported apart from Fish credits, in reads and lists', async () => {
+  const t = setup();
+  try {
+    const a = await t.prepare('a');
+    t.app.store.db.query('INSERT OR REPLACE INTO provider_limits VALUES (?,?)').run('openai', 1_000_000);
+    const task = t.app.providerJournal.queue({
+      provider: 'openai',
+      operation: 'transcription',
+      requestKey: 'k1',
+      source: {episode: a, revision: 1, clips: []},
+      input: {},
+      reservation: 50_000,
+    });
+    // Awaiting settlement (not running): the archive is allowed and the hold is visible, in its own unit.
+    t.app.store.db.query("UPDATE provider_tasks SET status='needs_review' WHERE id=?").run(task.id);
+    const archived = await t.http(`/v1/episodes/${a}/archive`, {});
+    expect(archived.body).toMatchObject({heldCredits: 0, heldProviderMicroUSD: 50_000});
+    const read = (await t.call(null, 'get_episode', {episodeId: a})).structuredContent;
+    expect([read.heldCredits, read.heldProviderMicroUSD]).toEqual([0, 50_000]);
+    const listed = (await t.call(null, 'list_episodes', {archived: 'only'})).structuredContent.items[0];
+    expect([listed.heldCredits, listed.heldProviderMicroUSD]).toEqual([0, 50_000]);
+    await t.http(`/v1/episodes/${a}/unarchive`, {});
+    const live = (await t.call(null, 'get_episode', {episodeId: a})).structuredContent;
+    expect([live.heldCredits, live.heldProviderMicroUSD]).toEqual([null, null]);
+  } finally {
+    await t.close();
+  }
+});
+
+test('review fixes: the owner archiving an agent’s archive makes it the owner’s; agents can then not undo it', async () => {
+  const t = setup();
+  try {
+    const a = await t.prepare('a');
+    const bot = t.agent('Pod Bot', ['read', 'propose']);
+    await t.call(bot, 'archive_episode', {episodeId: a});
+    const claimed = await t.http(`/v1/episodes/${a}/archive`, {});
+    expect(claimed.body).toMatchObject({archived: true, archivedBy: 'Owner', changed: true});
+    expect(t.app.production.archives.state(a)?.actor).toBe('owner');
+    expect((await t.call(bot, 'unarchive_episode', {episodeId: a})).structuredContent.code).toBe('owner_archived');
+    expect((await t.http(`/v1/episodes/${a}/archive`, {})).body.changed).toBe(false);
+  } finally {
+    await t.close();
+  }
+});
+
+test('review fixes: a repeated generate on an archived episode whose lines are all queued returns it, as before', async () => {
+  const t = setup();
+  try {
+    const a = await t.prepare('a');
+    await t.call(null, 'generate_episode', {episodeId: a, revision: 1});
+    for (const job of t.jobs(a)) {
+      t.app.store.update(job, 'succeeded', {result: {project: {duration: makeProject().duration, peaks: [0.1]}}});
+      t.app.store.settleFish(job, 5);
+    }
+    await t.http(`/v1/episodes/${a}/archive`, {});
+    const jobs = t.app.store.db.query('SELECT COUNT(*) AS n FROM jobs').get();
+    const again = await t.call(null, 'generate_episode', {episodeId: a, revision: 1});
+    expect(again.structuredContent.code).toBeUndefined();
+    expect(again.structuredContent.id).toBe(a);
+    expect(t.app.store.db.query('SELECT COUNT(*) AS n FROM jobs').get()).toEqual(jobs);
   } finally {
     await t.close();
   }

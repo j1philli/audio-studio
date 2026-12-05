@@ -494,7 +494,7 @@ component Studio
                       text openedError role="alert" color="ink.warning"
                     if draftDeleteError != ""
                       text draftDeleteError role="alert" color="ink.warning"
-            DraftDeletion(controlsActive=(e.id == top(nav).id), title=deleteDraftTitle, linked=deleteDraftLinked, perform=deleteLocalDraft, ask=askDeleteDraft(deleteDraftShow, deleteDraftAim, deleteDraftTitle, deleteDraftLinked))
+            DraftDeletion(controlsActive=(e.id == top(nav).id), title=deleteDraftTitle, linked=deleteDraftLinked, perform=deleteLocalDraft, ask=askDeleteDraft(deleteDraftShow, deleteDraftAim, deleteDraftTitle, deleteDraftLinked), archivable=(navigation.archiving and deleteDraftEpisode != "" and not pending(episodeArchived)), archive=archiveEpisode(deleteDraftEpisode))
             column id=routeControl(e.id, top(nav).id, "show-row-menu") popover="auto" role="menu" aria-label=deleteShowName
               button press=askDeleteShow(deleteShowAim, deleteShowName) destructive=true popovertarget=routeControl(e.id, top(nav).id, "show-row-menu") popovertargetaction="hide" testId=routeControl(e.id, top(nav).id, "show-menu-delete")
                 image "symbol:delete"
@@ -538,14 +538,14 @@ component Studio
                   button press=newCatalogDraft(e.params.show) disabled=(pending(catalogDraftCreated) or production.shows.filter(show => show.id == e.params.show).length == 0) class=RowAction testId=routeControl(e.id, top(nav).id, "empty-new-episode")
                     text "New episode"
                 else if showQuery.trim() != "" and navigation.items.filter(item => item.showId == e.params.show and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())).length == 0
-                  text `Nothing in this show matches “${showQuery.trim()}”.` font="-exact-subheadline" color="-exact-secondary-label"
+                  text (navigation.items.filter(item => item.showId == e.params.show and item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())).length > 0 ? `Nothing outside Archived matches “${showQuery.trim()}”. Open Archived below to see it.` : `Nothing in this show matches “${showQuery.trim()}”.`) font="-exact-subheadline" color="-exact-secondary-label"
               if navigation.items.filter(item => item.showId == e.params.show and item.kind == "draft" and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())).length > 0
                 section class=(hostCards ? HostCard : GroupedCard)
                   header
                     text "Drafts"
                   for item in navigation.items.filter(item => item.showId == e.params.show and item.kind == "draft" and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())) key=item.id
                     // A local draft: long press (right click) for Delete…, or swipe; both ask first.
-                    row delete=askDeleteDraft(item.showId, item.draftId, item.title, item.episodeId != "") contextmenu=aimDraft(item.showId, item.draftId, item.title, item.episodeId != "") contextPopover=routeControl(e.id, top(nav).id, "draft-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `draft-row-${item.draftId}`)
+                    row delete=askDeleteDraft(item.showId, item.draftId, item.title, item.episodeId != "") contextmenu=aimDraftRow(item.showId, item.draftId, item.title, item.episodeId) contextPopover=routeControl(e.id, top(nav).id, "draft-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `draft-row-${item.draftId}`)
                       EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
                   if draftDeleteError != ""
                     text draftDeleteError role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "draft-delete-error")
@@ -584,7 +584,7 @@ component Studio
               button press=askDeleteEpisode(deleteEpisodeAim, deleteEpisodeTitle) destructive=true popovertarget=routeControl(e.id, top(nav).id, "episode-row-menu") popovertargetaction="hide" testId=routeControl(e.id, top(nav).id, "episode-menu-delete")
                 image "symbol:delete"
                 text "Delete episode…"
-            DraftDeletion(controlsActive=(e.id == top(nav).id), title=deleteDraftTitle, linked=deleteDraftLinked, perform=deleteLocalDraft, ask=askDeleteDraft(deleteDraftShow, deleteDraftAim, deleteDraftTitle, deleteDraftLinked))
+            DraftDeletion(controlsActive=(e.id == top(nav).id), title=deleteDraftTitle, linked=deleteDraftLinked, perform=deleteLocalDraft, ask=askDeleteDraft(deleteDraftShow, deleteDraftAim, deleteDraftTitle, deleteDraftLinked), archivable=(navigation.archiving and deleteDraftEpisode != "" and not pending(episodeArchived)), archive=archiveEpisode(deleteDraftEpisode))
             dialog id="delete-episode" role="alertdialog" aria-label=`Delete “${deleteEpisodeTitle}”?`
               text "It leaves your library and this device for good, and lines not yet generated are cancelled and their credits released. Its receipts and activity are kept. A copy on another device stays until you delete it there too."
               button press=deleteEpisode destructive=true commandfor="delete-episode" command="close" testId="delete-episode-confirm"
@@ -1100,11 +1100,11 @@ component Studio
                   else if e.name == "produce"
                     list id=routeControl(e.id, top(nav).id, "produce-content") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page"
                       // DEV-43: an archived episode plays and edits here, but generating and retakes wait for unarchive.
-                      if navigation.items.filter(item => item.source == project.src and item.archived).length > 0
+                      if navigation.openArchived != ""
                         section class=(hostCards ? HostCard : GroupedCard) testId=routeControl(e.id, top(nav).id, "produce-archived")
-                          text navigation.items.filter(item => item.source == project.src and item.archived).map(item => item.archivedNote).join("") font="-exact-headline"
+                          text navigation.openArchivedNote font="-exact-headline"
                           text "Generating, retakes and agent changes are paused until you unarchive it. Playing, editing, export and sync work as usual." color="-exact-secondary-label"
-                          button press=unarchiveEpisode(navigation.items.filter(item => item.source == project.src and item.archived).map(item => item.episodeId).join("")) disabled=pending(episodeArchived) class=RowAction testId=routeControl(e.id, top(nav).id, "produce-unarchive")
+                          button press=unarchiveEpisode(navigation.openArchived) disabled=pending(episodeArchived) class=RowAction testId=routeControl(e.id, top(nav).id, "produce-unarchive")
                             text "Unarchive"
                           if episodeArchiveError != ""
                             text episodeArchiveError role="alert" color="ink.warning"

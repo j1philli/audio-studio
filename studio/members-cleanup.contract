@@ -52,12 +52,19 @@ members Studio
   state deleteDraftTitle = ""
   // The draft was prepared for generation: its cloud episode is the service's and stays.
   state deleteDraftLinked = false
+  // DEV-43: the cloud episode of the draft row last aimed at in a show (empty from anywhere else), for Archive.
+  state deleteDraftEpisode = ""
   derive draftDeleteError = pending(draftDeleted) ? "" : match draftDeleted { case some(r) => r.error, case none => "" }
   action aimDraft(show: string, id: string, title: string, linked: bool)
     deleteDraftShow = show
     deleteDraftAim = id
     deleteDraftTitle = title
     deleteDraftLinked = linked
+    deleteDraftEpisode = ""
+  // DEV-43: a show's draft row: its menu can also archive the draft's cloud episode.
+  action aimDraftRow(show: string, id: string, title: string, episode: string)
+    aimDraft(show, id, title, episode != "")
+    deleteDraftEpisode = episode
   action askDeleteDraft(show: string, id: string, title: string, linked: bool)
     aimDraft(show, id, title, linked)
     draftDeleted = none

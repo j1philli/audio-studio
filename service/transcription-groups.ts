@@ -1,4 +1,5 @@
 /** One immutable recording, independently journaled five-minute chunks and honest partial results. */
+import {assertMayStart} from './episode-archive';
 import {z} from 'zod';
 import type {Store} from './store';
 import type {Agents} from './agents';
@@ -49,6 +50,8 @@ export class TranscriptionGroups {
         throw new Error('This transcription request already names different source audio or reference text.');
       return {id: previous.id, episode: context.episode, chunks: JSON.parse(previous.tasks).length};
     }
+    // DEV-43: an archived (or deleted) episode starts no new transcription; each chunk's task checks again.
+    assertMayStart(this.store.db, context.episode, 'transcribing');
     if (
       (
         this.store.db.query('SELECT COUNT(*) AS n FROM transcription_groups WHERE episode=?').get(context.episode) as {

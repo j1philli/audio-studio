@@ -416,6 +416,9 @@ shape Navigation
   items: CatalogItem[]
   // DEV-43: the service archives episodes (older services: false, and no archive controls show).
   archiving: bool
+  // DEV-43: the open episode's id when it is archived (else ""), and its archived line.
+  openArchived: string
+  openArchivedNote: string
 
 shape NavigationShow
   id: string

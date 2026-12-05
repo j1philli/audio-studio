@@ -211,3 +211,81 @@ test('an older service without the archive route asks for an update', async () =
     network.mock.mockRestore();
   }
 });
+
+test('a provider hold reads as dollars, apart from Fish credits', () => {
+  expect(archivedNote({archivedAt: AT, archivedBy: 'Owner', heldCredits: 100, heldProviderMicroUSD: 50_000})).toBe(
+    'Archived Dec 5, 2026 · by Owner · 100 credits held for review · US$0.05 of provider work held',
+  );
+});
+
+test('the open episode has one archive state, even with a linked draft copy in another show', () => {
+  const library = defaultLibrary();
+  library.shows[0].remoteId = SHOW;
+  library.archiving = true;
+  library.draft.episodeId = EPISODE;
+  library.episodes = [job(EPISODE, 'ready_for_review', {archived: true, archivedAt: AT, archivedBy: 'Owner'})];
+  const source = `episode:${EPISODE}`;
+  library.sessions = [{src: source, title: 'Copy', path: 'copy.json', showId: '1', showName: 'Signal & Sound'}];
+  const project = {...makeProject(), src: source},
+    index = navigationIndex(project, library);
+  expect(index.openArchived).toBe(EPISODE);
+  expect(index.openArchivedNote).toBe('Archived Dec 5, 2026 · by Owner');
+  expect(navigationIndex(makeProject(), library).openArchived).toBe('');
+});
+
+test('a library refresh that began before an archive keeps the archive, not its stale list', async () => {
+  const m = memory();
+  let release: () => void = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  let started: () => void = () => {};
+  const libraryAsked = new Promise<void>(resolve => (started = resolve));
+  const network = service(() => Response.json({}));
+  network.mock.mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/library')) {
+          started();
+          await held;
+          // The service's answer from before the archive.
+          return Response.json({
+            archiving: true,
+            shows: [],
+            episodes: [job(EPISODE, 'needs_review'), job(OTHER, 'ready_for_review')],
+          });
+        }
+        if (url.endsWith('/v1/status')) return Response.json({connected: true, budget: 1000, reserved: 0});
+        if (url.endsWith('/v1/providers')) return Response.json({providers: []});
+        if (url.endsWith('/archive'))
+          return Response.json({
+            episodeId: EPISODE,
+            archived: true,
+            archivedAt: AT,
+            archivedBy: 'Owner',
+            changed: true,
+            heldCredits: 0,
+          });
+        return Response.json({error: 'unexpected ' + url}, {status: 500});
+      },
+      {preconnect: globalThis.fetch.preconnect},
+    ) as typeof fetch,
+  );
+  try {
+    const refresh = m.invoke('refreshProduction', [ENDPOINT, '', 'stamp-r']);
+    await libraryAsked;
+    expect((await m.invoke('setEpisodeArchived', [ENDPOINT, '', EPISODE, true, 'stamp-a'])).ok).toBe(true);
+    release();
+    expect((await refresh).ok).toBe(true);
+    expect((await m.cached()).episodes.find(e => e.id === EPISODE)).toMatchObject({
+      archived: true,
+      archivedBy: 'Owner',
+    });
+    // A refresh that begins afterwards takes the service's word again.
+    const again = m.invoke('refreshProduction', [ENDPOINT, '', 'stamp-r2']);
+    release();
+    await again;
+    expect((await m.cached()).episodes.find(e => e.id === EPISODE)?.archived).toBeUndefined();
+  } finally {
+    network.mock.mockRestore();
+  }
+});

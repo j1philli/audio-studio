@@ -18,6 +18,7 @@ import {quoteTranscription, runTranscription} from './transcription';
 import {quoteXaiSpeech, runXaiSpeech, type ArtifactSink} from './xai-speech';
 import {downloadMedia, processMedia} from '../media';
 import {join} from 'node:path';
+import {assertMayStart} from '../episode-archive';
 import {rm, writeFile} from 'node:fs/promises';
 import type {HTTPTransport} from './http-result';
 export function providerRuntime(
@@ -30,6 +31,9 @@ export function providerRuntime(
   versions?: CloudVersions,
 ) {
   const quote = (intent: Readonly<TaskIntent>) => {
+    // DEV-43: refuse new work on an archived (or deleted) episode before pricing it; the journal checks again
+    // in the transaction that reserves.
+    assertMayStart(store.db, intent.source.episode, 'new provider work');
     if (!config.credential(intent.provider))
       throw new Error('Connect this provider in native settings before authorizing generation.');
     if (intent.operation === 'research') return quoteResearchTask(agents, intent);

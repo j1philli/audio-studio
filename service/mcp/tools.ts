@@ -201,7 +201,26 @@ const archiveResult = out({
   episodeId: id(),
   ...archiveOut(),
   changed: z.boolean().describe('False when the episode was already in this state (the call is idempotent).'),
-  heldCredits: z.number().describe('Credits still held by lines awaiting the owner’s review.'),
+  heldCredits: z
+    .number()
+    .describe('Fish credits still reserved by lines awaiting the owner’s review (or held alternate takes).'),
+  heldProviderMicroUSD: z
+    .number()
+    .describe('Micro-dollars (1,000,000 = $1) still reserved by unsettled OpenAI or xAI provider tasks.'),
+});
+const heldOut = () => ({
+  heldCredits: z
+    .number()
+    .nullable()
+    .describe(
+      'Archived episodes only (null otherwise): Fish credits still reserved by lines awaiting the owner’s review.',
+    ),
+  heldProviderMicroUSD: z
+    .number()
+    .nullable()
+    .describe(
+      'Archived episodes only (null otherwise): micro-dollars still reserved by unsettled OpenAI or xAI provider tasks.',
+    ),
 });
 const episodeSummary = out({
   id: id(),
@@ -214,10 +233,7 @@ const episodeSummary = out({
   reserved: z.number(),
   created: timestamp(),
   ...archiveOut(),
-  heldCredits: z
-    .number()
-    .nullable()
-    .describe('Archived episodes only (null otherwise): credits still held by lines awaiting the owner’s review.'),
+  ...heldOut(),
 });
 
 const markupSummary = out({
@@ -1414,9 +1430,13 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           ...(acceptMarkup === null ? ['acceptMarkup'] : []),
         ];
         if (nulls.length) throw new Invalid(`null clears ${nulls.join(', ')} only when updating a draft (episodeId).`);
-        const episode = production.prepare(v, acceptMarkup ? mergeAccept(acceptMarkup) : undefined);
-        // delete_episode lets an agent delete only episodes its own connection created.
-        if (!c.owner && c.principal) production.recordCreator(episode.id, c.principal);
+        // delete_episode lets an agent delete only episodes its own connection created: the creator is recorded
+        // with the insert, never on a replay (DEV-43 review: a replay of an owner's draft claimed it).
+        const episode = production.prepare(
+          v,
+          acceptMarkup ? mergeAccept(acceptMarkup) : undefined,
+          !c.owner && c.principal ? c.principal : undefined,
+        );
         return {...withMarkup(episode, lintEpisode(markup, episode)), musicReuse: production.musicReuse(episode.id)};
       },
     }),
@@ -1554,6 +1574,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         revision: z.number().int(),
         audioRevision: z.number().int(),
         ...archiveOut(),
+        ...heldOut(),
         markupFindings,
         markupSummary,
         acceptMarkup: storedAcceptMarkup,

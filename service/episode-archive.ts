@@ -55,7 +55,7 @@ function titleOf(db: Database, episode: string): string | null {
 /** The refusal for new work on an archived episode: it names the unarchive step. */
 export function archivedError(title: string, action: string) {
   return new Conflict(
-    `“${title}” is archived, so ${action} is paused. Unarchive it first (Library › its show › Archived › Unarchive in the app, the web console’s Archived list, or unarchive_episode), then try again. Nothing was changed, queued or reserved.`,
+    `“${title}” is archived, so ${action} is paused. Unarchive it first (in the web console’s Archived list, in an updated app under Library › its show › Archived, or with unarchive_episode), then try again. Nothing was changed, queued or reserved.`,
     {code: 'episode_archived'},
   );
 }
@@ -68,6 +68,16 @@ export function agentArchivedError(title: string, state: ArchiveState) {
       : `“${title}” was archived by ${state.label}. Agents can read an archived episode but not change it or start work on it. Call unarchive_episode first if it needs more work. Nothing was changed.`,
     {code: 'episode_archived', details: {archivedAt: state.archivedAt, archivedBy: state.label}},
   );
+}
+
+/**
+ * DEV-43: refuses an agent's write to an archived episode. The registry checks before a tool runs; a tool that
+ * awaits (measuring, registering audio) calls this again right before it writes, in the same synchronous turn as
+ * the write, so an archive made meanwhile wins.
+ */
+export function assertAgentMayChange(db: Database, episode: string) {
+  const state = archiveState(db, episode);
+  if (state) throw agentArchivedError(titleOf(db, episode) ?? 'This episode', state);
 }
 
 /**
@@ -84,22 +94,24 @@ export function assertMayStart(db: Database, episode: string, action: string) {
 }
 
 /**
- * Credits still reserved for episode `e.id` (an SQL expression over an `episodes e` row): unreconciled Fish
- * jobs of its lines and takes, plus unsettled provider tasks whose source is the episode.
+ * Fish credits still reserved for episode `e.id` (an SQL expression over an `episodes e` row): unreconciled Fish
+ * jobs of its lines and takes. Provider tasks reserve micro-dollars, not credits: `HELD_PROVIDER_SQL`.
  */
-export const HELD_CREDITS_SQL = `((SELECT COALESCE(SUM(j.reserved),0) FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=e.id AND j.charged IS NULL AND j.status IN (${HELD_JOBS}))+(SELECT COALESCE(SUM(p.reserved),0) FROM provider_tasks p WHERE json_extract(p.payload,'$.source.episode')=e.id AND p.charged IS NULL AND p.status NOT IN ('cancelled','rejected')))`;
-/** Credits still held for this episode's lines, takes and provider tasks (`HELD_CREDITS_SQL`). */
+export const HELD_CREDITS_SQL = `(SELECT COALESCE(SUM(j.reserved),0) FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=e.id AND j.charged IS NULL AND j.status IN (${HELD_JOBS}))`;
+/** Micro-dollars still reserved by unsettled provider tasks (OpenAI, xAI) whose source is episode `e.id`. */
+export const HELD_PROVIDER_SQL = `(SELECT COALESCE(SUM(p.reserved),0) FROM provider_tasks p WHERE json_extract(p.payload,'$.source.episode')=e.id AND p.charged IS NULL AND p.status NOT IN ('cancelled','rejected'))`;
+/** Fish credits still held for this episode's lines and takes (`HELD_CREDITS_SQL`). */
 export function heldCredits(db: Database, episode: string): number {
-  if (!hasTable(db, 'provider_tasks'))
-    return (
-      db
-        .query(
-          `SELECT COALESCE(SUM(j.reserved),0) AS n FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=? AND j.charged IS NULL AND j.status IN (${HELD_JOBS})`,
-        )
-        .get(episode) as {n: number}
-    ).n;
   return (
     (db.query(`SELECT ${HELD_CREDITS_SQL} AS n FROM episodes e WHERE e.id=?`).get(episode) as {n: number} | null)?.n ??
+    0
+  );
+}
+/** Micro-dollars still held by this episode's unsettled provider tasks (`HELD_PROVIDER_SQL`). */
+export function heldProviderMicroUSD(db: Database, episode: string): number {
+  if (!hasTable(db, 'provider_tasks')) return 0;
+  return (
+    (db.query(`SELECT ${HELD_PROVIDER_SQL} AS n FROM episodes e WHERE e.id=?`).get(episode) as {n: number} | null)?.n ??
     0
   );
 }
@@ -111,8 +123,10 @@ export type ArchiveResult = {
   archivedBy: string | null;
   /** False when the episode was already in the asked-for state (the call is idempotent). */
   changed: boolean;
-  /** Credits still reserved by this episode's lines awaiting review (never by running or held lines). */
+  /** Fish credits still reserved by this episode's lines and takes (awaiting review, or held alternate takes). */
   heldCredits: number;
+  /** Micro-dollars still reserved by this episode's unsettled provider tasks (OpenAI, xAI). */
+  heldProviderMicroUSD: number;
 };
 
 export class EpisodeArchives {
@@ -144,6 +158,7 @@ export class EpisodeArchives {
       ...archiveFields(this.state(episode)),
       changed,
       heldCredits: heldCredits(this.db, episode),
+      heldProviderMicroUSD: heldProviderMicroUSD(this.db, episode),
     };
   }
   private log(episode: string, kind: string, actor: ArchiveActor, at: number) {
@@ -155,21 +170,34 @@ export class EpisodeArchives {
       .run(episode, kind, episode, JSON.stringify({by: label, actor: who}), at);
   }
   /**
-   * Archives an episode. Refused while lines are queued or generating (wait for them) or held (resume or
-   * delete first: archiving would freeze their only exits), and while provider tasks are queued or
+   * Archives an episode. Refused while lines are queued or generating (wait for them), while a line's current
+   * take is held (resume first: archiving would freeze its only exit), and while provider tasks are queued or
    * submitting. Lines awaiting review are allowed: their exits (repair, settle) stay open, and their held
-   * credits are reported. Never cancels, releases or deletes anything.
+   * credits are reported. So are held alternate takes, which resume never sends (archiving changes nothing
+   * about them). Never cancels, releases or deletes anything. The owner archiving an episode an agent archived
+   * makes the archive the owner's, so agents can no longer undo it.
    */
   archive(episode: string, actor: ArchiveActor): ArchiveResult {
     return this.db
       .transaction(() => {
-        const title = this.live(episode);
-        if (this.state(episode)) return this.result(episode, false);
+        const title = this.live(episode),
+          existing = this.state(episode);
+        if (existing) {
+          if (!actor.owner || existing.actor === 'owner') return this.result(episode, false);
+          this.db.query("UPDATE episode_archives SET actor='owner',label='Owner' WHERE episode=?").run(episode);
+          this.log(episode, 'episode_archive_claimed', actor, this.now());
+          return this.result(episode, true);
+        }
         const jobs = this.db
-          .query('SELECT j.id,j.status FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=?')
-          .all(episode) as {id: string; status: string}[];
+            .query('SELECT j.id,j.status FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=?')
+            .all(episode) as {id: string; status: string}[],
+          current = new Set(
+            (this.db.query('SELECT job FROM episode_lines WHERE episode=?').all(episode) as {job: string}[]).map(
+              r => r.job,
+            ),
+          );
         const running = jobs.filter(j => RUNNING_JOBS.includes(j.status)),
-          held = jobs.filter(j => j.status === 'held'),
+          held = jobs.filter(j => j.status === 'held' && current.has(j.id)),
           tasks = hasTable(this.db, 'provider_tasks')
             ? (
                 this.db
@@ -188,7 +216,7 @@ export class EpisodeArchives {
         }
         if (held.length)
           throw new Conflict(
-            `“${title}” has ${held.length} ${held.length === 1 ? 'line' : 'lines'} held with credits reserved. Resume the episode to send ${held.length === 1 ? 'it' : 'them'}, or delete the episode to release ${held.length === 1 ? 'it' : 'them'}, then archive. Archiving would leave the reservation stuck. Nothing was changed.`,
+            `“${title}” has ${held.length} ${held.length === 1 ? 'line' : 'lines'} held with credits reserved. Resume the episode to send ${held.length === 1 ? 'it' : 'them'} (raise the credit cap first if that is why ${held.length === 1 ? 'it is' : 'they are'} held), then archive. Archiving now would leave the reservation stuck. Nothing was changed.`,
             {code: 'episode_held', details: {jobs: held.map(j => j.id), heldCredits: heldCredits(this.db, episode)}},
           );
         const at = this.now(),

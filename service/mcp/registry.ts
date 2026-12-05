@@ -496,7 +496,11 @@ export class ToolRegistry {
   /** DEV-43: agents may not change, or start work on, an archived episode (owner calls pass through). */
   private checkArchived(definition: ToolDefinition, args: unknown, context: ToolContext) {
     if (context.owner || definition.archived !== 'refused' || typeof definition.scope !== 'function') return;
-    if (!this.resources) return;
+    // Fail closed, like the scope check: without the index an agent's change cannot be checked.
+    if (!this.resources)
+      throw new Forbidden(
+        'This service cannot check whether the episode is archived, so agents cannot change it. Ask the owner.',
+      );
     const targets = definition.scope(args as Record<string, unknown>);
     for (const target of Array.isArray(targets) ? targets : [targets]) {
       const archived = this.resources.archivedTarget(target as ScopeTarget);

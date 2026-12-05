@@ -13,6 +13,7 @@ import {
   detectCast,
   productionView,
   readLibrary,
+  type Library,
   selectedShow,
   setDraft,
   setMember,
@@ -44,6 +45,17 @@ import {DEMO_SOURCE, isDemoSource} from './demo';
 import {changeCache, type Candidate} from './takes';
 import type {Sources} from './app.contract.d.ts';
 import {errorMessage, refuse} from './reply';
+/** DEV-43: an episode's archive fields (absent when it has none, as from an older service). */
+function archiveOf(e: Partial<Library['episodes'][number]> | undefined) {
+  if (!e || typeof e.archived !== 'boolean') return {};
+  return {
+    archived: e.archived,
+    archivedAt: e.archivedAt ?? null,
+    archivedBy: e.archivedBy ?? null,
+    heldCredits: e.heldCredits ?? null,
+    heldProviderMicroUSD: e.heldProviderMicroUSD ?? null,
+  };
+}
 export const productionSources = {
   production: async (_args, _store, storage) => productionView(await readLibrary(storage)),
   draftField: async ([show, draft, field, value, stamp], _store, storage) =>
@@ -150,6 +162,7 @@ export const productionSources = {
   },
   refreshProduction: async ([endpoint, token, stamp], store, storage) => {
     try {
+      const seen = (await readLibrary(storage)).archiveSeq ?? 0;
       const [remote, status, providers] = await Promise.all([
         api(endpoint, '/v1/library', token, store),
         api(endpoint, '/v1/status', token, store),
@@ -163,6 +176,8 @@ export const productionSources = {
         cloudShows: remote.shows,
         episodes: remote.episodes.map((e: any) => ({
           ...e,
+          // DEV-43: an archive or unarchive made here after this refresh began is newer than its list.
+          ...((l.archiveEdits?.[e.id] ?? 0) > seen ? archiveOf(l.episodes.find(local => local.id === e.id)) : {}),
           remoteShowId: e.showId,
           showId: e.showId ? remoteOwner(l, e.showId) : `legacy:${e.showName}`,
         })),
@@ -249,7 +264,13 @@ export const productionSources = {
   setEpisodeArchived: async ([endpoint, token, id, archived, stamp], store, storage) => {
     try {
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('Choose a cloud episode.');
-      let result: {archived: boolean; archivedAt: number | null; archivedBy: string | null; heldCredits: number};
+      let result: {
+        archived: boolean;
+        archivedAt: number | null;
+        archivedBy: string | null;
+        heldCredits: number;
+        heldProviderMicroUSD?: number;
+      };
       try {
         result = await api(endpoint, `/v1/episodes/${id}/${archived ? 'archive' : 'unarchive'}`, token, store, {});
       } catch (e) {
@@ -258,20 +279,26 @@ export const productionSources = {
           throw new Error('Update your service to archive episodes. Nothing was changed.');
         throw e;
       }
-      return await changeLibrary(storage, stamp, l => ({
-        ...l,
-        episodes: l.episodes.map(e =>
-          e.id === id
-            ? {
-                ...e,
-                archived: result.archived,
-                archivedAt: result.archivedAt,
-                archivedBy: result.archivedBy,
-                heldCredits: result.archived ? result.heldCredits : null,
-              }
-            : e,
-        ),
-      }));
+      return await changeLibrary(storage, stamp, l => {
+        const seq = (l.archiveSeq ?? 0) + 1;
+        return {
+          ...l,
+          archiveSeq: seq,
+          archiveEdits: {...l.archiveEdits, [id]: seq},
+          episodes: l.episodes.map(e =>
+            e.id === id
+              ? {
+                  ...e,
+                  archived: result.archived,
+                  archivedAt: result.archivedAt,
+                  archivedBy: result.archivedBy,
+                  heldCredits: result.archived ? result.heldCredits : null,
+                  heldProviderMicroUSD: result.archived ? (result.heldProviderMicroUSD ?? 0) : null,
+                }
+              : e,
+          ),
+        };
+      });
     } catch (e) {
       return refuse(e);
     }
@@ -329,6 +356,9 @@ export const productionSources = {
             completed: ep.lines.filter((line: any) => line.status === 'succeeded').length,
             reserved: ep.reserved,
             created: ep.created,
+            // DEV-43: a repeated save of an archived draft keeps it archived here (the reply says so; an older
+            // service's reply says nothing, so the cached state stands).
+            ...(typeof ep.archived === 'boolean' ? archiveOf(ep) : archiveOf(l.episodes.find(e => e.id === ep.id))),
           },
         ],
       }));

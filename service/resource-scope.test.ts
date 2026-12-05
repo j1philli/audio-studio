@@ -352,6 +352,163 @@ test('every agent tool declares scope; out-of-scope targets are refused before t
   }
 });
 
+test('DEV-43: every tool classed archived "refused" refuses an agent on an archived episode, whatever its target', async () => {
+  const {app, a, issue, principal, call, close} = await fixture();
+  try {
+    const open = principal(issue(null).token),
+      refused = app.registry.names.filter(name => app.registry.archivedRule(name) === 'refused');
+    // The gate is tested through each tool's own target (episode, version, context or task), not a list of ids.
+    app.store.db.query("INSERT INTO episode_archives VALUES (?,?,'owner','Owner')").run(a.episode, Date.now());
+    const args: Record<string, (w: World) => Record<string, unknown>> = {
+      // Its create form targets the show (a new episode); the update form targets the archived episode.
+      prepare_episode: w => ({episodeId: w.episode, expectedRevision: 1, title: 'Renamed'}),
+    };
+    expect(refused.length).toBeGreaterThanOrEqual(13);
+    for (const name of refused) {
+      const entry = args[name] ?? table[name];
+      if (typeof entry !== 'function') throw new Error(`${name} has no arguments in the table`);
+      const result = await call(open, name, entry(a));
+      expect([name, result.structuredContent?.code]).toEqual([name, 'episode_archived']);
+    }
+    // Tools classed "allowed" are not refused for being archived.
+    for (const name of app.registry.names.filter(name => app.registry.archivedRule(name) === 'allowed')) {
+      const entry = table[name];
+      if (typeof entry !== 'function') continue;
+      const result = await call(open, name, entry(a));
+      expect([name, result.structuredContent?.code]).not.toEqual([name, 'episode_archived']);
+    }
+  } finally {
+    await close();
+  }
+});
+
+/**
+ * DEV-43: every owner POST route, pinned with its archive class. "spend" routes start paid or provider work and
+ * must refuse an archived episode; the others are owner edits, settings, settlements or releases, which archive
+ * never blocks (the plan's rule: archive freezes spending and agents, not the owner's own edits).
+ */
+const ownerPostRoutes: Record<string, 'spend' | 'archive' | 'allowed'> = {
+  '/v1/pairing/codes': 'allowed',
+  '/connect': 'allowed',
+  '/v1/fish/disconnect': 'allowed',
+  '/v1/providers/settings': 'allowed',
+  '/v1/agent-connections': 'allowed',
+  '/v1/agent-connections/:id/settings': 'allowed',
+  '/v1/agent-connections/:id/revoke': 'allowed',
+  '/v1/shows': 'allowed',
+  '/v1/shows/:id/settings': 'allowed',
+  '/v1/shows/:id/fish-limit': 'allowed',
+  '/v1/episodes': 'allowed',
+  '/v1/episodes/:id/draft': 'allowed',
+  '/v1/episodes/:id/feedback/resolve': 'allowed',
+  '/v1/episodes/:id/listening': 'allowed',
+  '/v1/episodes/:id/delete': 'allowed',
+  '/v1/episodes/:id/archive': 'archive',
+  '/v1/episodes/:id/unarchive': 'archive',
+  '/v1/shows/:id/delete': 'allowed',
+  '/v1/episodes/:id/agent-notes/:id/dismiss': 'allowed',
+  '/v1/episodes/:id/generate': 'spend',
+  '/v1/episodes/:id/resume': 'spend',
+  '/v1/episodes/:id/feedback': 'allowed',
+  '/v1/episodes/:id/retake/resolve': 'allowed',
+  '/v1/episodes/:id/retake': 'spend',
+  '/v1/episodes/:id/adopt': 'allowed',
+  '/v1/provider-tasks': 'spend',
+  '/v1/fish/voice-references': 'allowed',
+  '/v1/fish/voice-operations': 'allowed',
+  '/v1/fish/voice-operations/:id/approve': 'allowed',
+  '/v1/fish/voice-operations/:id/cancel': 'allowed',
+  '/v1/transcriptions': 'spend',
+  '/v1/transcriptions/:id/retry': 'spend',
+  '/v1/provider-tasks/:id/retain-pronunciation': 'allowed',
+  '/v1/provider-tasks/:id/settle': 'allowed',
+  '/v1/provider-tasks/:id/again': 'spend',
+  '/v1/provider-tasks/:id/recover': 'allowed',
+  '/v1/provider-tasks/:id/cancel': 'allowed',
+  '/v1/episodes/:id/approval': 'allowed',
+  '/v1/agent/proposals/:id/auto-grant': 'allowed',
+  '/v1/agent/contexts': 'allowed',
+  '/v1/agent/proposals': 'allowed',
+  '/v1/agent/proposals/:id/decision': 'allowed',
+  '/v1/jobs': 'allowed',
+  '/v1/jobs/:id/refetch': 'allowed',
+};
+
+test('DEV-43: every owner POST route has an archive class, and each spending route refuses an archived episode', async () => {
+  const {app, a, close} = await fixture();
+  try {
+    const routes = app.router
+      .inventory()
+      .filter(r => r.startsWith('owner POST '))
+      .map(r =>
+        r
+          .slice('owner POST '.length)
+          .replace(/^\^/, '')
+          .replace(/\$$/, '')
+          .replaceAll('\\/', '/')
+          .replaceAll('([a-f0-9-]{36})', ':id'),
+      );
+    // A new owner POST route must be classed here (and, if it spends, gated and tested below).
+    expect(routes.sort()).toEqual(Object.keys(ownerPostRoutes).sort());
+    app.store.db.query("INSERT INTO episode_archives VALUES (?,?,'owner','Owner')").run(a.episode, Date.now());
+    const post = async (path: string, body: unknown) => {
+      const r = await app.fetch(
+        new Request('http://127.0.0.1:4318' + path, {
+          method: 'POST',
+          headers: {Authorization: 'Bearer ' + owner, 'Content-Type': 'application/json'},
+          body: JSON.stringify(body),
+        }),
+      );
+      return [path, r.status, ((await r.json()) as {code?: string}).code];
+    };
+    // The fixture's task, as a released (cancelled, uncharged) assistant task, so "again" may ask for it.
+    app.store.db.query('UPDATE provider_tasks SET payload=?,charged=0 WHERE id=?').run(
+      JSON.stringify({
+        provider: 'openai',
+        operation: 'assistant',
+        requestKey: 'fixture-task',
+        source: {episode: a.episode, revision: 1, clips: []},
+        input: {},
+      }),
+      a.task,
+    );
+    const tasks = app.store.db.query('SELECT COUNT(*) AS n FROM provider_tasks').get();
+    const spend: [string, unknown][] = [
+      [`/v1/episodes/${a.episode}/generate`, {revision: 1}],
+      [`/v1/episodes/${a.episode}/resume`, {}],
+      [`/v1/episodes/${a.episode}/retake`, {lineId: a.line, requestKey: 'r-archived', text: 'Welcome.'}],
+      [
+        '/v1/provider-tasks',
+        {context: a.context, provider: 'openai', operation: 'assistant', requestKey: 'q-archived', input: {}},
+      ],
+      [
+        '/v1/transcriptions',
+        {
+          context: a.context,
+          provider: 'openai',
+          version: a.version,
+          src: app.agents.project(a.context).assets[0]!.src,
+          hash: a.audio,
+          requestKey: 't-archived',
+        },
+      ],
+      [`/v1/provider-tasks/${a.task}/again`, {attempt: crypto.randomUUID()}],
+    ];
+    expect(spend.map(([path]) => path.replace(/[a-f0-9-]{36}/g, ':id')).sort()).toEqual(
+      Object.entries(ownerPostRoutes)
+        .filter(([, kind]) => kind === 'spend')
+        .map(([path]) => path)
+        // A retry asks the coordinator again (`requestAgain` → its quote), which `/again` covers here.
+        .filter(path => path !== '/v1/transcriptions/:id/retry')
+        .sort(),
+    );
+    for (const [path, body] of spend) expect(await post(path, body)).toEqual([path, 409, 'episode_archived']);
+    expect(app.store.db.query('SELECT COUNT(*) AS n FROM provider_tasks').get()).toEqual(tasks);
+  } finally {
+    await close();
+  }
+});
+
 test('R3a duck edit operations (clip or lane) and generate_episode reuseTakes are scope-checked like their tools', async () => {
   const {a, b, issue, principal, call, close} = await fixture();
   try {
