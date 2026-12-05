@@ -1,7 +1,75 @@
 # DEV-43: archive episodes (plan)
 
-**Status:** draft for plan review, Dec 5 2026. Branch `episode-archive-2026-12-05` from `main` 7c05fef (live: MCP 0.17.1, deploy-27, schema 13).
+**Status:** agreed after plan review, Dec 5 2026 (Opus, Sol, Fable). Branch `episode-archive-2026-12-05` from `main` 7c05fef (live: MCP 0.17.1, deploy-27, schema 13).
 **Approval:** Josh via Pod Bot, Dec 5 12:20 PM America/Edmonton: "give audio studio the ability to archive episodes in the apps. Just a way to organize episodes that don't need to be front and center but we want the server to retain as an archive". Planning and building on a branch only. No deploy, merge or install.
+
+## Agreed plan (after plan reviews by Opus, Sol and Fable, Dec 5)
+
+This section overrides the draft below wherever they differ. The reviews are in [plan-review-*.md](.).
+
+### Decisions
+1. **Storage:** an additive table `episode_archives(episode PK, archived, actor, label)` in migration **v14**.
+   - A row means "archived now". Unarchive removes the row, and each change is logged in `events` and `agent_activity`.
+   - Tombstones are untouched. An archived episode can still be deleted. A deleted episode refuses archive and unarchive (`episode_deleted`).
+   - All three reviewers chose v14 over an unversioned table. The rollback is below.
+2. **What archive blocks: starting paid or provider work, and agent writes.** Owner edits (device sync and the rest) are not blocked.
+   - **Spend gate (everyone, owner included):** `generate`, `resume`, retake request, provider tasks (`queue_provider_task`, `request_provider_task_again`) and transcriptions (queue and retry). The check runs **early**, before `livePronunciations` and the Fish schema await. It runs **again inside the enqueue transaction**; generate's becomes `.immediate()`. That second check also tests the tombstone, which closes the same delete race.
+   - **Agent write gate:** every non-read MCP tool aimed at an archived episode is refused for agent credentials. That includes `prepare_episode` with `episodeId`, `create_edit_proposal`, `propose_sync_edits`, `match_music_levels`, `prepare_sync_episode` (its marker backfill moves the head), `adopt_line_take` and `set_episode_markup_overrides`. Exempt, each for its stated reason:
+     - `archive_episode` and `unarchive_episode`;
+     - `delete_episode` (it already has its own rules);
+     - `add_review_note` (it changes no audio and spends nothing);
+     - `repair_job_audio` (it restores retained audio);
+     - `cancel_provider_task` (it releases credits).
+   - **Allowed for the owner:** device sync (`publish`, `retain`, `choose`, `resolve`, `apply`, `revert`, `dismiss`, `prepare`), draft updates, take adoption, proposal decisions and approvals, notes, listening, renders, audits, quotes, and job repair, settle, recover and cancel.
+   - **Why device sync stays allowed:** all three reviewers traced installed 0.17.x apps. Refused publishes make `settlePending` → `resolveSync` retire the key and re-prepare every cycle. That means endless `cloud_retired` rows and media re-hashing, and a false "shared" status. It also stranded the phone's edits off the server.
+   - **The rule in one line:** archive freezes spending and agents, not the owner's own edits.
+   - **Inventory:** every non-read MCP tool must declare `archived: 'refused' | 'allowed' | 'none'`, or the registry refuses to start. An inventory test pins each tool's class. Owner POST routes are pinned in a second list.
+3. **Archiving with work in flight**, decided per state so nothing is stranded:
+   - **Refused (`episode_busy`):** jobs `queued`, `submitting`, `waiting` or `downloading` (they advance by themselves; wait for them). Also non-terminal provider tasks (cancel them, or wait).
+   - **Refused:** jobs `held`. Their only exits are resume (spend-gated) and delete, so archiving would strand the reserved credits. The message says to resume or delete first.
+   - **Allowed:** jobs `needs_review`. Their exits (owner repair, settle, review) stay available while archived, so archive changes nothing about them. The reply and the lists report `heldCredits`, so the hold stays visible.
+   - **Not adopted from Opus:** "archive and release held lines". It would need held lines to be re-queueable (`jobs.request_key` is UNIQUE per line, so a released line couldn't be generated again). That is a money-path change, outside this feature.
+4. **Online only, like delete:** no offline outbox. Both Opus and Sol flagged it as over-built, and Sol raised an ABA gap.
+   - Archive and unarchive are idempotent target-state calls. When two devices race, the last request wins, and every change is logged with who made it.
+   - Offline, the apps still show the cached archived state (from the last `/v1/library`), and the Archive control reports "Connect to your service to archive". This is consistent with how episode delete and show delete work today.
+5. **Agents:**
+   - `archive_episode` and `unarchive_episode` act directly at `propose` scope, within the SEC-7 episode scope. They are idempotent and return `{episodeId, archived, archivedAt, archivedBy, changed, heldCredits}`.
+   - **An agent may unarchive only an episode an agent archived** (Fable). For an episode the owner archived, it gets `owner_archived`, which says to ask the owner to unarchive it in the app or web console. This keeps the gate from being a one-call detour, and it can be relaxed later if Josh wants.
+   - The draft's autoApply-off refusal is dropped (Fable and Opus). That flag governs timeline edits only.
+6. **`list_episodes`:**
+   - `archived: "include" | "exclude" | "only"`, **default `include`**. All three reviewers agree: Pod Bot expects every episode, and silently hiding them looks like a delete.
+   - The filter is applied in SQL before `LIMIT`, and before the cursor lookup on the SEC-7 path.
+   - Items gain `archived`, `archivedAt`, `archivedBy` and `heldCredits`. `get_episode` gains the same.
+   - `list_stale_pronunciations` leaves archived episodes out of its suggestions, since acting on them is refused. Its rows carry `archived` when a caller asks about one by id.
+7. **The apps (Mac and iPhone share the contract):**
+   - **Library › *show*:** Episodes and the counts leave out archived episodes. A single row, **"Archived · N"**, sits in the show's **This show** section and opens a new route, **Library › *show* › Archived** (`/shows/:show/archived`). That route lists the archived episodes, with Unarchive in each row's long-press / right-click menu (and Delete).
+   - **Episode rows:** the long-press menu on a live episode row gains **Archive episode** (no confirmation, since it is reversible).
+   - **Matching:** the archive state is matched by **episode id** for every row, including downloaded copies, the current episode and linked drafts (all three reviewers caught that `navigationIndex` lists sessions first).
+   - **Search and empty shows:** Library search still finds archived episodes, with the status "Archived". A show whose episodes are all archived says "All episodes are archived" instead of "No episodes yet".
+   - **An open archived episode:** its Produce section shows "Archived" with an **Unarchive** button. Its editing timeline and sync stay as they are.
+   - **Older services:** the controls appear only when `/v1/library` reports `archiving: true`. A refresh without the flag clears it.
+8. **Web console:** a new **Episodes** section lists the live episodes by show, each with **Archive**, and an **Archived** `<details>` holds **Unarchive**. Titles are set with `textContent`.
+9. **Quote** stays allowed. Its reply carries `archived: true`, and a note says generating needs unarchive first. Not adopted from Sol: skipping `livePronunciations`' write when archived. That write mirrors the show's current picks (show data, not episode content), and skipping it would price stale picks.
+10. **Version 0.18.0**, schema 14.
+
+### Rollback
+- 0.17.1 refuses a database at `user_version` 14. Roll back with `python3 .tools/rollback/rollback.py --dockerfile .tools/rollback/deploy-27.Dockerfile --schema 13`.
+- 0.17.1 ignores `episode_archives`: archived episodes look normal, and spending on them is allowed again. Nothing is lost.
+- Redeploying 0.18 re-runs v14 (`IF NOT EXISTS`), which keeps the rows.
+- **After a rollback window, an archived episode may hold work that started during the rollback.** The worker finishes it, and the "nothing new starts while archived" rule resumes. There is a test for this sequence: migrate to 13, then to 14.
+
+### Compatibility
+- **New server with installed 0.17.x apps:**
+  - The apps still see archived episodes in their normal lists. `/v1/library` keeps listing them, and the extra fields are ignored.
+  - Their sync and edits keep working.
+  - Spending on an archived episode gets `409 episode_archived` with the unarchive step. On those apps the step is "web console or an updated app".
+  - Nothing can silently unarchive, because only the explicit routes and tools change the state.
+- **New apps with an old server:** no `archiving` flag, so no controls and one list, as today.
+
+
+---
+
+# Draft (superseded where the agreed plan differs)
 
 ## 1. Data model and migration
 
