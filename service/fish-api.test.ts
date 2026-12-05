@@ -990,3 +990,266 @@ test('the Settings key is write-only, sealed at rest, owner-only, and never in a
     await t.close();
   }
 }, 30000);
+
+// ---- DEV-42 follow-up (Dec 4): API takes are served like MCP takes; quote_episode can price retakes. ----
+
+/** A raw request (bytes, not JSON), with an optional bearer credential. */
+async function fetchRaw(t: T, path: string, token: string | null, method = 'GET') {
+  const response = await t.app.fetch(
+    new Request(path.startsWith('http') ? path : 'http://127.0.0.1:4330' + path, {
+      method,
+      headers: token ? {Authorization: `Bearer ${token}`} : {},
+    }),
+  );
+  return {
+    status: response.status,
+    type: response.headers.get('content-type'),
+    bytes: method === 'HEAD' ? null : Buffer.from(await response.arrayBuffer()),
+  };
+}
+/** Holds the next Fish HTTP answer until `release` (a take that stays in flight meanwhile). */
+function holdNextAnswer(t: T) {
+  let release!: () => void;
+  const gate = new Promise<void>(r => (release = r));
+  t.answers.push(async () => {
+    await gate;
+    return refusal(429);
+  });
+  return release;
+}
+/** An API show and an MCP show, each with a generated one-line episode. */
+async function bothPaths(t: T) {
+  const api = await apiEpisode(t, 'Narrator: Teferi waits.'),
+    mcpShow = await t.show({name: 'Plain MCP'}),
+    mcp = {show: mcpShow, episode: await t.episode(mcpShow.id, 'Narrator: The sea is calm.')};
+  await generate(t, api.episode);
+  await generate(t, mcp.episode);
+  await t.drain();
+  const take = async (ep: {id: string}) => (await t.ok('list_line_takes', {episodeId: ep.id, lineId: '1'})).takes[0];
+  return {api, mcp, apiTake: await take(api.episode), mcpTake: await take(mcp.episode)};
+}
+
+test('an API take is stored and served like an MCP take: same store, audioUrl, agent GET with read scope', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {api, mcp, apiTake, mcpTake} = await bothPaths(t);
+    expect([apiTake.fishProvider, mcpTake.fishProvider]).toEqual(['api', 'mcp']);
+    for (const take of [apiTake, mcpTake]) {
+      // The same store: <id>.wav in the service directory, a succeeded job with a project, no leftover download.
+      expect(take.status).toBe('succeeded');
+      expect(existsSync(resolve(t.dir, `${take.id}.wav`))).toBe(true);
+      expect(existsSync(resolve(t.dir, `${take.id}.download`))).toBe(false);
+      expect(take.audioPath).toBe(`/v1/audio/${take.id}`);
+      expect(take.audioUrl).toBe(`http://127.0.0.1:4330/v1/audio/${take.id}`);
+    }
+    // get_take_response: the API receipt has no provider audio_url (the API answers with the bytes), but the
+    // studio's audioUrl is there for both paths, the regression Pod Bot hit on 71562777.
+    const apiResponse = await t.ok('get_take_response', {episodeId: api.episode.id, takeId: apiTake.id}),
+      mcpResponse = await t.ok('get_take_response', {episodeId: mcp.episode.id, takeId: mcpTake.id});
+    expect(apiResponse.response).toMatchObject({path: 'api', status: 200});
+    expect(JSON.stringify(apiResponse.response).includes('audio_url')).toBe(false);
+    expect(apiResponse.audioUrl).toBe(apiTake.audioUrl);
+    expect(mcpResponse.audioUrl).toBe(mcpTake.audioUrl);
+    expect(mcpResponse.response.structuredContent.audio_url).toBe('https://audio.test/take.wav');
+
+    // A read-only agent downloads either take's WAV from audioUrl; owner reads are unchanged.
+    const agent = t.app.agentTokens.issue({label: 'Pod Bot', scopes: ['read'], days: 1});
+    for (const take of [apiTake, mcpTake]) {
+      const file = readFileSync(resolve(t.dir, `${take.id}.wav`));
+      for (const token of [agent.token, 'api-owner']) {
+        const got = await fetchRaw(t, take.audioUrl, token);
+        expect([got.status, got.type]).toEqual([200, 'audio/wav']);
+        expect(got.bytes!.equals(file)).toBe(true);
+      }
+      expect((await fetchRaw(t, take.audioPath, agent.token, 'HEAD')).status).toBe(200);
+      // Refused: no credential, an unknown credential, and any write method for an agent.
+      expect((await fetchRaw(t, take.audioPath, null)).status).toBe(401);
+      expect((await fetchRaw(t, take.audioPath, 'mcp_not-a-real-token')).status).toBe(401);
+      expect((await fetchRaw(t, take.audioPath, agent.token, 'POST')).status).toBe(403);
+    }
+    // Revoked credentials are refused.
+    t.app.agentTokens.revoke(agent.connection.id);
+    expect((await fetchRaw(t, apiTake.audioPath, agent.token)).status).toBe(401);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('take audio for agents is limited to their shows, to episode takes, and to succeeded takes', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {api, mcp, apiTake, mcpTake} = await bothPaths(t);
+    // A credential limited to the MCP show reads its take, not the API show's (out_of_scope, not revealed).
+    const scoped = t.app.agentTokens.issue({
+      label: 'One show',
+      scopes: ['read'],
+      days: 1,
+      resources: {shows: [mcp.show.id]},
+    });
+    expect((await fetchRaw(t, mcpTake.audioPath, scoped.token)).status).toBe(200);
+    const outside = await t.app.fetch(
+      new Request('http://127.0.0.1:4330' + apiTake.audioPath, {headers: {Authorization: `Bearer ${scoped.token}`}}),
+    );
+    expect(outside.status).toBe(403);
+    expect(((await outside.json()) as any).code).toBe('out_of_scope');
+    // Limited to one episode of the API show: that episode's take only.
+    const narrowed = t.app.agentTokens.issue({
+      label: 'One episode',
+      scopes: ['read'],
+      days: 1,
+      resources: {shows: [api.show.id], episodes: [api.episode.id]},
+    });
+    expect((await fetchRaw(t, apiTake.audioPath, narrowed.token)).status).toBe(200);
+    expect((await fetchRaw(t, mcpTake.audioPath, narrowed.token)).status).toBe(403);
+
+    // A succeeded job of no episode (the original Fish trial) stays owner-only; unknown ids are not found.
+    const trial = t.app.store.enqueue({text: 'Trial line.', voice_id: 'v'}, 'trial:one');
+    t.app.store.update(trial.id, 'succeeded', {result: {project: {duration: 1}}});
+    await Bun.write(resolve(t.dir, `${trial.id}.wav`), 'trial audio');
+    const agent = t.app.agentTokens.issue({label: 'All shows', scopes: ['read'], days: 1});
+    expect((await fetchRaw(t, `/v1/audio/${trial.id}`, 'api-owner')).status).toBe(200);
+    expect((await fetchRaw(t, `/v1/audio/${trial.id}`, agent.token)).status).toBe(404);
+    expect((await fetchRaw(t, `/v1/audio/${crypto.randomUUID()}`, agent.token)).status).toBe(404);
+    expect((await fetchRaw(t, `/v1/audio/${crypto.randomUUID()}`, scoped.token)).status).toBe(403);
+
+    // A take that has not succeeded has no audioUrl and is not served.
+    const release = holdNextAnswer(t);
+    await t.ok('request_line_retake', {
+      episodeId: api.episode.id,
+      lineId: '1',
+      text: 'Teferi waits.',
+      requestKey: 'pending-retake',
+    });
+    const pending = (await t.ok('list_line_takes', {episodeId: api.episode.id, lineId: '1'})).takes[0];
+    expect(['queued', 'submitting']).toContain(pending.status);
+    expect([pending.audioPath, pending.audioUrl]).toEqual([null, null]);
+    expect((await fetchRaw(t, `/v1/audio/${pending.id}`, agent.token)).status).toBe(404);
+    release();
+    await t.drain();
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('quote_episode prices already-generated lines only with includeGenerated, as byte estimates, with no Fish call', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const script = 'Narrator: Teferi waits for Jace.\nNarrator: <slow>The sea</slow> is calm.';
+    const {episode: ep} = await apiEpisode(t, script);
+    await generate(t, ep);
+    await t.drain();
+    const sentBytes = t.sent.map(s => Buffer.byteLength(s.body.text)),
+      httpBefore = t.sent.length,
+      mcpBefore = t.mcpCalls.length;
+    expect(t.sent[1].body.text).toContain('<slow>');
+
+    // Default, reuseTakes true and reuseTakes false: generated lines are skipped (today's behavior, unchanged).
+    for (const extra of [{}, {reuseTakes: true}, {reuseTakes: false}]) {
+      const quote = await t.ok('quote_episode', {episodeId: ep.id, ...extra});
+      expect(quote).toMatchObject({
+        total: 0,
+        reserved: 0,
+        quotedLines: 0,
+        alreadyGenerated: 2,
+        includeGenerated: false,
+        lines: [],
+      });
+      expect(quote.retakes).toBeUndefined();
+    }
+
+    // includeGenerated: each line at the UTF-8 bytes a retake would send (tags included), labelled for the API.
+    const quote = await t.ok('quote_episode', {episodeId: ep.id, includeGenerated: true});
+    expect(quote.fishProvider).toBe('api');
+    expect(quote.unit).toContain('USD per million UTF-8 bytes');
+    expect(quote.quoted).toBe(false);
+    expect(quote.lines).toMatchObject([
+      {
+        id: '1',
+        speaker: 'Narrator',
+        provider: 'fish',
+        bytes: sentBytes[0],
+        credits: sentBytes[0],
+        source: 'estimate',
+        estimate: sentBytes[0],
+        reserved: sentBytes[0] + 16,
+        retake: true,
+      },
+      {
+        id: '2',
+        speaker: 'Narrator',
+        provider: 'fish',
+        bytes: sentBytes[1],
+        credits: sentBytes[1],
+        source: 'estimate',
+        estimate: sentBytes[1],
+        reserved: sentBytes[1] + 16,
+        retake: true,
+      },
+    ]);
+    expect(quote).toMatchObject({
+      total: sentBytes[0] + sentBytes[1],
+      reserved: sentBytes[0] + sentBytes[1] + 32,
+      quotedLines: 2,
+      dryRunLines: 0,
+      alreadyGenerated: 2,
+      includeGenerated: true,
+      fitsThrough: null,
+      retakes: {
+        lines: 2,
+        credits: sentBytes[0] + sentBytes[1],
+        reserved: sentBytes[0] + sentBytes[1] + 32,
+        notReady: 0,
+      },
+    });
+    expect(quote.retakes.note).toContain('No Fish call');
+    // A range quotes only its lines.
+    const one = await t.ok('quote_episode', {episodeId: ep.id, includeGenerated: true, lines: {from: 2, to: 2}});
+    expect(one.lines.map((l: any) => l.id)).toEqual(['2']);
+    expect(one.total).toBe(sentBytes[1]);
+
+    // A line in flight is not retakeable yet: counted in notReady, not priced.
+    const release = holdNextAnswer(t);
+    await t.ok('request_line_retake', {episodeId: ep.id, lineId: '1', text: 'Teferi waits for Jace.', requestKey: 'q'});
+    const retakeJob = t.jobs().at(-1)!;
+    t.app.store.db.query('UPDATE episode_lines SET job=? WHERE episode=? AND line=?').run(retakeJob.id, ep.id, '1');
+    const inFlight = await t.ok('quote_episode', {episodeId: ep.id, includeGenerated: true});
+    expect(inFlight.lines.map((l: any) => l.id)).toEqual(['2']);
+    expect(inFlight.retakes.notReady).toBe(1);
+    release();
+    await t.drain();
+
+    // Quoting never contacted Fish on either path (the one request is the held retake above).
+    expect(t.sent.length).toBe(httpBefore + 1);
+    expect(t.mcpCalls.length).toBe(mcpBefore);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('on an MCP show, includeGenerated prices retakes as estimates without a dry run; open lines keep theirs', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const s = await t.show(),
+      ep = await t.episode(s.id, 'Narrator: The sea is calm.\nNarrator: Teferi waits.');
+    await t.ok('generate_episode', {episodeId: ep.id, revision: ep.revision, lines: {from: 1, to: 1}});
+    await t.drain();
+    const calls = t.mcpCalls.length,
+      sent = Buffer.byteLength(t.mcpCalls.find(c => !c.dry_run)!.text);
+    const plain = await t.ok('quote_episode', {episodeId: ep.id, reuseTakes: false});
+    expect(plain.lines.map((l: any) => [l.id, l.source])).toEqual([['2', 'dry_run']]);
+    expect(t.mcpCalls.length).toBe(calls + 1);
+    const both = await t.ok('quote_episode', {episodeId: ep.id, includeGenerated: true});
+    expect(both.fishProvider).toBe('mcp');
+    expect(both.lines.map((l: any) => [l.id, l.source, l.retake ?? false])).toEqual([
+      ['1', 'estimate', true],
+      ['2', 'cached', false],
+    ]);
+    expect(both.lines[0]).toMatchObject({bytes: sent, credits: sent, reserved: sent + 16});
+    expect(both).toMatchObject({quotedLines: 2, dryRunLines: 1, fitsThrough: '2', total: sent + both.lines[1].credits});
+    // The cached quote for line 2 and the retake estimate for line 1: no further Fish call.
+    expect(t.mcpCalls.length).toBe(calls + 1);
+    expect(t.sent.length).toBe(0);
+  } finally {
+    await t.close();
+  }
+}, 30000);

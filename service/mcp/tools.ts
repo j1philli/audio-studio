@@ -87,6 +87,16 @@ const taskSummary = out({
   updated: timestamp(),
   result: z.unknown(),
 });
+/** A succeeded take's audio, served by the studio for every provider and Fish path (MCP or HTTP API). */
+const takeAudio = {
+  audioPath: z.string().nullable().describe('GET path of the take’s audio (WAV); null until the take succeeds.'),
+  audioUrl: z
+    .string()
+    .nullable()
+    .describe(
+      'The same, absolute: GET it with this connection’s bearer credential (read scope, within its shows). Null until the take succeeds.',
+    ),
+};
 const taskView = out({
   id: id(),
   provider: z.string(),
@@ -757,7 +767,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'List candidate and adopted takes for one episode line, newest first; limit defaults to the last 3 and 0 means all. Each take has its status and credits (reserved, quoted, charged); a failed take also has providerError {status?, code?, message}, the provider’s own reason (sanitized, about 2 KB; get_take_response has the full retained response). Includes audioRevision, which adopt_line_take (generate scope) requires for conflict-safe adoption of a succeeded take. model is the Fish model a retake of this line sends (the pinned cast model), and directions {mode, inlineTags, pairedTags, example} says how it takes request_line_retake’s direction: instructions (freeform text) or inline ([tags] only).',
+        'List candidate and adopted takes for one episode line, newest first; limit defaults to the last 3 and 0 means all. Each take has its status and credits (reserved, quoted, charged); a failed take also has providerError {status?, code?, message}, the provider’s own reason (sanitized, about 2 KB; get_take_response has the full retained response). Includes audioRevision, which adopt_line_take (generate scope) requires for conflict-safe adoption of a succeeded take. model is the Fish model a retake of this line sends (the pinned cast model), and directions {mode, inlineTags, pairedTags, example} says how it takes request_line_retake’s direction: instructions (freeform text) or inline ([tags] only). A succeeded take has audioUrl (and audioPath): its audio as a WAV from the studio, the same for MCP and HTTP API takes; GET it with this connection’s bearer credential (read scope, within its shows) to listen, QC or A/B takes.',
       annotations: readOnly,
       input: z
         .object({episodeId: uuid(), lineId: z.string(), limit: z.number().int().min(0).max(5000).default(3)})
@@ -791,6 +801,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             adopted: z.boolean(),
             fishDictionary: fishDictionarySent,
             fishProvider: fishProviderSent,
+            ...takeAudio,
             original: z.boolean(),
             created: timestamp(),
             providerError: providerError
@@ -807,7 +818,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Read the provider response the studio retained for one take (takeId from list_line_takes, or a line’s jobId from get_episode), to learn why Fish refused or failed it. Never calls the provider and costs nothing. The response is sanitized (credentials, paths and signed URL queries redacted) and bounded to about 32 KB; past that, response is null, truncated is true and responseText holds the first 32 KB. Next: adjust the text or direction and request_line_retake.',
+        'Read the provider response the studio retained for one take (takeId from list_line_takes, or a line’s jobId from get_episode), to learn why Fish refused or failed it. Never calls the provider and costs nothing. The response is sanitized (credentials, paths and signed URL queries redacted) and bounded to about 32 KB; past that, response is null, truncated is true and responseText holds the first 32 KB. A Fish HTTP API take’s response is a receipt (status, headers, bytes) with no provider URL, because the API answers with the audio itself; a succeeded take of either path has audioUrl, the studio’s copy (GET with this connection’s bearer credential). Next: adjust the text or direction and request_line_retake.',
       annotations: readOnly,
       input: z
         .object({
@@ -827,6 +838,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         status: z.string(),
         error: z.string(),
         providerError: providerError.nullable(),
+        ...takeAudio,
         retained: z.boolean().describe('False when no provider response was retained for this take.'),
         response: z.unknown().describe('The sanitized retained response, or null when absent or truncated.'),
         truncated: z.boolean(),
@@ -1759,7 +1771,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. ' +
+        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits and quotedLines, and retakes {lines, credits, reserved, notReady, note} sums them (fitsThrough still covers only lines generate_episode would queue). Retake them with request_line_retake. ' +
         MARKUP_NOTE +
         MUSIC_REUSE_NOTE,
       annotations: {...readOnly, ...idempotent},
@@ -1769,6 +1781,12 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           lines: lineRange.optional().describe('Quote only these lines (1-based, inclusive).'),
           reuseTakes: z.boolean().optional().describe('Default true, as generate_episode: reusable lines cost 0.'),
           refresh: z.boolean().optional().describe('Ask Fish again instead of using cached quotes.'),
+          includeGenerated: z
+            .boolean()
+            .optional()
+            .describe(
+              'Default false. true also prices already-generated lines as a retake of each would cost now (byte estimates, retake: true; no Fish call).',
+            ),
         })
         .strict(),
       output: out({
@@ -1789,10 +1807,33 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
             reserved: z.number(),
             reusedFrom: z.string().optional(),
             error: z.string().optional(),
+            retake: z
+              .literal(true)
+              .optional()
+              .describe('includeGenerated: an already-generated line, priced as a retake (estimate, no Fish call).'),
           }),
         ),
-        quotedLines: z.number().int(),
-        alreadyGenerated: z.number().int().describe('Lines already queued or generated (not quoted).'),
+        quotedLines: z
+          .number()
+          .int()
+          .describe(
+            'Fish lines priced in total (dry-run quotes and labelled estimates; not reused or other providers).',
+          ),
+        dryRunLines: z.number().int().describe('Lines priced by a Fish dry-run quote (fresh or cached).'),
+        alreadyGenerated: z
+          .number()
+          .int()
+          .describe('Lines already queued or generated (priced only with includeGenerated).'),
+        includeGenerated: z.boolean(),
+        retakes: out({
+          lines: z.number().int().describe('Fish lines priced as retakes.'),
+          credits: z.number().describe('Their expected credits (estimates).'),
+          reserved: z.number().describe('What queuing those retakes would reserve.'),
+          notReady: z.number().int().describe('Generated lines still in flight (not retakeable yet, not priced).'),
+          note: z.string(),
+        })
+          .optional()
+          .describe('includeGenerated only: the retake estimates in this quote.'),
         reuse: out({lines: z.number().int(), savedCredits: z.number()}),
         creditLimit: z.number().int(),
         showCreditLimit: z.number().int().nullable(),
@@ -1811,6 +1852,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           lines: v.lines,
           reuseTakes: v.reuseTakes,
           refresh: v.refresh,
+          includeGenerated: v.includeGenerated,
         });
         return {
           ...withMarkup(quote, lintEpisode(markup, production.episode(v.episodeId))),

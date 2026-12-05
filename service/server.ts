@@ -102,6 +102,7 @@ export function createService(options: ServiceOptions = {}) {
   const fish = options.fish || new Fish(store, origin),
     worker = new Worker(store, fish, fetch, Date.now, false);
   const production = new Production(store, fish);
+  production.origin = origin;
   const agents = new Agents(store.db, id => {
     production.episode(id);
   });
@@ -292,7 +293,7 @@ export function createService(options: ServiceOptions = {}) {
     ...publicRoutes({auth, pairing, fish, origin, consolePath: env.assets.console}),
     ...renderPublicRoutes(renders),
     ...nameClipRoutes(nameClips),
-    ...principalRoutes({sync, mcp, resources}),
+    ...principalRoutes({sync, mcp, resources, store}),
     ...renderRoutes(renders, resources),
     ...qaRoutes(lineChecks, audits),
     ...ownerRoutes({

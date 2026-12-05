@@ -259,6 +259,8 @@ test('the HTTP route inventory answers with stable statuses and error codes', as
       'GET /v1/sync/episodes/:id (agent read)': await probe(app, 'GET', `/v1/sync/episodes/${id}`, undefined, auth),
       'POST /v1/sync/uploads (agent read)': await probe(app, 'POST', '/v1/sync/uploads', {}, auth),
       'GET /v1/sync/audio/:hash (agent read)': await probe(app, 'GET', `/v1/sync/audio/${hash}`, undefined, auth),
+      'GET /v1/audio/:id (agent read)': await probe(app, 'GET', `/v1/audio/${id}`, undefined, auth),
+      'POST /v1/audio/:id (agent read)': await probe(app, 'POST', `/v1/audio/${id}`, {}, auth),
     };
     expect(other).toMatchSnapshot('principal and public route statuses');
     expect(app.router.inventory()).toMatchSnapshot('route table');

@@ -4573,7 +4573,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "Read the provider response the studio retained for one take (takeId from list_line_takes, or a line’s jobId from get_episode), to learn why Fish refused or failed it. Never calls the provider and costs nothing. The response is sanitized (credentials, paths and signed URL queries redacted) and bounded to about 32 KB; past that, response is null, truncated is true and responseText holds the first 32 KB. Next: adjust the text or direction and request_line_retake.",
+    "description": "Read the provider response the studio retained for one take (takeId from list_line_takes, or a line’s jobId from get_episode), to learn why Fish refused or failed it. Never calls the provider and costs nothing. The response is sanitized (credentials, paths and signed URL queries redacted) and bounded to about 32 KB; past that, response is null, truncated is true and responseText holds the first 32 KB. A Fish HTTP API take’s response is a receipt (status, headers, bytes) with no provider URL, because the API answers with the audio itself; a succeeded take of either path has audioUrl, the studio’s copy (GET with this connection’s bearer credential). Next: adjust the text or direction and request_line_retake.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4602,6 +4602,28 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "anyOf": [
         {
           "properties": {
+            "audioPath": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "GET path of the take’s audio (WAV); null until the take succeeds.",
+            },
+            "audioUrl": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "The same, absolute: GET it with this connection’s bearer credential (read scope, within its shows). Null until the take succeeds.",
+            },
             "episodeId": {
               "type": "string",
             },
@@ -4664,6 +4686,8 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "status",
             "error",
             "providerError",
+            "audioPath",
+            "audioUrl",
             "retained",
             "response",
             "truncated",
@@ -5654,7 +5678,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "List candidate and adopted takes for one episode line, newest first; limit defaults to the last 3 and 0 means all. Each take has its status and credits (reserved, quoted, charged); a failed take also has providerError {status?, code?, message}, the provider’s own reason (sanitized, about 2 KB; get_take_response has the full retained response). Includes audioRevision, which adopt_line_take (generate scope) requires for conflict-safe adoption of a succeeded take. model is the Fish model a retake of this line sends (the pinned cast model), and directions {mode, inlineTags, pairedTags, example} says how it takes request_line_retake’s direction: instructions (freeform text) or inline ([tags] only).",
+    "description": "List candidate and adopted takes for one episode line, newest first; limit defaults to the last 3 and 0 means all. Each take has its status and credits (reserved, quoted, charged); a failed take also has providerError {status?, code?, message}, the provider’s own reason (sanitized, about 2 KB; get_take_response has the full retained response). Includes audioRevision, which adopt_line_take (generate scope) requires for conflict-safe adoption of a succeeded take. model is the Fish model a retake of this line sends (the pinned cast model), and directions {mode, inlineTags, pairedTags, example} says how it takes request_line_retake’s direction: instructions (freeform text) or inline ([tags] only). A succeeded take has audioUrl (and audioPath): its audio as a WAV from the studio, the same for MCP and HTTP API takes; GET it with this connection’s bearer credential (read scope, within its shows) to listen, QC or A/B takes.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5767,6 +5791,28 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   "adopted": {
                     "type": "boolean",
                   },
+                  "audioPath": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "GET path of the take’s audio (WAV); null until the take succeeds.",
+                  },
+                  "audioUrl": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "The same, absolute: GET it with this connection’s bearer credential (read scope, within its shows). Null until the take succeeds.",
+                  },
                   "created": {
                     "type": "number",
                   },
@@ -5852,6 +5898,8 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   "id",
                   "status",
                   "adopted",
+                  "audioPath",
+                  "audioUrl",
                   "original",
                   "created",
                 ],
@@ -8573,13 +8621,17 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "idempotentHint": true,
       "readOnlyHint": true,
     },
-    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block. Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history.",
+    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits and quotedLines, and retakes {lines, credits, reserved, notReady, note} sums them (fitsThrough still covers only lines generate_episode would queue). Retake them with request_line_retake. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block. Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "episodeId": {
           "format": "uuid",
           "type": "string",
+        },
+        "includeGenerated": {
+          "description": "Default false. true also prices already-generated lines as a retake of each would cost now (byte estimates, retake: true; no Fish call).",
+          "type": "boolean",
         },
         "lines": {
           "additionalProperties": false,
@@ -8644,13 +8696,17 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "object",
             },
             "alreadyGenerated": {
-              "description": "Lines already queued or generated (not quoted).",
+              "description": "Lines already queued or generated (priced only with includeGenerated).",
               "type": "integer",
             },
             "available": {
               "type": "number",
             },
             "creditLimit": {
+              "type": "integer",
+            },
+            "dryRunLines": {
+              "description": "Lines priced by a Fish dry-run quote (fresh or cached).",
               "type": "integer",
             },
             "episodeId": {
@@ -8688,6 +8744,9 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 },
               ],
             },
+            "includeGenerated": {
+              "type": "boolean",
+            },
             "lines": {
               "items": {
                 "properties": {
@@ -8705,6 +8764,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   },
                   "reserved": {
                     "type": "number",
+                  },
+                  "retake": {
+                    "const": true,
+                    "description": "includeGenerated: an already-generated line, priced as a retake (estimate, no Fish call).",
+                    "type": "boolean",
                   },
                   "reusedFrom": {
                     "type": "string",
@@ -8995,11 +9059,44 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "boolean",
             },
             "quotedLines": {
+              "description": "Fish lines priced in total (dry-run quotes and labelled estimates; not reused or other providers).",
               "type": "integer",
             },
             "reserved": {
               "description": "What generate_episode would reserve for them now.",
               "type": "number",
+            },
+            "retakes": {
+              "description": "includeGenerated only: the retake estimates in this quote.",
+              "properties": {
+                "credits": {
+                  "description": "Their expected credits (estimates).",
+                  "type": "number",
+                },
+                "lines": {
+                  "description": "Fish lines priced as retakes.",
+                  "type": "integer",
+                },
+                "notReady": {
+                  "description": "Generated lines still in flight (not retakeable yet, not priced).",
+                  "type": "integer",
+                },
+                "note": {
+                  "type": "string",
+                },
+                "reserved": {
+                  "description": "What queuing those retakes would reserve.",
+                  "type": "number",
+                },
+              },
+              "required": [
+                "lines",
+                "credits",
+                "reserved",
+                "notReady",
+                "note",
+              ],
+              "type": "object",
             },
             "reuse": {
               "properties": {
@@ -9049,7 +9146,9 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "reserved",
             "lines",
             "quotedLines",
+            "dryRunLines",
             "alreadyGenerated",
+            "includeGenerated",
             "reuse",
             "creditLimit",
             "showCreditLimit",
@@ -12149,6 +12248,11 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
     "error": "Fish sign-in failed or expired. Start a new connection.",
     "status": 400,
   },
+  "GET /v1/audio/:id (agent read)": {
+    "code": "not_found",
+    "error": "Not found",
+    "status": 404,
+  },
   "GET /v1/status (agent)": {
     "code": "forbidden",
     "error": "Agent credentials are restricted to their MCP tools.",
@@ -12184,6 +12288,11 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
     "error": "Invalid pairing token",
     "status": 401,
   },
+  "POST /v1/audio/:id (agent read)": {
+    "code": "forbidden",
+    "error": "Agent credentials are restricted to their MCP tools.",
+    "status": 403,
+  },
   "POST /v1/sync/uploads (agent read)": {
     "code": "forbidden",
     "error": "Generation scope or owner access is required.",
@@ -12205,6 +12314,8 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
   "public HEAD ^\\/v1\\/renders\\/([a-f0-9-]{36})\\/download$",
   "public HEAD ^\\/v1\\/renders\\/([a-f0-9-]{36})\\/artifacts\\/([a-z0-9][a-z0-9._-]{0,95})\\/download$",
   "public GET ^\\/v1\\/name-clips\\/([a-f0-9-]{36})$",
+  "principal GET ^\\/v1\\/audio\\/([a-f0-9-]{36})$",
+  "principal HEAD ^\\/v1\\/audio\\/([a-f0-9-]{36})$",
   "principal * ^\\/v1\\/sync\\/.*$",
   "principal * /mcp",
   "principal POST /v1/renders",

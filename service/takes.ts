@@ -422,6 +422,7 @@ export class Takes {
         charged: r.charged,
         duration: r.status === 'succeeded' ? JSON.parse(r.result!).project.duration : 0,
         adopted: r.id === line.jobId,
+        ...this.audioLink(r.id, r.status),
         fishDictionary: sentDictionary(r.dictionary),
         /** DEV-42: the Fish path this take was submitted on (its job's arguments); null for other providers. */
         fishProvider: provider === 'fish' ? (r.fish_path === 'api' ? 'api' : 'mcp') : null,
@@ -429,6 +430,16 @@ export class Takes {
         ...this.spliceView(r.id),
       })),
     };
+  }
+  /**
+   * Where a take's audio is served (GET /v1/audio/{takeId}, with the owner's or an agent's bearer credential):
+   * the same stored `<id>.wav` for every provider and Fish path. Null until the take has succeeded.
+   */
+  audioLink(job: string, status: string) {
+    if (status !== 'succeeded') return {audioPath: null, audioUrl: null};
+    const audioPath = `/v1/audio/${job}`,
+      origin = this.production.origin;
+    return {audioPath, audioUrl: origin ? new URL(audioPath, origin).href : audioPath};
   }
   /** The retained provider response for a job: the receipt the worker kept, else the job's stored result. */
   retained(job: string, result?: string | null): unknown {
@@ -478,6 +489,7 @@ export class Takes {
       status: job.status,
       error: job.error ? clip(sanitizeProviderText(job.error), ERROR_BOUND) : '',
       providerError: job.status === 'failed' ? this.providerError(take, job.result, job.error) : null,
+      ...this.audioLink(take, job.status),
       retained: retained !== undefined,
       response,
       truncated,

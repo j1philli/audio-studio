@@ -6,7 +6,7 @@ import type {Store} from '../store';
 import type {Production} from '../production';
 import type {Agents} from '../agents';
 import type {Approval} from '../approval';
-import type {AgentTokens} from '../agent-tokens';
+import type {AgentPrincipal, AgentTokens} from '../agent-tokens';
 import type {ProviderConfig} from '../providers/config';
 import type {FishAccount} from '../fish-account';
 import type {Worker} from '../worker';
@@ -21,7 +21,7 @@ import {fishCreditView} from '../fish-credits';
 import {lineRange} from '../credit-plan';
 import {FISH_CREDIT_LIMIT_MAX} from '../limits';
 import {READ_MEASURE_WAIT_MS} from '../loudness';
-import {NotFound} from '../errors';
+import {Forbidden, NotFound} from '../errors';
 import {callerScope, outOfScope, type ResourceIndex} from '../resource-scope';
 import {log} from '../log';
 import {PairingRateLimited, type Pairing} from '../pairing';
@@ -112,16 +112,46 @@ export function publicRoutes(d: {
 }
 
 /**
+ * A generated take's audio (`<id>.wav`, the same file for every provider and Fish path). The owner reads any
+ * succeeded job, exactly as before. An agent credential needs the read scope, and the job must be a take or
+ * line of an episode inside its resource scope (SEC-7); a job of no episode (the original Fish trial) is not
+ * found, as is anything that has not succeeded.
+ */
+function takeAudio(
+  d: {store: Store; resources?: ResourceIndex},
+  id: string,
+  caller: {owner: boolean; principal: AgentPrincipal | null},
+) {
+  if (!caller.owner) {
+    if (!d.resources || !caller.principal?.scopes.includes('read')) throw new Forbidden('Read scope is required.');
+    const scope = callerScope(caller);
+    if (scope) d.resources.assert(scope, {job: id});
+    else if (!d.resources.locate({job: id})) throw new NotFound('Not found');
+  }
+  if (!/^[a-f0-9-]{36}$/.test(id) || d.store.job(id)?.status !== 'succeeded') throw new NotFound('Not found');
+  return new Response(Bun.file(resolve(d.store.dir, `${id}.wav`)), {headers: audioHeaders});
+}
+
+/**
  * Routes agent tokens may reach; each checks verb scope itself. Resource scope (SEC-7) is checked
- * here: the only show-bound agent HTTP action is downloading cloud audio, which a show-limited
- * credential may do only for audio its shows reference, audio it uploaded, or imported music.
+ * here: the show-bound agent HTTP actions are downloading cloud audio, which a show-limited
+ * credential may do only for audio its shows reference, audio it uploaded, or imported music, and
+ * downloading a take's audio (`GET /v1/audio/{takeId}`), only for takes of episodes in scope.
  */
 export function principalRoutes(d: {
   sync: SyncApi;
   mcp: {fetch: (req: Request) => Response | Promise<Response>};
   resources: ResourceIndex;
+  store: Store;
 }): Route[] {
   return [
+    // DEV-42 follow-up: agents read take audio here (audioUrl in list_line_takes and get_take_response), for
+    // MCP and HTTP API takes alike. Other methods stay owner-only (the owner route below).
+    ...['GET', 'HEAD'].map(method =>
+      route('principal', method, pattern(`/v1/audio/${ID}`), ({owner, principal, params: [id]}) =>
+        takeAudio(d, id, {owner, principal}),
+      ),
+    ),
     route('principal', '*', /^\/v1\/sync\/.*$/, ({req, url, owner, principal, requestId, device}) => {
       const scope = callerScope({owner, principal}),
         audio = /^\/v1\/sync\/audio\/([a-f0-9]{64})(?:\/file|\/parts\/\d+)?$/.exec(url.pathname);
@@ -463,10 +493,9 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       return json(await d.trial.queue(body?.args, body?.requestKey), 202);
     }),
     route('owner', '*', '/v1/latest', () => json(d.trial.latest())),
-    route('owner', '*', /^\/v1\/audio\/(.*)$/, ({params: [id]}) => {
-      if (!/^[a-f0-9-]{36}$/.test(id) || d.store.job(id)?.status !== 'succeeded') throw new NotFound('Not found');
-      return new Response(Bun.file(resolve(d.store.dir, `${id}.wav`)), {headers: audioHeaders});
-    }),
+    route('owner', '*', /^\/v1\/audio\/(.*)$/, ({owner, principal, params: [id]}) =>
+      takeAudio(d, id, {owner, principal}),
+    ),
     route('owner', 'POST', pattern(`/v1/jobs/${ID}/refetch`), ({params: [id]}) => {
       const job = d.worker.repairDownload(id);
       kick();

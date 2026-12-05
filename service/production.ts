@@ -428,6 +428,8 @@ export type EpisodeSummary = {
 };
 export class Production {
   takes: Takes;
+  /** The service's public origin (set by createService), for absolute links such as a take's audioUrl. */
+  origin = '';
   providers?: ProviderJobs;
   pronunciationSnapshot: (show: string) => PronunciationRule[] = () => [];
   /** DEV-41: the show's live dictionary and latency ({} when neither is set, or the show is gone). */
