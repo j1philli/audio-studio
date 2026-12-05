@@ -67,6 +67,40 @@ This section overrides the draft below wherever they differ. The reviews are in 
 - **New apps with an old server:** no `archiving` flag, so no controls and one list, as today.
 
 
+## As built (Dec 5)
+
+Commits on `episode-archive-2026-12-05` after `main` 7c05fef: 92ad39a (service), 7c3b2a2 (web console), b96ac86 (Mac and iPhone), then the review fixes.
+
+**Service (MCP 0.18.0, schema 14).**
+- `service/episode-archive.ts`: `EpisodeArchives.archive/unarchive` (immediate transactions, idempotent, logged to `events` and `agent_activity`), `assertMayStart` (tombstone, then archive), `HELD_CREDITS_SQL`, and the refusal texts. The table is declared in `service/migrations.ts` (v14).
+- **Spend gate:** `Production.generate` (early, and inside its enqueue transaction, now `.immediate()`), `resume` (inside its transaction), `Takes` retake (early, and inside both enqueue transactions), and `TaskJournal.queue` (the one chokepoint for provider tasks, provider "again" and transcriptions).
+- **Agent gate:** `ToolDefinition.archived` is required on every propose/generate tool; the registry refuses to start otherwise, and a `refused` tool must have a scope resolver. `ToolRegistry.checkArchived` runs after the SEC-7 scope check for non-owner callers. The classification is pinned by the `archived rules` snapshot in `service/mcp-registry.test.ts`.
+- **Routes:** `POST /v1/episodes/{id}/archive` and `/unarchive` (owner, body `{}`); `/v1/library` reports `archiving: true` and each episode's `archived`, `archivedAt`, `archivedBy`, `heldCredits` (null unless archived).
+- **Agent tools:** `archive_episode`, `unarchive_episode` (propose access, episode scope, idempotent); `list_episodes` `archived: include|exclude|only` (default include); `get_episode` and `list_episodes` items carry the archive fields; `quote_episode` carries `archived` and `archivedNote`.
+- **Stale pronunciations:** a show-wide scan skips archived episodes; a scan for one episode id is unchanged.
+- **Cleanup is untouched:** the render LRU (`renders.ts`), sync-audio GC and the apps' `retention.ts` never read the archive, so archived episodes are kept and cleaned exactly as live ones.
+
+**Web console** (`service/console.html`): an **Episodes** section (shown only when `/v1/library` says `archiving`) lists live episodes by show with **Archive**, and a collapsed **Archived (N)** list with **Unarchive**.
+
+**Mac and iPhone** (one contract):
+- **Library › *show*:** the Episodes and Drafts sections and the counts leave archived episodes out. The **This show** section gains an **Archived** row (with the count; shown when the show has any) that opens **Library › *show* › Archived** (`/shows/:show/archived`). A show with only archived episodes says "Every episode of this show is archived. Open Archived below to see them."
+- **Archive:** the long-press (right-click) menu of a cloud episode row in a show's Episodes has **Archive episode**, shown only when the service reports `archiving`. No confirmation: it is reversible.
+- **Archived list:** rows say "Archived Dec 5, 2026 · by Owner" (plus "· N credits held for review" when any are). Tapping opens the episode as usual. Long press › **Unarchive episode**. Not built: Delete in this menu (unarchive, then delete from Episodes).
+- **Library:** shows' rows add "· N archived"; Continue editing leaves archived episodes out; search still finds them, with the archived line as their status.
+- **Produce:** an open archived episode shows a card with the archived line, what is paused, and **Unarchive**.
+- **Offline:** archive and unarchive say the service can't be reached and change nothing (the usual unreachable message, not a custom one). An older service's 404 says "Update your service to archive episodes."
+- Data: `studio/navigation.ts` (`archivedNote`, archive state matched by episode id), `studio/sources-production.ts` (`setEpisodeArchived`), `studio/members-cleanup.contract` (`episodeArchived`, `archiveEpisode`, `unarchiveEpisode`).
+
+**Tests:** `service/episode-archive.test.ts`, `service/console-archive.test.ts`, `studio/tests/episode-archive.test.ts`, plus updated inventory snapshots (`mcp-registry`, `resource-scope`), `migrations.test.ts`, `production-list.test.ts` and `navigation-catalog.test.ts`. The contract tests have no stand-in service with archived episodes, so the archive screens are covered by the contract build and the unit tests, not by a native UI test.
+
+## Deploy and rollback (for Josh's go; nothing here is approved yet)
+
+1. **Before:** idle check (no jobs `queued`/`submitting`/`waiting`/`downloading`, no provider tasks `queued`/`submitting`); disk check (about 2 GB per deploy on the 48 GB root); a backup snapshot of `/data/studio.sqlite` (the deploy-27 rollback Dockerfile and the backup tool, as for deploy-27).
+2. **Deploy** 0.18.0 by the usual `ship.sh` path. Migration v14 creates one empty table; it rewrites nothing.
+3. **Rehearsal checks** (section 9 below): `user_version` 14, `tools/list` has the two tools at 0.18.0, `/health` ok, the web console shows Episodes. Archive and unarchive one episode from the console; check the event log.
+4. **Rollback:** `python3 .tools/rollback/rollback.py --dockerfile .tools/rollback/deploy-27.Dockerfile --schema 13`. 0.17.1 ignores the table (archived episodes look live, and spending on them is allowed again); nothing is lost; redeploying 0.18 keeps the rows.
+5. **Apps:** installed 0.17.x apps keep working against 0.18 (they list archived episodes as usual; spending on one gets a 409 naming the unarchive step). The archive screens need a Mac and iPhone install of this build, which is a separate go.
+
 ---
 
 # Draft (superseded where the agreed plan differs)
