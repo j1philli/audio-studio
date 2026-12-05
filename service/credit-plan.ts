@@ -22,7 +22,14 @@ import {
   type RenderWrapper,
 } from '../studio/script';
 import {fishPicks, type FishSend, type PronunciationRule} from '../studio/pronunciation-binding';
-import {fishBilledBytes, fishVoiceOf, parseFishQuote, quoteShowsPvc, supportsDryRun} from './fish-credits';
+import {
+  fishBilledBytes,
+  fishBilledFields,
+  fishVoiceOf,
+  parseFishQuote,
+  quoteShowsPvc,
+  supportsDryRun,
+} from './fish-credits';
 import {Conflict, Invalid} from './errors';
 import {log} from './log';
 import type {Production} from './production';
@@ -309,7 +316,7 @@ async function pool<T, R>(items: T[], limit: number, task: (item: T) => Promise<
 /** Line states request_line_retake accepts (an in-flight line must finish first). */
 const RETAKEABLE = new Set(['succeeded', 'failed', 'needs_review']);
 export const RETAKE_QUOTE_NOTE =
-  'Already-generated lines (includeGenerated) are priced as request_line_retake would send their current text now (show wrapper, current picks and dictionary; no direction), on the show’s current Fish path: estimates from the UTF-8 bytes of that text, tags included (1 credit per byte, ×2 for a known foreign professional clone; on MCP × the observed credits per byte). No Fish call or dry run is made for them. A retake reserves `reserved` (the estimate +16) when it is queued and settles at its actual charge; generate_episode never regenerates these lines.';
+  'Already-generated lines (includeGenerated) are priced as request_line_retake would send their current text now (show wrapper, current picks and dictionary; no direction), on the show’s current Fish path: estimates from the billed UTF-8 bytes of that request (the text, tags included, plus any field the schema bills; 1 credit per byte, ×2 for a known foreign professional clone; on MCP the expected charge also applies the observed credits per byte). No Fish call or dry run is made for them. A retake reserves `reserved` (billed bytes, ×2 for a known foreign clone, +16) when it is queued and settles at its actual charge; generate_episode never regenerates these lines.';
 
 /**
  * quote_episode: Fish's free dry-run quote for every Fish line not generated yet (or `lines`), reusing
@@ -339,8 +346,9 @@ export async function quoteEpisode(
   const generated = options.includeGenerated
     ? episode.lines.filter(l => l.jobId && inRange(l) && RETAKEABLE.has(l.status))
     : [];
+  // Fish lines in flight or held: a retake must wait for them, so they are counted, not priced.
   const notReady = options.includeGenerated
-    ? episode.lines.filter(l => l.jobId && inRange(l) && !RETAKEABLE.has(l.status)).length
+    ? episode.lines.filter(l => l.provider === 'fish' && l.jobId && inRange(l) && !RETAKEABLE.has(l.status)).length
     : 0;
   // DEV-42: the show's path. Fish's HTTP API has no free quote, so API lines are priced by their bytes
   // (labelled estimates) and no Fish call is made; an API show without a key is refused like generation.
@@ -385,6 +393,8 @@ export async function quoteEpisode(
     error?: string;
     /** includeGenerated: an already-generated line, priced as a retake (never a Fish call). */
     retake?: true;
+    /** A retake of this line needs the owner's confirmUncertain (an earlier take awaits review). */
+    needsOwnerConfirmation?: true;
   };
   const rows = await pool(open, QUOTE_CONCURRENCY, async (line): Promise<Row> => {
     const base = {id: line.id, speaker: line.speaker, provider: line.provider};
@@ -426,17 +436,35 @@ export async function quoteEpisode(
     store.rememberFishVoice(fishVoiceOf(args), quoteShowsPvc(quote, fishBilledBytes(args)));
     return {...base, bytes, credits: quote, source: 'dry_run', estimate: quote, reserved: quote};
   });
-  // Retake estimates: the bytes of the text a retake of the line's current text would send now.
-  const picks = fishPicks(episode.pronunciations || [], episode.fishSend);
+  // Retake estimates: the billed bytes of what a retake of the line's current text would send now, reserved
+  // as request_line_retake's enqueue would (billed fields of the schema, PVC basis read after any dry runs above).
+  const picks = fishPicks(episode.pronunciations || [], episode.fishSend),
+    pvcNow = store.fishPvcVoices(),
+    billedFields = fishBilledFields(schema),
+    uncertain = new Set(
+      (
+        store.db
+          .query(
+            "SELECT DISTINCT t.line FROM episode_takes t JOIN jobs j ON j.id=t.job WHERE t.episode=? AND j.status='needs_review'",
+          )
+          .all(episode.id) as {line: string}[]
+      ).map(r => r.line),
+    );
   const retakeRows = generated.map((line): Row => {
-    const base = {id: line.id, speaker: line.speaker, provider: line.provider, retake: true as const};
+    const base = {
+      id: line.id,
+      speaker: line.speaker,
+      provider: line.provider,
+      retake: true as const,
+      ...(uncertain.has(line.id) ? {needsOwnerConfirmation: true as const} : {}),
+    };
     if (line.provider !== 'fish') return {...base, bytes: 0, credits: 0, source: 'not_fish', estimate: 0, reserved: 0};
     const voice = episode.show.cast.find(c => c.name === line.speaker)?.voiceId ?? '',
       args = lineArgs(episode, line, schema),
-      bytes = utf8(
-        typeof args?.text === 'string' ? args.text : sentFishText(line.text, episode.show.renderWrapper, picks),
-      ),
-      isPvc = pvc.has(voice),
+      bytes = args
+        ? fishBilledBytes(args, billedFields)
+        : utf8(sentFishText(line.text, episode.show.renderWrapper, picks)),
+      isPvc = pvcNow.has(voice),
       expected = Math.ceil(bytes * (isPvc ? 2 : 1) * basis.creditsPerByte);
     return {
       ...base,
@@ -481,10 +509,10 @@ export async function quoteEpisode(
     total,
     reserved,
     lines: allRows,
-    /** Fish lines priced in total: Fish quotes and labelled estimates (reused and other providers excluded). */
-    quotedLines: allRows.filter(r => r.source === 'dry_run' || r.source === 'cached' || r.source === 'estimate').length,
-    /** Lines priced by a Fish dry-run quote (fresh or cached); the rest are estimates. */
-    dryRunLines: allRows.filter(r => r.source === 'dry_run' || r.source === 'cached').length,
+    /** Lines priced by a Fish dry-run quote (fresh or cached), as before. */
+    quotedLines: allRows.filter(r => r.source === 'dry_run' || r.source === 'cached').length,
+    /** Fish lines priced in total: dry-run quotes and labelled estimates (not reused lines or other providers). */
+    pricedLines: allRows.filter(r => r.source === 'dry_run' || r.source === 'cached' || r.source === 'estimate').length,
     alreadyGenerated: episode.lines.filter(l => l.jobId).length,
     includeGenerated: !!options.includeGenerated,
     ...(options.includeGenerated

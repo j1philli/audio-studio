@@ -114,8 +114,9 @@ export function publicRoutes(d: {
 /**
  * A generated take's audio (`<id>.wav`, the same file for every provider and Fish path). The owner reads any
  * succeeded job, exactly as before. An agent credential needs the read scope, and the job must be a take or
- * line of an episode inside its resource scope (SEC-7); a job of no episode (the original Fish trial) is not
- * found, as is anything that has not succeeded.
+ * line of an episode inside its resource scope (SEC-7: anything else, unknown ids included, is out_of_scope for
+ * a scoped credential). For an unrestricted credential a job of no episode (the original Fish trial), of a
+ * deleted episode or show, or one that has not succeeded is not found.
  */
 function takeAudio(
   d: {store: Store; resources?: ResourceIndex},
@@ -126,10 +127,20 @@ function takeAudio(
     if (!d.resources || !caller.principal?.scopes.includes('read')) throw new Forbidden('Read scope is required.');
     const scope = callerScope(caller);
     if (scope) d.resources.assert(scope, {job: id});
-    else if (!d.resources.locate({job: id})) throw new NotFound('Not found');
+    const at = d.resources.locate({job: id});
+    // A deleted episode (or show) keeps its rows and audio for audit; agents no longer read it.
+    if (
+      !at ||
+      d.store.db.query('SELECT 1 FROM episode_tombstones WHERE episode=?').get(at.episode!) ||
+      d.store.db.query('SELECT 1 FROM show_tombstones WHERE show=?').get(at.show)
+    )
+      throw new NotFound('Not found');
   }
   if (!/^[a-f0-9-]{36}$/.test(id) || d.store.job(id)?.status !== 'succeeded') throw new NotFound('Not found');
-  return new Response(Bun.file(resolve(d.store.dir, `${id}.wav`)), {headers: audioHeaders});
+  // The owner's (app) caching is unchanged; an agent's copy is not cached, so each read rechecks its access.
+  return new Response(Bun.file(resolve(d.store.dir, `${id}.wav`)), {
+    headers: caller.owner ? audioHeaders : {...audioHeaders, 'Cache-Control': 'private, no-store'},
+  });
 }
 
 /**

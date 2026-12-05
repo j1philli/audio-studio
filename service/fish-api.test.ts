@@ -1004,6 +1004,7 @@ async function fetchRaw(t: T, path: string, token: string | null, method = 'GET'
   return {
     status: response.status,
     type: response.headers.get('content-type'),
+    cache: response.headers.get('cache-control'),
     bytes: method === 'HEAD' ? null : Buffer.from(await response.arrayBuffer()),
   };
 }
@@ -1059,6 +1060,8 @@ test('an API take is stored and served like an MCP take: same store, audioUrl, a
       for (const token of [agent.token, 'api-owner']) {
         const got = await fetchRaw(t, take.audioUrl, token);
         expect([got.status, got.type]).toEqual([200, 'audio/wav']);
+        // The owner's (app) caching is unchanged; an agent's copy is never cached past its access.
+        expect(got.cache).toBe(token === agent.token ? 'private, no-store' : 'private, max-age=31536000');
         expect(got.bytes!.equals(file)).toBe(true);
       }
       expect((await fetchRaw(t, take.audioPath, agent.token, 'HEAD')).status).toBe(200);
@@ -1126,6 +1129,17 @@ test('take audio for agents is limited to their shows, to episode takes, and to 
     expect((await fetchRaw(t, `/v1/audio/${pending.id}`, agent.token)).status).toBe(404);
     release();
     await t.drain();
+
+    // A deleted episode keeps its audio for audit (the owner can still read it), but agents no longer can.
+    await t.ok('delete_episode', {episodeId: mcp.episode.id});
+    for (const token of [agent.token, scoped.token])
+      for (const method of ['GET', 'HEAD'])
+        expect([token === agent.token, method, (await fetchRaw(t, mcpTake.audioPath, token, method)).status]).toEqual([
+          token === agent.token,
+          method,
+          404,
+        ]);
+    expect((await fetchRaw(t, mcpTake.audioPath, 'api-owner')).status).toBe(200);
   } finally {
     await t.close();
   }
@@ -1189,8 +1203,8 @@ test('quote_episode prices already-generated lines only with includeGenerated, a
     expect(quote).toMatchObject({
       total: sentBytes[0] + sentBytes[1],
       reserved: sentBytes[0] + sentBytes[1] + 32,
-      quotedLines: 2,
-      dryRunLines: 0,
+      quotedLines: 0,
+      pricedLines: 2,
       alreadyGenerated: 2,
       includeGenerated: true,
       fitsThrough: null,
@@ -1245,10 +1259,60 @@ test('on an MCP show, includeGenerated prices retakes as estimates without a dry
       ['2', 'cached', false],
     ]);
     expect(both.lines[0]).toMatchObject({bytes: sent, credits: sent, reserved: sent + 16});
-    expect(both).toMatchObject({quotedLines: 2, dryRunLines: 1, fitsThrough: '2', total: sent + both.lines[1].credits});
+    expect(both).toMatchObject({quotedLines: 1, pricedLines: 2, fitsThrough: '2', total: sent + both.lines[1].credits});
     // The cached quote for line 2 and the retake estimate for line 1: no further Fish call.
     expect(t.mcpCalls.length).toBe(calls + 1);
     expect(t.sent.length).toBe(0);
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('a retake quote reserves what the retake then reserves (PVC included), and flags owner-only retakes', async () => {
+  const t = setup({envKey: KEY});
+  try {
+    const {show: s, episode: ep} = await apiEpisode(t);
+    // Default quote on an API show with open lines: no dry-run quotes, every line priced as an estimate.
+    const open = await t.ok('quote_episode', {episodeId: ep.id});
+    expect(open).toMatchObject({quotedLines: 0, pricedLines: 2, quoted: false, fishProvider: 'api'});
+    await generate(t, ep);
+    await t.drain();
+    // The voice turns out to be a foreign professional clone: retakes are reserved ×2.
+    t.app.store.rememberFishVoice(s.cast[0].voiceId, true);
+    const quote = await t.ok('quote_episode', {episodeId: ep.id, includeGenerated: true});
+    const row = quote.lines.find((l: any) => l.id === '1');
+    expect(row.reserved).toBe(row.bytes * 2 + 16);
+    expect(row.needsOwnerConfirmation).toBeUndefined();
+    const line = (await t.ok('get_episode', {episodeId: ep.id})).lines[0];
+    const release = holdNextAnswer(t);
+    await t.ok('request_line_retake', {episodeId: ep.id, lineId: '1', text: line.text, requestKey: 'parity'});
+    expect(t.jobs().at(-1)!.reserved).toBe(row.reserved);
+    release();
+    await t.drain();
+    // An uncertain take on line 2 means its retake needs the owner's confirmUncertain.
+    const second = (await t.ok('list_line_takes', {episodeId: ep.id, lineId: '2'})).takes[0];
+    t.app.store.db.query("UPDATE jobs SET status='needs_review' WHERE id=?").run(second.id);
+    const flagged = await t.ok('quote_episode', {episodeId: ep.id, includeGenerated: true});
+    expect(flagged.lines.find((l: any) => l.id === '2')).toMatchObject({retake: true, needsOwnerConfirmation: true});
+  } finally {
+    await t.close();
+  }
+}, 30000);
+
+test('includeGenerated on an API show without a key is refused before anything is priced', async () => {
+  const t = setup();
+  try {
+    const s = await t.show(),
+      ep = await t.episode(s.id, 'Narrator: The sea is calm.');
+    await generate(t, ep);
+    await t.drain();
+    await t.resave(s, {fishProvider: 'api'});
+    const calls = t.mcpCalls.length;
+    expect((await t.ok('quote_episode', {episodeId: ep.id})).total).toBe(0);
+    expect((await t.refused('quote_episode', {episodeId: ep.id, includeGenerated: true})).code).toBe(
+      'fish_api_key_missing',
+    );
+    expect([t.mcpCalls.length, t.sent.length]).toEqual([calls, 0]);
   } finally {
     await t.close();
   }

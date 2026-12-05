@@ -8621,7 +8621,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "idempotentHint": true,
       "readOnlyHint": true,
     },
-    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits and quotedLines, and retakes {lines, credits, reserved, notReady, note} sums them (fitsThrough still covers only lines generate_episode would queue). Retake them with request_line_retake. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block. Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history.",
+    "description": "Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits, shortBy and pricedLines (quotedLines counts dry-run quotes only), retakes {lines, credits, reserved, notReady, note} sums them, and fitsThrough still covers only the lines generate_episode would queue. A retake reserves its billed bytes (×2 for a known foreign professional clone) +16 credits and settles at the actual charge; USD per million bytes is Fish’s API price unit, while these numbers are studio credits. needsOwnerConfirmation marks a line whose retake needs the owner (an earlier take awaits review). Retake them with request_line_retake. Markup lint (non-blocking here): markupFindings, markupSummary and each line’s suggestedText, as lint_script_markup returns them; blocking findings make generate_episode and request_line_retake refuse with markup_lint for agents. acceptMarkup is the episode’s stored set (prepare_episode acceptMarkup, set_episode_markup_overrides); the findings it accepts are marked accepted: true and never block. Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8705,10 +8705,6 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "creditLimit": {
               "type": "integer",
             },
-            "dryRunLines": {
-              "description": "Lines priced by a Fish dry-run quote (fresh or cached).",
-              "type": "integer",
-            },
             "episodeId": {
               "type": "string",
             },
@@ -8761,6 +8757,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   },
                   "id": {
                     "type": "string",
+                  },
+                  "needsOwnerConfirmation": {
+                    "const": true,
+                    "description": "A retake of this line needs the owner (confirmUncertain): an earlier take of it awaits review.",
+                    "type": "boolean",
                   },
                   "reserved": {
                     "type": "number",
@@ -9051,6 +9052,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               ],
               "type": "object",
             },
+            "pricedLines": {
+              "description": "Fish lines priced in total: dry-run quotes plus labelled estimates (API lines, retakes, fallbacks); not reused lines or other providers.",
+              "type": "integer",
+            },
             "quoteError": {
               "type": "string",
             },
@@ -9059,11 +9064,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "boolean",
             },
             "quotedLines": {
-              "description": "Fish lines priced in total (dry-run quotes and labelled estimates; not reused or other providers).",
+              "description": "Lines priced by a Fish dry-run quote (fresh or cached).",
               "type": "integer",
             },
             "reserved": {
-              "description": "What generate_episode would reserve for them now.",
+              "description": "What generate_episode would reserve for them now; with includeGenerated, plus what queuing those retakes would reserve.",
               "type": "number",
             },
             "retakes": {
@@ -9078,7 +9083,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   "type": "integer",
                 },
                 "notReady": {
-                  "description": "Generated lines still in flight (not retakeable yet, not priced).",
+                  "description": "Generated Fish lines in flight or held (not retakeable yet, so not priced).",
                   "type": "integer",
                 },
                 "note": {
@@ -9146,7 +9151,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "reserved",
             "lines",
             "quotedLines",
-            "dryRunLines",
+            "pricedLines",
             "alreadyGenerated",
             "includeGenerated",
             "reuse",

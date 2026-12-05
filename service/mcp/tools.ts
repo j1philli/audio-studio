@@ -1771,7 +1771,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits and quotedLines, and retakes {lines, credits, reserved, notReady, note} sums them (fitsThrough still covers only lines generate_episode would queue). Retake them with request_line_retake. ' +
+        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits, shortBy and pricedLines (quotedLines counts dry-run quotes only), retakes {lines, credits, reserved, notReady, note} sums them, and fitsThrough still covers only the lines generate_episode would queue. A retake reserves its billed bytes (×2 for a known foreign professional clone) +16 credits and settles at the actual charge; USD per million bytes is Fish’s API price unit, while these numbers are studio credits. needsOwnerConfirmation marks a line whose retake needs the owner (an earlier take awaits review). Retake them with request_line_retake. ' +
         MARKUP_NOTE +
         MUSIC_REUSE_NOTE,
       annotations: {...readOnly, ...idempotent},
@@ -1796,7 +1796,11 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         quoted: z.boolean().describe('Every Fish line has a Fish quote (none fell back to an estimate).'),
         quoteError: z.string().optional(),
         total: z.number().describe('Expected credits for the quoted lines.'),
-        reserved: z.number().describe('What generate_episode would reserve for them now.'),
+        reserved: z
+          .number()
+          .describe(
+            'What generate_episode would reserve for them now; with includeGenerated, plus what queuing those retakes would reserve.',
+          ),
         lines: z.array(
           out({
             id: z.string(),
@@ -1811,15 +1815,21 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
               .literal(true)
               .optional()
               .describe('includeGenerated: an already-generated line, priced as a retake (estimate, no Fish call).'),
+            needsOwnerConfirmation: z
+              .literal(true)
+              .optional()
+              .describe(
+                'A retake of this line needs the owner (confirmUncertain): an earlier take of it awaits review.',
+              ),
           }),
         ),
-        quotedLines: z
+        quotedLines: z.number().int().describe('Lines priced by a Fish dry-run quote (fresh or cached).'),
+        pricedLines: z
           .number()
           .int()
           .describe(
-            'Fish lines priced in total (dry-run quotes and labelled estimates; not reused or other providers).',
+            'Fish lines priced in total: dry-run quotes plus labelled estimates (API lines, retakes, fallbacks); not reused lines or other providers.',
           ),
-        dryRunLines: z.number().int().describe('Lines priced by a Fish dry-run quote (fresh or cached).'),
         alreadyGenerated: z
           .number()
           .int()
@@ -1829,7 +1839,10 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           lines: z.number().int().describe('Fish lines priced as retakes.'),
           credits: z.number().describe('Their expected credits (estimates).'),
           reserved: z.number().describe('What queuing those retakes would reserve.'),
-          notReady: z.number().int().describe('Generated lines still in flight (not retakeable yet, not priced).'),
+          notReady: z
+            .number()
+            .int()
+            .describe('Generated Fish lines in flight or held (not retakeable yet, so not priced).'),
           note: z.string(),
         })
           .optional()
