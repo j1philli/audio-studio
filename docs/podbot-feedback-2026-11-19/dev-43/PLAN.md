@@ -69,12 +69,15 @@ This section overrides the draft below wherever they differ. The reviews are in 
 
 ## As built (Dec 5)
 
-Commits on `episode-archive-2026-12-05` after `main` 7c05fef: 92ad39a (service), 7c3b2a2 (web console), b96ac86 (Mac and iPhone), then the review fixes.
+Commits on `episode-archive-2026-12-05` after `main` 7c05fef: 92ad39a (service), 7c3b2a2 (web console), b96ac86 (Mac and iPhone), 9de5f38 (docs), 5ece71e (code review fixes; see [code-review-summary.md](code-review-summary.md)).
 
 **Service (MCP 0.18.0, schema 14).**
 - `service/episode-archive.ts`: `EpisodeArchives.archive/unarchive` (immediate transactions, idempotent, logged to `events` and `agent_activity`), `assertMayStart` (tombstone, then archive), `HELD_CREDITS_SQL`, and the refusal texts. The table is declared in `service/migrations.ts` (v14).
-- **Spend gate:** `Production.generate` (early, and inside its enqueue transaction, now `.immediate()`), `resume` (inside its transaction), `Takes` retake (early, and inside both enqueue transactions), and `TaskJournal.queue` (the one chokepoint for provider tasks, provider "again" and transcriptions).
-- **Agent gate:** `ToolDefinition.archived` is required on every propose/generate tool; the registry refuses to start otherwise, and a `refused` tool must have a scope resolver. `ToolRegistry.checkArchived` runs after the SEC-7 scope check for non-owner callers. The classification is pinned by the `archived rules` snapshot in `service/mcp-registry.test.ts`.
+- **Spend gate:** `Production.generate` (early, and inside its enqueue transaction, now `.immediate()`; a repeated call on an archived episode whose lines are all queued returns it), `resume` (inside its transaction), `Takes` retake (early, and inside both enqueue transactions), the provider quote (early) and `TaskJournal.queue` (in the reserving transaction: provider tasks, "again" and transcription chunks), and `TranscriptionGroups.queue` (early).
+- **In flight at archive time (as reviewed):** refused while jobs are running or provider tasks queued/submitting (`episode_busy`), and while a line's *current* take is held (`episode_held`, "resume first"). Held alternate takes, which resume never sends, do not block. The owner archiving an episode an agent archived makes it the owner's.
+- **Holds:** `heldCredits` is Fish credits (lines awaiting review, held alternates); `heldProviderMicroUSD` is unsettled OpenAI/xAI work in micro-dollars. Both null unless archived, on `get_episode`, `list_episodes` and `/v1/library`.
+- **Agent gate:** `ToolDefinition.archived` is required on every propose/generate tool; the registry refuses to start otherwise, and a `refused` tool must have a scope resolver. `ToolRegistry.checkArchived` runs after the SEC-7 scope check for non-owner callers (and fails closed without a resource index). Agent sync writes that follow an await (`prepare_sync_episode`, `propose_sync_edits`, `match_music_levels`) check again right before they write. The classification is pinned by the `archived rules` snapshot in `service/mcp-registry.test.ts`, and every owner POST route by its archive class in `service/resource-scope.test.ts`.
+- **Creator attribution:** `prepare_episode` records an agent creator with the insert only, so a replay of an owner's draft never makes the agent its creator (and so able to delete it). This hole predates DEV-43.
 - **Routes:** `POST /v1/episodes/{id}/archive` and `/unarchive` (owner, body `{}`); `/v1/library` reports `archiving: true` and each episode's `archived`, `archivedAt`, `archivedBy`, `heldCredits` (null unless archived).
 - **Agent tools:** `archive_episode`, `unarchive_episode` (propose access, episode scope, idempotent); `list_episodes` `archived: include|exclude|only` (default include); `get_episode` and `list_episodes` items carry the archive fields; `quote_episode` carries `archived` and `archivedNote`.
 - **Stale pronunciations:** a show-wide scan skips archived episodes; a scan for one episode id is unchanged.
@@ -84,10 +87,11 @@ Commits on `episode-archive-2026-12-05` after `main` 7c05fef: 92ad39a (service),
 
 **Mac and iPhone** (one contract):
 - **Library › *show*:** the Episodes and Drafts sections and the counts leave archived episodes out. The **This show** section gains an **Archived** row (with the count; shown when the show has any) that opens **Library › *show* › Archived** (`/shows/:show/archived`). A show with only archived episodes says "Every episode of this show is archived. Open Archived below to see them."
-- **Archive:** the long-press (right-click) menu of a cloud episode row in a show's Episodes has **Archive episode**, shown only when the service reports `archiving`. No confirmation: it is reversible.
+- **Archive:** the long-press (right-click) menu of a cloud episode row in a show's Episodes has **Archive episode**, and so does a prepared draft's row menu in the show's Drafts; both only when the service reports `archiving`. No confirmation: it is reversible.
 - **Archived list:** rows say "Archived Dec 5, 2026 · by Owner" (plus "· N credits held for review" when any are). Tapping opens the episode as usual. Long press › **Unarchive episode**. Not built: Delete in this menu (unarchive, then delete from Episodes).
-- **Library:** shows' rows add "· N archived"; Continue editing leaves archived episodes out; search still finds them, with the archived line as their status.
-- **Produce:** an open archived episode shows a card with the archived line, what is paused, and **Unarchive**.
+- **Library:** shows' rows add "· N archived"; Continue editing leaves archived episodes out; search still finds them, with the archived line as their status. A show's own search says when its only match is under Archived.
+- **Produce:** an open archived episode shows a card with the archived line, what is paused, and **Unarchive** (one state for the open episode: `navigation.openArchived`).
+- **Cache:** the archive state survives a library refresh that began before it (an archive sequence in the cached library) and a repeated draft save.
 - **Offline:** archive and unarchive say the service can't be reached and change nothing (the usual unreachable message, not a custom one). An older service's 404 says "Update your service to archive episodes."
 - Data: `studio/navigation.ts` (`archivedNote`, archive state matched by episode id), `studio/sources-production.ts` (`setEpisodeArchived`), `studio/members-cleanup.contract` (`episodeArchived`, `archiveEpisode`, `unarchiveEpisode`).
 
@@ -98,7 +102,7 @@ Commits on `episode-archive-2026-12-05` after `main` 7c05fef: 92ad39a (service),
 1. **Before:** idle check (no jobs `queued`/`submitting`/`waiting`/`downloading`, no provider tasks `queued`/`submitting`); disk check (about 2 GB per deploy on the 48 GB root); a backup snapshot of `/data/studio.sqlite` (the deploy-27 rollback Dockerfile and the backup tool, as for deploy-27).
 2. **Deploy** 0.18.0 by the usual `ship.sh` path. Migration v14 creates one empty table; it rewrites nothing.
 3. **Rehearsal checks** (section 9 below): `user_version` 14, `tools/list` has the two tools at 0.18.0, `/health` ok, the web console shows Episodes. Archive and unarchive one episode from the console; check the event log.
-4. **Rollback:** `python3 .tools/rollback/rollback.py --dockerfile .tools/rollback/deploy-27.Dockerfile --schema 13`. 0.17.1 ignores the table (archived episodes look live, and spending on them is allowed again); nothing is lost; redeploying 0.18 keeps the rows.
+4. **Rollback:** from the main checkout (`~/Documents/Dev/audio-studio`, where the git-ignored `.tools/rollback` lives): `python3 .tools/rollback/rollback.py --dockerfile .tools/rollback/deploy-27.Dockerfile --schema 13`. 0.17.1 ignores the table (archived episodes look live, and spending on them is allowed again); nothing is lost; redeploying 0.18 keeps the rows.
 5. **Apps:** installed 0.17.x apps keep working against 0.18 (they list archived episodes as usual; spending on one gets a 409 naming the unarchive step). The archive screens need a Mac and iPhone install of this build, which is a separate go.
 
 ---

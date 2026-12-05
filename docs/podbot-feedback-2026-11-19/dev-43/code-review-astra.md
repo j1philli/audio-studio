@@ -1,0 +1,17 @@
+# DEV-43 archive review
+
+Reviewed `7c05fef..9de5f38`. The six focused service suites passed all 28 tests. Two agent-write paths need fixes before release.
+
+1. **blocking** · `service/mcp/tools.ts:1185` — A replay of `prepare_episode` without an episode ID checks the show, although the request key can resolve to an existing archived episode. The handler then calls `recordCreator` even on a replay (line 1419). Owner-created episodes have no creator row, so an agent replaying a matching preparation can acquire creator attribution and thereby qualify for the existing delete exception. Record the creator inside the transaction that inserts a genuinely new episode. Keep replays read-only and test that an owner-created archived episode retains its ownership.
+
+2. **blocking** · `service/mcp/registry.ts:490` — The archive check happens only when an agent tool starts. If the owner archives while `match_music_levels` awaits loudness measurement, the handler can subsequently publish and auto-apply its gain edits (`service/sync-api.ts:658`). Likewise, `prepare_sync_episode` awaits audio preparation before publishing a version and repairing head markers. Recheck agent authorization inside each transaction that writes the version, proposal or head. Test an archive during the awaited work and assert that the head and version history stay unchanged.
+
+3. **should-fix** · `service/episode-archive.ts:90` — The held-credit calculation adds Fish credits to provider microdollars. An unsettled $0.05 provider task alone appears as “50,000 credits held for review” in the app. Return Fish holds in `heldCredits` and expose any dollar holds in a separately named and labelled field. Cover an episode with reservations in both ledgers.
+
+4. **should-fix** · `service/production.ts:1275` — `get_episode` omits `heldCredits` although the list and archive response include it. An agent reading an archived episode with a take awaiting review sees an estimate in `reserved` but cannot read the promised hold total. Add the same nullable Fish-credit field to the episode result and MCP output schema, and check it against the list for a pending review.
+
+5. **should-fix** · `studio/app.contract:1107` — Produce joins every matching catalog row's episode ID. A downloaded episode and a copy of its script in another local show can share the same source (`studio/navigation.ts:118`). The button then submits two concatenated UUIDs and fails local validation. Use the current recording's episode ID once for both the card and action. Cover a linked draft in a second show.
+
+6. **should-fix** · `studio/sources-production.ts:319` — Saving an unchanged prepared draft replays its request key and replaces its cached episode summary without archive metadata. If the owner opens the archived draft and taps **Saved for generation**, it reappears in the live list until the next library refresh, including while offline. Merge the returned archive state into the cached summary and test a repeated save of an archived draft.
+
+7. **should-fix** · `studio/app.contract:548` — A prepared cloud draft that still has its local script appears under Drafts, where the menu offers local deletion only. The same owner who prepared it cannot archive it from that show's list. Add **Archive episode** to the draft menu when the row has an episode ID and the service advertises archiving. Keep local draft deletion available independently.
