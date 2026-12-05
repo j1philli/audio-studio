@@ -56,6 +56,7 @@ import {directionSupport, effectiveFishModel} from '../studio/model-capabilities
 import {fishBilledFields, fishCallEstimate, fishVoiceOf} from './fish-credits';
 import {cachedQuote, episodeCredits, insufficientCredits, selectLines, type LineRange} from './credit-plan';
 import {Conflict, Forbidden, Invalid, NotFound} from './errors';
+import {archiveFields, assertMayStart, EpisodeArchives, HELD_CREDITS_SQL, type ArchiveFilter} from './episode-archive';
 import {FISH_API_TTS_SCHEMA, FishApi, fishPath, globalFishPath, type FishPath, type FishSpeech} from './fish-api';
 import type {MusicCredit} from '../studio/creative-resources';
 import type {MarkupLintEntry} from '../studio/markup-lint';
@@ -425,9 +426,16 @@ export type EpisodeSummary = {
   completed: number;
   reserved: number;
   created: number;
+  /** DEV-43. */
+  archived: boolean;
+  archivedAt: number | null;
+  archivedBy: string | null;
+  heldCredits: number | null;
 };
 export class Production {
   takes: Takes;
+  /** DEV-43: archived episodes (organizational; see episode-archive.ts). */
+  readonly archives: EpisodeArchives;
   /** The service's public origin (set by createService), for absolute links such as a take's audioUrl. */
   origin = '';
   providers?: ProviderJobs;
@@ -513,6 +521,7 @@ export class Production {
     // W11 tables (episode_creators, episode_tombstones) come from migration v6. Deleting keeps every
     // row (script, takes, jobs, receipts, activity); the tombstone only hides and freezes the episode.
     this.takes = new Takes(this);
+    this.archives = new EpisodeArchives(store.db);
     this.musicUsage = new MusicUsage(
       store.db,
       () => this.music?.references() ?? [],
@@ -1262,6 +1271,8 @@ export class Production {
           }
         : null,
       fishLatency: fishSend?.latency ?? null,
+      /** DEV-43: archived episodes stay readable; new paid work and agent changes wait for unarchive. */
+      ...archiveFields(this.archives.state(id)),
       /** DEV-42: the Fish path new lines and retakes of this episode go out on (the show's, else the global). */
       fishProvider: this.fishProviderOf(episode.show.id),
       deliveries: (
@@ -1718,7 +1729,15 @@ export class Production {
    * Episode summaries, newest first, from one query (no per-episode or per-line lookups).
    * With no options this is every episode, as before. `before` is the last episode id of the previous page.
    */
-  list({limit, before}: {limit?: number; before?: string} = {}): EpisodeSummary[] {
+  list({
+    limit,
+    before,
+    archived = 'include',
+  }: {
+    limit?: number;
+    before?: string;
+    archived?: ArchiveFilter;
+  } = {}): EpisodeSummary[] {
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 1000))
       throw new Error('Episode page size must be 1–1,000.');
     const params: number[] = [];
@@ -1732,12 +1751,23 @@ export class Production {
       params.push(cursor.seq);
     }
     where = ' WHERE NOT EXISTS (SELECT 1 FROM episode_tombstones t WHERE t.episode=e.id)' + where;
+    // DEV-43: the archive filter is applied before LIMIT, so pages are never short.
+    if (archived === 'exclude') where += ' AND a.episode IS NULL';
+    else if (archived === 'only') where += ' AND a.episode IS NOT NULL';
     if (limit !== undefined) params.push(limit);
     const rows = this.store.db
       .query(
-        `SELECT e.id,e.data,(SELECT json_group_array(json_array(l.line,j.status)) FROM episode_lines l LEFT JOIN jobs j ON j.id=l.job WHERE l.episode=e.id) AS lines,(SELECT value FROM settings WHERE key='${FISH_PVC_VOICES}') AS pvc FROM episodes e${where} ORDER BY e.rowid DESC${limit === undefined ? '' : ' LIMIT ?'}`,
+        `SELECT e.id,e.data,a.archived,a.label AS archivedBy,CASE WHEN a.episode IS NULL THEN NULL ELSE ${HELD_CREDITS_SQL} END AS held,(SELECT json_group_array(json_array(l.line,j.status)) FROM episode_lines l LEFT JOIN jobs j ON j.id=l.job WHERE l.episode=e.id) AS lines,(SELECT value FROM settings WHERE key='${FISH_PVC_VOICES}') AS pvc FROM episodes e LEFT JOIN episode_archives a ON a.episode=e.id${where} ORDER BY e.rowid DESC${limit === undefined ? '' : ' LIMIT ?'}`,
       )
-      .all(...params) as {id: string; data: string; lines: string; pvc: string | null}[];
+      .all(...params) as {
+      id: string;
+      data: string;
+      archived: number | null;
+      archivedBy: string | null;
+      held: number | null;
+      lines: string;
+      pvc: string | null;
+    }[];
     // Read in the same query (one query per page): voices whose dry-run quotes showed a PVC surcharge.
     const pvcVoices = new Set<string>(rows[0]?.pvc ? JSON.parse(rows[0].pvc) : []);
     return rows.map(row => {
@@ -1775,6 +1805,11 @@ export class Production {
         completed: statuses.filter(s => s === 'succeeded').length,
         reserved: plan.reserved,
         created: e.created,
+        archived: row.archived !== null,
+        archivedAt: row.archived,
+        archivedBy: row.archivedBy,
+        // Archived only (null otherwise): credits still held by lines awaiting review, so a hold stays visible.
+        heldCredits: row.held,
       };
     });
   }
@@ -1797,6 +1832,8 @@ export class Production {
       gate?: (episode: ReturnType<Production['episode']>, lines: {id: string}[]) => void;
     } = {},
   ) {
+    // DEV-43: refuse before anything is written or Fish is asked; checked again where lines are queued.
+    this.assertMayStart(id, 'generating');
     this.livePronunciations(id);
     const episode = this.episode(id),
       reuseTakes = options.reuseTakes !== false;
@@ -1864,58 +1901,67 @@ export class Production {
       episode,
       selected.map(s => s.line),
     );
-    this.store.db.transaction(() => {
-      // A concurrent call may have queued some of these lines already: never queue a line twice.
-      const queued = new Set(
-        (this.store.db.query('SELECT line FROM episode_lines WHERE episode=?').all(id) as {line: string}[]).map(
-          r => r.line,
-        ),
-      );
-      const refs = Object.fromEntries(episode.cues.flatMap(c => (c.music?.id ? [[c.music.ref, c.music.id]] : [])));
-      if (!queued.size && Object.keys(refs).length) {
-        // Freeze music references so later library imports never re-point a generated episode's cues.
-        const stored = this.stored(id);
-        this.store.db
-          .query('UPDATE episodes SET data=? WHERE id=?')
-          .run(JSON.stringify({...stored, musicRefs: refs}), id);
-      }
-      const added: string[] = [];
-      for (const {line, member, args, quote} of selected) {
-        if (queued.has(line.id)) continue;
-        const key = `episode:${id}:${line.id}`,
-          job = args
-            ? this.store.enqueue(args, key, undefined, {
-                billedFields,
-                show: episode.show.id,
-                reuse: reuseTakes,
-                quote,
-              })
-            : this.providers!.enqueue(id, line.id, key, line.text, member, '', episode.pronunciations || []);
-        this.store.db.query('INSERT INTO episode_lines VALUES (?,?,?)').run(id, line.id, job.id);
-        this.takes.record(id, line.id, job.id, line.text, '');
-        added.push(line.id);
-      }
-      if (!added.length) return;
-      this.store.event(id, 'episode_queued');
-      const left = open.filter(l => !queued.has(l.id) && !added.includes(l.id)).map(l => l.id);
-      if (left.length)
-        this.store.db.query('INSERT INTO agent_activity(episode,kind,target,data,created) VALUES (?,?,?,?,?)').run(
-          id,
-          'generation_partial',
-          id,
-          JSON.stringify({
-            queued: added,
-            notQueued: left,
-            ...(options.lines ? {lines: options.lines} : {}),
-            ...(options.maxCredits === undefined ? {} : {maxCredits: options.maxCredits}),
-          }),
-          Date.now(),
+    this.store.db
+      .transaction(() => {
+        // An archive or delete that landed while the Fish schema was read wins: nothing is queued.
+        this.assertMayStart(id, 'generating');
+        // A concurrent call may have queued some of these lines already: never queue a line twice.
+        const queued = new Set(
+          (this.store.db.query('SELECT line FROM episode_lines WHERE episode=?').all(id) as {line: string}[]).map(
+            r => r.line,
+          ),
         );
-    })();
+        const refs = Object.fromEntries(episode.cues.flatMap(c => (c.music?.id ? [[c.music.ref, c.music.id]] : [])));
+        if (!queued.size && Object.keys(refs).length) {
+          // Freeze music references so later library imports never re-point a generated episode's cues.
+          const stored = this.stored(id);
+          this.store.db
+            .query('UPDATE episodes SET data=? WHERE id=?')
+            .run(JSON.stringify({...stored, musicRefs: refs}), id);
+        }
+        const added: string[] = [];
+        for (const {line, member, args, quote} of selected) {
+          if (queued.has(line.id)) continue;
+          const key = `episode:${id}:${line.id}`,
+            job = args
+              ? this.store.enqueue(args, key, undefined, {
+                  billedFields,
+                  show: episode.show.id,
+                  reuse: reuseTakes,
+                  quote,
+                })
+              : this.providers!.enqueue(id, line.id, key, line.text, member, '', episode.pronunciations || []);
+          this.store.db.query('INSERT INTO episode_lines VALUES (?,?,?)').run(id, line.id, job.id);
+          this.takes.record(id, line.id, job.id, line.text, '');
+          added.push(line.id);
+        }
+        if (!added.length) return;
+        this.store.event(id, 'episode_queued');
+        const left = open.filter(l => !queued.has(l.id) && !added.includes(l.id)).map(l => l.id);
+        if (left.length)
+          this.store.db.query('INSERT INTO agent_activity(episode,kind,target,data,created) VALUES (?,?,?,?,?)').run(
+            id,
+            'generation_partial',
+            id,
+            JSON.stringify({
+              queued: added,
+              notQueued: left,
+              ...(options.lines ? {lines: options.lines} : {}),
+              ...(options.maxCredits === undefined ? {} : {maxCredits: options.maxCredits}),
+            }),
+            Date.now(),
+          );
+      })
+      .immediate();
     return this.episode(id);
+  }
+  /** DEV-43: refuses new paid or provider work on a deleted or archived episode (`episode_archived`). */
+  assertMayStart(id: string, action: string) {
+    assertMayStart(this.store.db, id, action);
   }
   resume(id: string) {
     return this.store.db.transaction(() => {
+      this.assertMayStart(id, 'resuming');
       const episode = this.episode(id);
       if (episode.status === 'draft') throw new Error('Generate the reviewed draft first.');
       const failed = episode.lines.filter(l => l.status === 'failed');

@@ -1,4 +1,5 @@
 /** Durable provider ledger. Pricing and settlement are internal service boundaries. */
+import {assertMayStart} from '../episode-archive';
 import {Database} from 'bun:sqlite';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
@@ -241,6 +242,9 @@ export class TaskJournal {
             throw new Error('Request key already has different immutable input.');
           return existing;
         }
+        // DEV-43: no new provider work (a request, a retry or "again") on a deleted or archived episode.
+        // Checked in the transaction that reserves, after the exact replay above.
+        assertMayStart(this.db, input.source.episode, 'new provider work');
         const cap =
           (
             this.db.query('SELECT cap FROM provider_limits WHERE provider=?').get(input.provider) as {

@@ -222,6 +222,8 @@ const table: Record<string, 'global' | 'filtered' | ((w: World) => Record<string
   list_line_takes: w => ({episodeId: w.episode, lineId: w.line}),
   request_line_retake: w => ({episodeId: w.episode, lineId: w.line, requestKey: 'r', text: 'Welcome.'}),
   adopt_line_take: w => ({episodeId: w.episode, lineId: w.line, takeId: w.job, expectedAudioRevision: 0}),
+  archive_episode: w => ({episodeId: w.episode}),
+  unarchive_episode: w => ({episodeId: w.episode}),
   get_take_response: w => ({episodeId: w.episode, takeId: w.job}),
   save_show: w => ({
     showId: w.show,

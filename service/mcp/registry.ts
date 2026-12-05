@@ -11,6 +11,7 @@ import {ProtocolError, ProtocolErrorCode, type CallToolResult, type Tool} from '
 import type {AgentPrincipal, AgentScope} from '../agent-tokens';
 import {Forbidden, Invalid, toMcpResult} from '../errors';
 import {callerScope, outOfScope, type ResourceIndex, type ScopeTarget} from '../resource-scope';
+import {agentArchivedError} from '../episode-archive';
 
 export {z};
 export type ToolAccess = AgentScope | 'owner';
@@ -22,6 +23,7 @@ export type ToolContext = {owner: boolean; principal: AgentPrincipal | null; req
  * - `'global'` for tools not tied to a show (provider capabilities, the Fish voice library, music);
  * - `'filtered'` for list tools whose handler narrows results with `callerScope(context)`.
  */
+export type ArchivedRule = 'refused' | 'allowed' | 'none';
 export type ToolScope<A = any> = 'global' | 'filtered' | ((args: A) => ScopeTarget | readonly ScopeTarget[]);
 type InputSchema = z.ZodObject;
 type Shape = z.ZodRawShape;
@@ -41,6 +43,15 @@ export type ToolDefinition<S extends InputSchema = InputSchema, L extends Shape 
   access: ToolAccess;
   /** Resource scope resolution (see `ToolScope`); owner-only tools need none. */
   scope?: ToolScope<z.output<S>>;
+  /**
+   * DEV-43: what an agent call does to an archived episode. Required for every `propose` and `generate`
+   * tool (the registry refuses to start otherwise), so a new write tool must be classified:
+   * - `'refused'`: agents get `episode_archived` when any scope target is an archived episode;
+   * - `'allowed'`: stated exceptions (archive itself, delete, review notes, repairs, cancelling);
+   * - `'none'`: not tied to an episode (shows, music, voices, uploads).
+   * Paid work is also refused for every caller inside its enqueue transaction (episode-archive.ts).
+   */
+  archived?: ArchivedRule;
   input: S;
   /** Structured result of a successful call (advertised as `outputSchema`). Use loose objects. */
   output?: z.ZodObject;
@@ -410,6 +421,12 @@ export class ToolRegistry {
         throw new Error(
           `MCP tool ${definition.name} must declare scope: a resolver from its arguments to a show, 'filtered' or 'global' (SEC-7).`,
         );
+      if ((definition.access === 'propose' || definition.access === 'generate') && !definition.archived)
+        throw new Error(
+          `MCP tool ${definition.name} must declare archived: 'refused', 'allowed' or 'none' (DEV-43 archived episodes).`,
+        );
+      if (definition.archived === 'refused' && typeof definition.scope !== 'function')
+        throw new Error(`MCP tool ${definition.name} refuses archived episodes, so its scope must name them.`);
       const tool: Tool = {
         name: definition.name,
         description: describe(definition),
@@ -430,6 +447,10 @@ export class ToolRegistry {
   }
   access(name: string): ToolAccess | undefined {
     return this.byName.get(name)?.definition.access;
+  }
+  /** DEV-43: the tool's archived-episode rule (`read` and owner tools: undefined). */
+  archivedRule(name: string): ArchivedRule | undefined {
+    return this.byName.get(name)?.definition.archived;
   }
   /** How `name` resolves resource scope: `resolver`, `filtered`, `global`, or `owner` for owner-only tools. */
   scopeKind(name: string): 'resolver' | 'filtered' | 'global' | 'owner' | undefined {
@@ -466,9 +487,20 @@ export class ToolRegistry {
       const parsed = entry.validate.safeParse(renameAliases(args ?? {}, entry.definition.deprecated?.aliases));
       if (!parsed.success) throw Invalid.fromZod(parsed.error as unknown as ZodError);
       this.checkScope(entry.definition, parsed.data, context);
+      this.checkArchived(entry.definition, parsed.data, context);
       return toolResult(await entry.definition.handler(parsed.data, context), entry.definition);
     } catch (error) {
       return toMcpResult(error, context.requestId, {exposeUnknown: true}) as CallToolResult;
+    }
+  }
+  /** DEV-43: agents may not change, or start work on, an archived episode (owner calls pass through). */
+  private checkArchived(definition: ToolDefinition, args: unknown, context: ToolContext) {
+    if (context.owner || definition.archived !== 'refused' || typeof definition.scope !== 'function') return;
+    if (!this.resources) return;
+    const targets = definition.scope(args as Record<string, unknown>);
+    for (const target of Array.isArray(targets) ? targets : [targets]) {
+      const archived = this.resources.archivedTarget(target as ScopeTarget);
+      if (archived) throw agentArchivedError(archived.title, archived.state);
     }
   }
   /** Refuses a resource-scoped credential whose call targets anything outside its shows (`out_of_scope`). */

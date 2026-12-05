@@ -1033,6 +1033,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
     defineTool({
       name: 'prepare_sync_episode',
       access: 'propose',
+      archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description:
         'Register an episode’s completed generated recordings as verified cloud audio, without generating anything. Returns the version to build your next edit on, and its context: the current head with the newest re-recorded lines carried onto it (each retake moves what follows, as adopting a take does), so your earlier applied edits are already in it and an edit on it applies like any other; generation names the bare generation. With no head yet it is the generation, which only an owner can make the head. Neither replaces the head by itself: propose your edits (e.g. your levels) on version and they are applied like any edit. Later generations never overwrite edited versions. Ad breaks, chapters and gaps are held to their lines: this call anchors the head’s markers from the generation’s layout and repairs any a timing edit or retake left behind (markersRepaired: their ids; markersUnresolved: markers whose line the head removed, kept at their last time); from then on every edit, merge and rebase moves them with their lines. Returns markers and adSpacing measured on version (as get_sync_version).',
@@ -1044,6 +1045,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
     defineTool({
       name: 'propose_sync_edits',
       access: 'propose',
+      archived: 'refused',
       scope: v => ({version: v.baseVersion}),
       description:
         'Edit an episode: creates a cloud version from baseVersion (use the head from list_sync_versions) with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. When the owner lets your connection apply edits automatically (the default), the edit takes effect at once, like a collaborator in a shared file: it becomes the head, or is merged over edits made after your base, and every owner device follows; the owner can revert it. The reply’s state says what happened: applied (appliedAs is the version now carrying it), or waiting (it overlaps newer edits, listed in overlaps, or the owner applies edits by hand). A newer proposal marks your own older waiting attempts replaced; versions are complete snapshots, so a restart replaces, never stacks. Spends no credits. Persist requestKey before calling and reuse it after a lost reply.',
@@ -1063,6 +1065,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
     defineTool({
       name: 'match_music_levels',
       access: 'propose',
+      archived: 'refused',
       scope: v => ({version: v.versionId}),
       description:
         'Match a cloud branch’s placed music to its voices from measured loudness (ffmpeg EBU R128, cached per recording): the speech average is the duration-weighted loudness of every audible voice clip (with its gain), and each music clip’s gain is set so it sits belowSpeechLU (default: the episode’s musicLevel, else the show’s, else 18) under that average as heard under speech, its duck floor included; gains are clamped to +12 dB. Changed gains are proposed as gain operations exactly as propose_sync_edits (applied at once when the owner allows it, else waiting; the owner can revert; proposal.state says which). Returns speechLoudness, each music clip’s trackLoudness, old and new gain, and proposal (null when nothing changes). Persist requestKey first and reuse it after a lost reply. Spends no credits.',
@@ -1081,6 +1084,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
     defineTool({
       name: 'begin_sync_audio_upload',
       access: 'generate',
+      archived: 'none',
       scope: 'global',
       description:
         'Start a resumable upload of audio you already have (not a paid generation). Supply SHA-256 for the file and each 4 MiB part, then PUT parts to /v1/sync/uploads/HASH/GENERATION/parts/INDEX with X-Part-SHA256 and your bearer credential, and POST .../finish. duration is PCM frames ÷ sample rate; begin and finish accept it within ±0.001 s (or one 44.1 kHz frame, whichever is larger) and store the measured value. Before finish succeeds, calling again with corrected metadata replaces your pending manifest: a duration-only fix keeps uploaded parts; otherwise upload parts at the returned generation. Finished audio is immutable; registering the identical file again returns its status. Uploading cannot publish a branch.',

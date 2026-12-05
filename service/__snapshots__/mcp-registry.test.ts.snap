@@ -281,6 +281,96 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "destructiveHint": false,
       "idempotentHint": true,
+    },
+    "description": "Archive an episode: it moves from the apps’ main episode list to the show’s Archived list. Nothing is deleted: audio, takes, versions, renders, receipts and activity stay, and the episode stays readable (get_episode, audio, renders, quote_episode). While archived, agents cannot change it or start work on it, and nobody can generate, retake or queue provider work on it. Refused while lines are generating or queued (wait), or held for credits (the owner resumes or deletes first). The owner sees who archived it. Idempotent; unarchive_episode reverses it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+      ],
+      "type": "object",
+    },
+    "name": "archive_episode",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "archived": {
+              "description": "True when the episode is archived: still readable (audio, takes, renders, quotes), but agents cannot change it or start work on it.",
+              "type": "boolean",
+            },
+            "archivedAt": {
+              "anyOf": [
+                {
+                  "type": "number",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+            "archivedBy": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Who archived it: "Owner" or an agent connection’s label.",
+            },
+            "changed": {
+              "description": "False when the episode was already in this state (the call is idempotent).",
+              "type": "boolean",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "heldCredits": {
+              "description": "Credits still held by lines awaiting the owner’s review.",
+              "type": "number",
+            },
+          },
+          "required": [
+            "episodeId",
+            "archived",
+            "archivedAt",
+            "archivedBy",
+            "changed",
+            "heldCredits",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
       "readOnlyHint": false,
     },
     "description": "Audit an episode’s mix for audio defects, with timestamps (mix seconds) and severity: duplicated speech (the same ≥ 0.5 s heard twice within 8 s, e.g. a copied clip or stutter), clicks and crackle (sudden sample jumps), hard clipping, digital-silence dropouts or long gaps, and loop_seam_under_speech (a music bed’s loop join spliced over under 1 s while a line plays, with op: a ready {kind: "crossfade", from, to, seconds: 6} for propose_sync_edits). Source as in render_episode_mix: versionId, else the published head, else the generated audio. Runs locally on the rendered WAV (it starts or reuses that render; no provider, no credits). Call again with the same arguments until status is checked. Results are shown to the owner in Review.",
@@ -1867,6 +1957,31 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               },
               "type": "array",
             },
+            "archived": {
+              "description": "True when the episode is archived: still readable (audio, takes, renders, quotes), but agents cannot change it or start work on it.",
+              "type": "boolean",
+            },
+            "archivedAt": {
+              "anyOf": [
+                {
+                  "type": "number",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+            "archivedBy": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Who archived it: "Owner" or an agent connection’s label.",
+            },
             "audioRevision": {
               "type": "integer",
             },
@@ -2970,6 +3085,9 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "status",
             "revision",
             "audioRevision",
+            "archived",
+            "archivedAt",
+            "archivedBy",
             "markupFindings",
             "markupSummary",
             "acceptMarkup",
@@ -5473,10 +5591,20 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "List episode summaries with generation progress, newest first. Jobs keep running while native apps are closed. A credential limited to specific shows or episodes lists only those. Follow nextCursor for more; use get_episode for lines and feedback.",
+    "description": "List episode summaries with generation progress, newest first. Jobs keep running while native apps are closed. A credential limited to specific shows or episodes lists only those. Archived episodes are included by default and marked archived: true (pass archived: "exclude" to leave them out, or "only" to list just them). Follow nextCursor for more; use get_episode for lines and feedback.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "archived": {
+          "default": "include",
+          "description": "Archived episodes: "include" (default, every episode, each marked), "exclude" or "only". Use the same value on every page.",
+          "enum": [
+            "include",
+            "exclude",
+            "only",
+          ],
+          "type": "string",
+        },
         "cursor": {
           "description": "Opaque nextCursor from the previous page of this tool. Omit for the first page.",
           "maxLength": 400,
@@ -5501,11 +5629,47 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "items": {
               "items": {
                 "properties": {
+                  "archived": {
+                    "description": "True when the episode is archived: still readable (audio, takes, renders, quotes), but agents cannot change it or start work on it.",
+                    "type": "boolean",
+                  },
+                  "archivedAt": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "archivedBy": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "Who archived it: "Owner" or an agent connection’s label.",
+                  },
                   "completed": {
                     "type": "integer",
                   },
                   "created": {
                     "type": "number",
+                  },
+                  "heldCredits": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "Archived episodes only (null otherwise): credits still held by lines awaiting the owner’s review.",
                   },
                   "id": {
                     "type": "string",
@@ -5539,6 +5703,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   "completed",
                   "reserved",
                   "created",
+                  "archived",
+                  "archivedAt",
+                  "archivedBy",
+                  "heldCredits",
                 ],
                 "type": "object",
               },
@@ -8699,6 +8867,20 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "description": "Lines already queued or generated (priced only with includeGenerated).",
               "type": "integer",
             },
+            "archived": {
+              "description": "DEV-43: the episode is archived. Quoting still works; generating needs unarchive first.",
+              "type": "boolean",
+            },
+            "archivedNote": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
             "available": {
               "type": "number",
             },
@@ -9166,6 +9348,8 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "markupSummary",
             "acceptMarkup",
             "musicReuse",
+            "archived",
+            "archivedNote",
           ],
           "type": "object",
         },
@@ -11278,6 +11462,96 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     },
     "name": "trial_status",
   },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+    },
+    "description": "Unarchive an episode: it returns to the apps’ main episode list and accepts work again. An agent may unarchive only an episode an agent archived; one the owner archived is refused (owner_archived): ask the owner. Idempotent.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+      ],
+      "type": "object",
+    },
+    "name": "unarchive_episode",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "archived": {
+              "description": "True when the episode is archived: still readable (audio, takes, renders, quotes), but agents cannot change it or start work on it.",
+              "type": "boolean",
+            },
+            "archivedAt": {
+              "anyOf": [
+                {
+                  "type": "number",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+            "archivedBy": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Who archived it: "Owner" or an agent connection’s label.",
+            },
+            "changed": {
+              "description": "False when the episode was already in this state (the call is idempotent).",
+              "type": "boolean",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "heldCredits": {
+              "description": "Credits still held by lines awaiting the owner’s review.",
+              "type": "number",
+            },
+          },
+          "required": [
+            "episodeId",
+            "archived",
+            "archivedAt",
+            "archivedBy",
+            "changed",
+            "heldCredits",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
 ]
 `;
 
@@ -11343,6 +11617,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "adopt_line_take",
     "apply_sync_edits",
     "approve_fish_voice_operation",
+    "archive_episode",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
@@ -11413,9 +11688,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "select_show_pronunciation",
     "set_episode_markup_overrides",
     "trial_status",
+    "unarchive_episode",
   ],
   "propose": [
     "add_review_note",
+    "archive_episode",
     "audit_episode_audio",
     "check_episode_lines",
     "create_edit_proposal",
@@ -11461,10 +11738,12 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "search_fish_voices",
+    "unarchive_episode",
   ],
   "propose+generate": [
     "add_review_note",
     "adopt_line_take",
+    "archive_episode",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
@@ -11526,6 +11805,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "search_fish_voices",
     "select_show_pronunciation",
     "set_episode_markup_overrides",
+    "unarchive_episode",
   ],
   "read": [
     "audit_episode_audio",
@@ -11622,6 +11902,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   ],
   "read+propose": [
     "add_review_note",
+    "archive_episode",
     "audit_episode_audio",
     "check_episode_lines",
     "create_edit_proposal",
@@ -11667,10 +11948,12 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "search_fish_voices",
+    "unarchive_episode",
   ],
   "read+propose+generate": [
     "add_review_note",
     "adopt_line_take",
+    "archive_episode",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
@@ -11732,6 +12015,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "search_fish_voices",
     "select_show_pronunciation",
     "set_episode_markup_overrides",
+    "unarchive_episode",
   ],
 }
 `;
@@ -11742,6 +12026,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "adopt_line_take": "generate",
   "apply_sync_edits": "owner",
   "approve_fish_voice_operation": "owner",
+  "archive_episode": "propose",
   "audit_episode_audio": "read",
   "begin_sync_audio_upload": "generate",
   "cancel_provider_task": "generate",
@@ -11812,6 +12097,41 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "select_show_pronunciation": "generate",
   "set_episode_markup_overrides": "generate",
   "trial_status": "owner",
+  "unarchive_episode": "propose",
+}
+`;
+
+exports[`tools/list is stable for the owner and every agent scope combination: archived rules 1`] = `
+{
+  "add_review_note": "allowed",
+  "adopt_line_take": "refused",
+  "archive_episode": "allowed",
+  "begin_sync_audio_upload": "none",
+  "cancel_provider_task": "allowed",
+  "create_edit_proposal": "refused",
+  "delete_episode": "allowed",
+  "generate_episode": "refused",
+  "import_music_source": "none",
+  "import_owner_music": "none",
+  "match_music_levels": "refused",
+  "prepare_episode": "refused",
+  "prepare_fish_voice_reference": "none",
+  "prepare_sync_episode": "refused",
+  "propose_fish_voice_operation": "none",
+  "propose_sync_edits": "refused",
+  "queue_provider_task": "refused",
+  "queue_recording_transcription": "refused",
+  "repair_job_audio": "allowed",
+  "request_line_retake": "refused",
+  "request_provider_task_again": "refused",
+  "resume_episode": "refused",
+  "retain_pronunciation_audio": "none",
+  "save_pronunciation_evidence": "none",
+  "save_pronunciation_evidence_bulk": "none",
+  "save_show": "none",
+  "select_show_pronunciation": "none",
+  "set_episode_markup_overrides": "refused",
+  "unarchive_episode": "allowed",
 }
 `;
 
@@ -12361,6 +12681,8 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})$",
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/delete$",
   "owner GET /v1/episodes/deleted",
+  "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/archive$",
+  "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/unarchive$",
   "owner POST ^\\/v1\\/shows\\/([a-f0-9-]{36})\\/delete$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/agent-notes$",
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/agent-notes\\/([a-f0-9-]{36})\\/dismiss$",

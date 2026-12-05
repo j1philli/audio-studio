@@ -281,6 +281,8 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
     route('owner', '*', '/v1/status', () => json(d.trial.overview())),
     route('owner', 'GET', '/v1/library', () =>
       json({
+        // DEV-43: apps show archive controls only when the service says it can archive.
+        archiving: true,
         shows: production.shows(),
         episodes: production
           .list()
@@ -341,6 +343,19 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       return json(production.deleteEpisode(id, {expectedRevision: input.expectedRevision, actor: {owner: true}}));
     }),
     route('owner', 'GET', '/v1/episodes/deleted', () => json({items: production.deletedEpisodes()})),
+    // DEV-43: archive and unarchive (organizational, reversible; nothing is deleted). Idempotent target states.
+    route('owner', 'POST', pattern(`/v1/episodes/${ID}/archive`), async ({req, params: [id]}) => {
+      z.object({})
+        .strict()
+        .parse(await readJson(req));
+      return json(production.archives.archive(id, {owner: true}));
+    }),
+    route('owner', 'POST', pattern(`/v1/episodes/${ID}/unarchive`), async ({req, params: [id]}) => {
+      z.object({})
+        .strict()
+        .parse(await readJson(req));
+      return json(production.archives.unarchive(id, {owner: true}));
+    }),
     // Soft-delete a show and all its episodes (owner only; refused while any of them is generating).
     route('owner', 'POST', pattern(`/v1/shows/${ID}/delete`), async ({req, params: [id]}) => {
       z.object({})

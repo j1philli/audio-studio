@@ -187,6 +187,22 @@ const show = out({
       'DEV-42: the Fish path this show’s quotes, lines and retakes use now: fishProvider, else the owner’s global setting (get_provider_capabilities fish fishProvider).',
     ),
 });
+/** DEV-43: every episode read and list says whether it is archived. */
+const archiveOut = () => ({
+  archived: z
+    .boolean()
+    .describe(
+      'True when the episode is archived: still readable (audio, takes, renders, quotes), but agents cannot change it or start work on it.',
+    ),
+  archivedAt: timestamp().nullable(),
+  archivedBy: z.string().nullable().describe('Who archived it: "Owner" or an agent connection’s label.'),
+});
+const archiveResult = out({
+  episodeId: id(),
+  ...archiveOut(),
+  changed: z.boolean().describe('False when the episode was already in this state (the call is idempotent).'),
+  heldCredits: z.number().describe('Credits still held by lines awaiting the owner’s review.'),
+});
 const episodeSummary = out({
   id: id(),
   title: z.string(),
@@ -197,6 +213,11 @@ const episodeSummary = out({
   completed: z.number().int(),
   reserved: z.number(),
   created: timestamp(),
+  ...archiveOut(),
+  heldCredits: z
+    .number()
+    .nullable()
+    .describe('Archived episodes only (null otherwise): credits still held by lines awaiting the owner’s review.'),
 });
 
 const markupSummary = out({
@@ -373,6 +394,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'prepare_fish_voice_reference',
       access: 'generate',
+      archived: 'none',
       scope: 'global',
       description:
         'Draft sending a verified, already uploaded reference recording (by SHA-256) to Fish, for owner approval. Nothing is uploaded to Fish until the owner records speaker and rights consent. Supply arguments matching Fish’s live get_upload_url schema; reuse requestKey after a lost reply. Next: bind the returned reference in propose_fish_voice_operation.',
@@ -394,6 +416,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'propose_fish_voice_operation',
       access: 'propose',
+      archived: 'none',
       scope: 'global',
       description:
         'Draft a Fish voice creation, design or verification for owner approval; this never dispatches it. args must match the live Fish schema (get_fish_voice_capabilities). bindings replace JSON-pointer fields with verified reference URLs. Verification requires the actual speaker reading the exact returned prompt. Next: the owner approves; poll get_fish_voice_operation.',
@@ -460,6 +483,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'queue_recording_transcription',
       access: 'generate',
+      archived: 'refused',
       scope: v => [{context: v.contextId}, {version: v.version}],
       description:
         'Transcribe a verified recording from an episode context in independently journaled windows of at most five minutes (paid provider work within owner budgets). Optional reference text is compared lexically once every chunk completes. Unknown chunks are never retried automatically; the script and cloud head are not changed. Next: poll get_recording_transcription with the returned id.',
@@ -532,6 +556,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'queue_provider_task',
       access: 'generate',
+      archived: 'refused',
       scope: v => ({context: v.contextId}),
       description:
         'Queue a durable OpenAI/xAI operation (assistant, synthesis, transcription or research) against one immutable episode context. Read get_provider_capabilities for the operation’s input schema first; get a contextId from list_episode_contexts or create_episode_context. Spends only within owner budgets (default zero). Unknown outcomes are never resubmitted; assistant output is a pending proposal. Next: poll get_provider_task.',
@@ -552,6 +577,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'request_provider_task_again',
       access: 'generate',
+      archived: 'refused',
       scope: v => ({task: v.taskId}),
       description:
         'Explicitly retry cancelled or definitely rejected provider work, or repeat a completed text request, under current credentials and budget. Persist a new attempt UUID before calling and reuse it after a lost reply. Never accepts uncertain work; old receipts are retained. Returns the new task.',
@@ -591,6 +617,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'cancel_provider_task',
       access: 'generate',
+      archived: 'allowed',
       scope: v => ({task: v.taskId}),
       description:
         'Cancel a provider task that is still queued. Submitted or uncertain work cannot be cancelled into a refund. Returns the task.',
@@ -600,6 +627,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'repair_job_audio',
       access: 'propose',
+      archived: 'allowed',
       scope: v => ({job: v.jobId}),
       description:
         'Download a retained Fish result again without generating (or paying for) another take. Known valid recordings are reused; uncertain submissions without a retained result need owner inspection.',
@@ -648,6 +676,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'create_edit_proposal',
       access: 'propose',
+      archived: 'refused',
       scope: v => ({context: v.contextId}),
       description:
         'Propose a complete, reversible gain (up to +12 dB)/timing/remove/automation/duck/master/crossfade edit against one context for the owner to review. duck {clip or lane, floor?, attack?, release?, hold?} changes placed music’s ducking without regenerating anything (lane: every ducked music clip on that lane, e.g. "Music"; fields left out keep each clip’s values). automation times are seconds from the clip’s start. master {gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard). crossfade {from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, as the script’s crossfade N. It does not change audio, authorize spending or approve itself; reuse requestKey after a lost reply. Next: watch get_edit_proposal or get_agent_activity for the decision.',
@@ -751,6 +780,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'resume_episode',
       access: 'generate',
+      archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description:
         'Resume held episode lines and retry retained polling or downloads. Never repeats an uncertain paid submission; for failed lines without a recoverable result, read why (providerError in list_line_takes, or get_take_response), request a take (request_line_retake), adopt it once it succeeds (adopt_line_take, generate scope), then resume. Returns the episode.',
@@ -849,6 +879,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'request_line_retake',
       access: 'generate',
+      archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes.`,
       annotations: idempotent,
@@ -917,6 +948,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'adopt_line_take',
       access: 'generate',
+      archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description:
         'Select a succeeded take for one episode line as the line’s audio, without generating or spending anything. The owner and agent credentials with the generate scope (limited to their shows/episodes) may call it; only a succeeded take of that line can be adopted. It changes which take the line uses and bumps audioRevision; it is reversible: adopt the original or any other succeeded take the same way. Each adoption is recorded in get_agent_activity (kind take_adopted, with who adopted it). Requires expectedAudioRevision from list_line_takes; a conflict preserves the existing choice and must be reconciled. After replacing a failed line’s take, call resume_episode to continue held lines.',
@@ -962,6 +994,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'save_show',
       access: 'generate',
+      archived: 'none',
       scope: v => (v.showId === undefined ? {newShow: true} : {show: v.showId, whole: true}),
       description:
         'Create a recurring show cast, or update one by passing showId with its current expectedRevision (from list_shows). duck sets the show’s default music-bed ducking (floor, attack, release, hold). Each Fish member may set model: "s2.1-pro" (standard, the default) or "drama-3" (the acting model: free-text [directions] in square brackets plus paired tags such as <whisper>…</whisper> and <slow>…</slow>); same credit price. The model is validated against the live Fish schema and sent with every line and retake. Existing episodes keep their cast snapshots, model included. renderWrapper {wrap: "slow", exemptTerms, directionOutside} wraps the text sent to Fish at generation (the stored script and editor stay clean): a leading [direction] stays outside, sentences naming an exempt term (as written or respelled) stay unwrapped, explicit tags are kept and never double-wrapped; estimates and dry-run quotes price the wrapped text; prepare_episode shows each line’s sentText. checkLines: true checks each Fish line with the service’s local speech recognizer after it succeeds (see check_episode_lines). musicLevel {belowSpeechLU} matches music beds to the voices automatically (see prepare_episode "level"). adPolicy {maxSegmentMinutes (default 12), minSegmentMinutes (4), minTailMinutes (3), targetSegmentMinutes (10: what a suggested move or planned set aims at)} sets the ad-break spacing that prepare_episode, get_episode and get_render warn about (non-blocking); send any subset. agentsMaySelectPronunciations (default true) lets agent connections with the generate scope choose show pronunciations (select_show_pronunciation); the owner can turn it off. Omit renderWrapper, checkLines, duck, musicLevel, adPolicy or agentsMaySelectPronunciations to keep the saved value; renderWrapper, duck or musicLevel null removes it, adPolicy null restores the defaults. musicReuseWindow (0–20, default 1; 0 turns it off) is how many previous episodes of the show the recently used music guard checks (musicReuse in lint_script_markup, prepare_episode, get_episode and quote_episode); omit to keep, null restores the default. ' +
@@ -1148,6 +1181,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'prepare_episode',
       access: 'propose',
+      archived: 'refused',
       scope: v =>
         v.episodeId !== undefined
           ? {episode: v.episodeId}
@@ -1391,9 +1425,20 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: 'filtered',
       description:
-        'List episode summaries with generation progress, newest first. Jobs keep running while native apps are closed. A credential limited to specific shows or episodes lists only those. Follow nextCursor for more; use get_episode for lines and feedback.',
+        'List episode summaries with generation progress, newest first. Jobs keep running while native apps are closed. A credential limited to specific shows or episodes lists only those. Archived episodes are included by default and marked archived: true (pass archived: "exclude" to leave them out, or "only" to list just them). Follow nextCursor for more; use get_episode for lines and feedback.',
       annotations: readOnly,
-      input: z.object({cursor: cursorArg().optional(), limit: pageSize(50, 200)}).strict(),
+      input: z
+        .object({
+          cursor: cursorArg().optional(),
+          limit: pageSize(50, 200),
+          archived: z
+            .enum(['include', 'exclude', 'only'])
+            .default('include')
+            .describe(
+              'Archived episodes: "include" (default, every episode, each marked), "exclude" or "only". Use the same value on every page.',
+            ),
+        })
+        .strict(),
       output: out({items: z.array(episodeSummary), nextCursor: nextCursor()}),
       legacyText: page => page.items,
       handler: (v, c) => {
@@ -1401,19 +1446,22 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           scope = callerScope(c);
         if (scope) {
           // Resource-scoped credentials page over their own episodes only (SEC-7).
+          // The cursor is found among every episode, so one archived or unarchived between pages still pages
+          // on (DEV-43); the archive filter applies to what follows it.
           const all = production.list().filter(e => allowsEpisode(scope, e.showId, e.id)),
             start = before === undefined ? 0 : all.findIndex(e => e.id === before) + 1;
           if (start === 0 && before !== undefined)
             throw new Invalid('This cursor no longer matches an episode. Omit cursor to start from the first page.', {
               code: 'invalid_cursor',
             });
-          const items = all.slice(start, start + v.limit);
+          const rest = all.slice(start).filter(e => v.archived === 'include' || (v.archived === 'only') === e.archived),
+            items = rest.slice(0, v.limit);
           return {
             items,
-            nextCursor: start + items.length < all.length ? encodeCursor('list_episodes', items.at(-1)!.id) : null,
+            nextCursor: rest.length > v.limit ? encodeCursor('list_episodes', items.at(-1)!.id) : null,
           };
         }
-        const rows = production.list({limit: v.limit + 1, before}),
+        const rows = production.list({limit: v.limit + 1, before, archived: v.archived}),
           items = rows.slice(0, v.limit);
         return {items, nextCursor: rows.length > v.limit ? encodeCursor('list_episodes', items.at(-1)!.id) : null};
       },
@@ -1505,6 +1553,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         status: z.string(),
         revision: z.number().int(),
         audioRevision: z.number().int(),
+        ...archiveOut(),
         markupFindings,
         markupSummary,
         acceptMarkup: storedAcceptMarkup,
@@ -1863,8 +1912,13 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         markupSummary,
         acceptMarkup: storedAcceptMarkup,
         musicReuse,
+        archived: z
+          .boolean()
+          .describe('DEV-43: the episode is archived. Quoting still works; generating needs unarchive first.'),
+        archivedNote: z.string().nullable(),
       }),
       handler: async v => {
+        const archive = production.archives.state(v.episodeId);
         const quote = await quoteEpisode(production, v.episodeId, {
           lines: v.lines,
           reuseTakes: v.reuseTakes,
@@ -1874,6 +1928,10 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         return {
           ...withMarkup(quote, lintEpisode(markup, production.episode(v.episodeId))),
           musicReuse: production.musicReuse(v.episodeId),
+          archived: !!archive,
+          archivedNote: archive
+            ? 'This episode is archived: this quote is for reference. Generating or retaking needs it unarchived first.'
+            : null,
         };
       },
     }),
@@ -1953,6 +2011,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'set_episode_markup_overrides',
       access: 'generate',
+      archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description:
         'Store an episode’s markup-lint acceptMarkup {lines, terms} (R6), replacing the stored set; repeating the call changes nothing. Works on drafts and generated episodes. generate_episode and request_line_retake then let the blocking findings it accepts (on those line ids, or whose term or text matches a term, case-insensitive) through for agents, together with any per-call acceptMarkup; lint_script_markup (with episodeId), prepare_episode, get_episode and quote_episode report them with accepted: true. An empty set clears it. Spends nothing. Returns the stored acceptMarkup and the episode’s markup lint with it applied.',
@@ -1973,6 +2032,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'generate_episode',
       access: 'generate',
+      archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (over the Fish connection, s2.1-pro unless the cast sets drama-3; over Fish’s HTTP API, drama-3 unless the cast sets another API model). The show’s effective fishProvider (save_show; get_episode fishProvider) decides the path: an API show needs the owner’s Fish API key (fish_api_key_missing otherwise, nothing reserved) and takes no dry-run quote, so its lines stay reserved at their byte estimate and settle at the bytes sent. Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Fish lines also send the show’s fishDictionary and fishLatency when set (save_show; lines[].fishDictionary records the dictionary each job sent, unverified), and a name the dictionary covers is sent as written. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception; the episode's stored set (prepare_episode acceptMarkup, set_episode_markup_overrides) applies too, unioned with the call's. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).`,
       annotations: idempotent,
@@ -2016,6 +2076,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'delete_episode',
       access: 'generate',
+      archived: 'allowed',
       scope: v => ({episode: v.episodeId}),
       description:
         'Delete an episode your own connection created (for example a test episode); the owner deletes others in the app. Refused while any line or provider task is running or uncertain: cancel queued provider tasks (cancel_provider_task) or wait, then try again. Lines reserved but never submitted are cancelled and their Fish reservations released. A soft delete: the episode leaves list_episodes and accepts no further work, while its receipts, takes and activity log are kept for audit (get_agent_activity still reads it). Repeating the call returns the same result.',
@@ -2045,8 +2106,41 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         }),
     }),
     defineTool({
+      name: 'archive_episode',
+      access: 'propose',
+      archived: 'allowed',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Archive an episode: it moves from the apps’ main episode list to the show’s Archived list. Nothing is deleted: audio, takes, versions, renders, receipts and activity stay, and the episode stays readable (get_episode, audio, renders, quote_episode). While archived, agents cannot change it or start work on it, and nobody can generate, retake or queue provider work on it. Refused while lines are generating or queued (wait), or held for credits (the owner resumes or deletes first). The owner sees who archived it. Idempotent; unarchive_episode reverses it.',
+      annotations: {...idempotent, destructiveHint: false},
+      input: z.object({episodeId: uuid()}).strict(),
+      output: archiveResult,
+      handler: (v, c) =>
+        production.archives.archive(
+          v.episodeId,
+          c.owner || !c.principal ? {owner: true} : {owner: false, principal: c.principal},
+        ),
+    }),
+    defineTool({
+      name: 'unarchive_episode',
+      access: 'propose',
+      archived: 'allowed',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Unarchive an episode: it returns to the apps’ main episode list and accepts work again. An agent may unarchive only an episode an agent archived; one the owner archived is refused (owner_archived): ask the owner. Idempotent.',
+      annotations: {...idempotent, destructiveHint: false},
+      input: z.object({episodeId: uuid()}).strict(),
+      output: archiveResult,
+      handler: (v, c) =>
+        production.archives.unarchive(
+          v.episodeId,
+          c.owner || !c.principal ? {owner: true} : {owner: false, principal: c.principal},
+        ),
+    }),
+    defineTool({
       name: 'add_review_note',
       access: 'propose',
+      archived: 'allowed',
       scope: v => [
         ...(v.episodeId === undefined ? [] : [{episode: v.episodeId}]),
         ...(v.versionId === undefined ? [] : [{version: v.versionId}]),

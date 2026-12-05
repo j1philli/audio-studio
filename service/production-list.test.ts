@@ -1,3 +1,4 @@
+import {heldCredits} from './episode-archive';
 import {test, expect} from 'bun:test';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -35,6 +36,10 @@ function legacyList(p: Production) {
       completed: e.lines.filter(l => l.status === 'succeeded').length,
       reserved: e.reserved,
       created: e.created,
+      archived: e.archived,
+      archivedAt: e.archivedAt,
+      archivedBy: e.archivedBy,
+      heldCredits: e.archived ? heldCredits(p.store.db, id) : null,
     };
   });
 }

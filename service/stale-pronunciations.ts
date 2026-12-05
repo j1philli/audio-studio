@@ -157,7 +157,8 @@ export class StaleAudit {
     const byId = new Map(entries.map(e => [e.id, e]));
     const episodes = db
       .query(
-        `SELECT e.id,e.data FROM episodes e WHERE json_extract(e.data,'$.show.id')=?${episodeId ? ' AND e.id=?' : ''} AND NOT EXISTS (SELECT 1 FROM episode_tombstones t WHERE t.episode=e.id) ORDER BY e.rowid`,
+        // DEV-43: a show-wide scan leaves archived episodes out (retakes on them are refused); one named by id is scanned.
+        `SELECT e.id,e.data FROM episodes e WHERE json_extract(e.data,'$.show.id')=?${episodeId ? ' AND e.id=?' : ' AND NOT EXISTS (SELECT 1 FROM episode_archives a WHERE a.episode=e.id)'} AND NOT EXISTS (SELECT 1 FROM episode_tombstones t WHERE t.episode=e.id) ORDER BY e.rowid`,
       )
       .all(...(episodeId ? [show, episodeId] : [show])) as {id: string; data: string}[];
     const adoptedQuery = db.query(

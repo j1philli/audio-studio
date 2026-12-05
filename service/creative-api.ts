@@ -273,6 +273,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
     defineTool({
       name: 'retain_pronunciation_audio',
       access: 'generate',
+      archived: 'none',
       scope: v => ({show: v.showId}),
       description:
         'Download one audio URL already cited in a show pronunciation alternative (source = index into its sources) and keep it as verified evidence for offline A/B listening. Does not generate audio, select a rendering, change an episode or consume model credits.',
@@ -304,6 +305,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
     defineTool({
       name: 'save_pronunciation_evidence',
       access: 'propose',
+      archived: 'none',
       scope: v => ({show: v.showId}),
       description:
         'Append sourced pronunciation alternatives to show memory, using expectedRevision from get_show_pronunciations. Agents may research names themselves from official or reputable audio (an official trailer, the speaker, a dictionary recording) and add new names and alternatives without the owner. This tool never selects a rendering (new entries have chosen:null); to choose one, an agent with the generate scope calls select_show_pronunciation (which can also add the entry and its pick in one call). Agents cannot replace prior evidence or rewrite the owner’s term/meaning. Evidence without a public page uses kind owner, speaker or internal with no url (put its location in reference). Save a term with no alternatives, or status pending, to record that it still needs research. For many terms use save_pronunciation_evidence_bulk.' +
@@ -316,6 +318,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
     defineTool({
       name: 'save_pronunciation_evidence_bulk',
       access: 'propose',
+      archived: 'none',
       scope: v => ({show: v.showId}),
       description:
         `Save up to ${BULK_PRONUNCIATION_LIMIT} pronunciation entries in one call with one expectedRevision; the memory revision increases by exactly one. All or nothing: if any entry is invalid or breaks the agent rules of save_pronunciation_evidence, nothing is written and the error lists every refused item (index, id, term, message) in itemErrors. Returns the new revision and each saved entry’s id, term, status and revision.` +
@@ -333,6 +336,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
     defineTool({
       name: 'select_show_pronunciation',
       access: 'generate',
+      archived: 'none',
       scope: v => ({show: v.showId}),
       description:
         'Choose the show’s rendering for a pronunciation entry: send the entry from get_show_pronunciations (with expectedRevision) with chosen set to one of its alternative ids. The owner may edit anything. An agent credential needs the generate scope and a show in its scope, and the show’s owner setting agentsMaySelectPronunciations must be on (the default; the owner can turn it off in the app or with save_show): an agent may choose or re-choose an alternative and append sourced alternatives, but cannot change the term, locale, meaning or existing evidence, cannot clear a choice and cannot replace a choice the owner made (code owner_choice); the owner can override any agent choice at any time. The service records who chose (chosenBy: {kind: "owner"} or {kind: "agent", connection, label}) and when (chosenAt); the owner’s app shows “Chosen by <label>”. An agent may also add a brand-new name and choose its pick in one call (a new entry with chosen set), after researching it from official or reputable audio; every pick change is recorded with who made it. Choosing a spelling does not fabricate provider support or regenerate audio: every later quote, generation and retake of any episode of the show uses the new pick. The reply adds affected {episodes, lines, byEpisode: [{episodeId, lineIds}]}: the lines with audio that still carry another rendering of this entry (list_stale_pronunciations has the details); nothing is queued.' +
@@ -387,6 +391,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
     defineTool({
       name: 'import_music_source',
       access: 'generate',
+      archived: 'none',
       scope: 'global',
       description:
         'Retain a verified original music source (sourceId from find_music_sources) with its attribution as stereo PCM audio. Does not generate music, change a timeline or publish an episode. Persist requestKey first; poll get_music_import with it. Downloading the returned protected audio URL also needs read scope.',
@@ -398,6 +403,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
     defineTool({
       name: 'import_owner_music',
       access: 'generate',
+      archived: 'none',
       scope: 'global',
       description:
         'Add one of the owner’s own licensed tracks to the music library. First upload the track as PCM16 WAV with begin_sync_audio_upload (PUT its parts, POST finish), then pass its SHA-256 as audioHash with the license record: licensor, license name and type, a license URL or a text excerpt of the terms, attribution, and territory/expiry if any. A license document (PDF, text, PNG or JPEG, at most 4 MiB, base64) may be attached. The track is normalized to stereo PCM and appears in list_music_library with source "owner"; cite its id or title in a [MUSIC: …] script cue. Persist requestKey first; repeating it returns the same track. Spends no credits.',

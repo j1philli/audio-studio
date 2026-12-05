@@ -107,6 +107,15 @@ test('tools/list is stable for the owner and every agent scope combination', asy
     expect(Object.fromEntries(app.registry.names.map(name => [name, app.registry.access(name)]))).toMatchSnapshot(
       'tool access',
     );
+    // DEV-43: every write tool's archived-episode rule (refused | allowed | none) is pinned here.
+    expect(
+      Object.fromEntries(
+        app.registry.names.flatMap(name => {
+          const rule = app.registry.archivedRule(name);
+          return rule ? [[name, rule]] : [];
+        }),
+      ),
+    ).toMatchSnapshot('archived rules');
   } finally {
     server.stop(true);
     await close();

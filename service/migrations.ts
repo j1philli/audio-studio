@@ -259,6 +259,21 @@ export function addMarkerAnchorTables(db: Database) {
 }
 // ---- end v13 --------------------------------------------------------------------------------------
 
+// ---- v14 -------------------------------------------------------------------------------------------
+/**
+ * DEV-43 archived episodes (episode-archive.ts): one row per archived episode (`archived` = when, `actor`
+ * owner or an agent connection id, `label` its name). Unarchiving removes the row; events and
+ * agent_activity keep both changes. Never a tombstone: archived episodes stay listed and readable.
+ */
+export const episodeArchiveTables = [
+  'CREATE TABLE IF NOT EXISTS episode_archives(episode TEXT PRIMARY KEY,archived INTEGER NOT NULL,actor TEXT NOT NULL,label TEXT NOT NULL)',
+];
+/** Idempotent, so `EpisodeArchives` can call it on an unmigrated database (unit tests). */
+export function addEpisodeArchiveTables(db: Database) {
+  for (const sql of episodeArchiveTables) db.exec(sql);
+}
+// ---- end v14 --------------------------------------------------------------------------------------
+
 export const migrations: readonly Migration[] = [
   {
     version: 1,
@@ -358,6 +373,12 @@ export const migrations: readonly Migration[] = [
     version: 13,
     description: 'Ad breaks and chapters anchored to lines (sync_marker_anchors).',
     up: addMarkerAnchorTables,
+  },
+  // v14: DEV-43 archived episodes (see episode-archive.ts). Additive: an older build ignores the table.
+  {
+    version: 14,
+    description: 'Archived episodes (episode_archives).',
+    up: addEpisodeArchiveTables,
   },
 ];
 

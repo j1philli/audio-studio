@@ -569,6 +569,8 @@ export class Takes {
       return this.list(id, input.lineId, 0);
     }
     this.assertUnfenced(key);
+    // DEV-43: refuse before anything is written or Fish is asked (a replayed key returned above).
+    this.production.assertMayStart(id, 'requesting a retake');
     // Round 6: a new retake sends the show's live picks (a replayed key returned the original take above).
     const picks = this.production.livePronunciations(id),
       ep = this.production.episode(id),
@@ -605,6 +607,7 @@ export class Takes {
               throw new Error('Retake request key belongs to different content.');
             return;
           }
+          this.production.assertMayStart(id, 'requesting a retake');
           this.requireSeparateAuthorization(id, input.lineId, input.confirmUncertain);
           const job = this.production.providers!.enqueue(
             id,
@@ -672,6 +675,8 @@ export class Takes {
             throw new Error('Retake request key belongs to different content.');
           return;
         }
+        // An archive or delete that landed while the Fish schema was read wins: nothing is queued.
+        this.production.assertMayStart(id, 'requesting a retake');
         this.requireSeparateAuthorization(id, input.lineId, input.confirmUncertain);
         const job = store.enqueue(args, key, undefined, {
           billedFields: fishBilledFields(tool.inputSchema),

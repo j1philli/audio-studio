@@ -10,6 +10,7 @@
 import type {Database} from 'bun:sqlite';
 import {z} from 'zod';
 import {Forbidden, Invalid} from './errors';
+import {archiveState, type ArchiveState} from './episode-archive';
 
 /**
  * `shows` are allowed shows. `episodes` narrow their own show: a show that has listed episodes
@@ -137,6 +138,18 @@ export class ResourceIndex {
         )?.e ?? null
       );
     return null;
+  }
+  /** DEV-43: the archived episode a target belongs to (with its title), or null. */
+  archivedTarget(target: ScopeTarget): {episode: string; title: string; state: ArchiveState} | null {
+    if ('newShow' in target || 'show' in target) return null;
+    const episode = this.episodeOf(target);
+    if (!episode) return null;
+    const state = archiveState(this.db, episode);
+    if (!state) return null;
+    const title =
+      this.one<{t: string | null}>("SELECT json_extract(data,'$.title') AS t FROM episodes WHERE id=?", episode)?.t ??
+      'This episode';
+    return {episode, title, state};
   }
   /** The show (and episode) a target belongs to, or null when it does not exist. */
   locate(target: ScopeTarget): Located | null {
