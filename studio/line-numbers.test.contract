@@ -1,0 +1,57 @@
+// DEV-45 script line numbers. The demo has no script, so it shows no L-labels and an L-number search finds
+// nothing; a generated episode's labels and L-search are driven in tools/native-review.test.contract.in.
+test "the demo has no line labels and an L-number search finds no clip"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "workspace-menu"
+  clock settle
+  tap "open-outline"
+  clock settle
+  expect tree has "clip-2"
+  expect tree missing "line-label-2"
+  type "score-query" "L2"
+  clock data
+  clock settle
+  expect text "score-matches" == "No clips mention “L2”"
+  expect tree missing "clip-2"
+  type "score-query" "Eli"
+  clock data
+  clock settle
+  expect text "score-matches" == "2 of 4 clips"
+  type "score-query" ""
+  clock data
+  clock settle
+  expect tree has "clip-1"
+  tap "clip-2"
+  clock settle
+  expect text "selected-passage-title" == "Eli · 0:05.4 – 0:11.3"
+  expect no failures
+
+test "the draft footer gives the script's L-range once it has two speaker turns"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "show-1"
+  clock settle
+  tap "show-prepare"
+  clock data
+  clock settle
+  expect text "episode-script" == ""
+  expect text "script-plan" == "0 speaker turns · Saved on this device"
+  type "episode-script" "Maya: Only one turn."
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect text "script-plan" == "1 speaker turn · Saved on this device"
+  type "episode-script" "[AD BREAK]\nMaya: One.\n\nEli: Two,\nstill two.\nMaya: Three."
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect state production.lines.length == 3
+  expect text "script-plan" == "3 speaker turns · L1–L3 · Saved on this device"
+  expect no failures

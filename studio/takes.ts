@@ -6,6 +6,7 @@ import fixture from './fixture.json';
 import alternate from './take-fixture.json';
 import {sha256Hex} from './hash';
 import {DEMO_SOURCE, isDemoSource} from './demo';
+import {scriptJobOf, scriptLineOf} from './line-label';
 import {nextTurn} from './turns';
 import {gate} from './gates';
 export type Candidate = {
@@ -268,18 +269,18 @@ export function contextFor(project: Project, id: string): TakeContext {
       original,
     };
   }
-  const match = /^(\d+)(?:@([a-f0-9-]{36}))?$/.exec(asset.id);
-  if (!project.src.startsWith('episode:') || !match) throw new Error('Retakes need a generated episode.');
+  const lineId = scriptLineOf(project, asset);
+  if (!lineId) throw new Error('Retakes need a generated episode.');
   const currentId =
-    match[2] ||
+    scriptJobOf(asset) ||
     asset.src
       .split('/')
       .at(-1)!
       .replace(/\.wav$/, '');
   return {
-    key: `${project.src}:${match[1]}`,
+    key: `${project.src}:${lineId}`,
     episodeId: project.src.slice(8),
-    lineId: match[1],
+    lineId,
     clipId: id,
     demo: false,
     currentId,

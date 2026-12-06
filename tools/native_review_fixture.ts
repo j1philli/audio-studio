@@ -27,12 +27,12 @@ const ep = app.production.prepare({
   requestKey: 'native-review-fixture',
   showId: show.id,
   title: 'Local Notes Sync Fixture',
-  script: 'Maya: This is a local native review test, not Fish-generated audio.',
+  // Two spoken turns, so line labels (L1, L2) and an L-number search have something to tell apart.
+  script: 'Maya: This is a local native review test, not Fish-generated audio.\n\nMaya: A second line, still local.',
   pause: 0,
 });
 await app.production.generate(ep.id, 1);
-await app.worker.tick();
-await app.worker.tick();
+for (let i = 0; i < 10 && app.production.episode(ep.id).status !== 'ready_for_review'; i++) await app.worker.tick();
 if (app.production.episode(ep.id).status !== 'ready_for_review') throw new Error('Fixture failed');
 if (process.argv.includes('--uncertain-take')) {
   const input = {
