@@ -17,6 +17,24 @@ const alt = (rendering: string): Alt => ({
   sources: [source],
 });
 
+/** A silent mono 44.1 kHz WAV of `seconds`. */
+function silentWav(seconds: number) {
+  const data = Math.round(seconds * 44100) * 2,
+    wav = Buffer.alloc(44 + data);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + data, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(44100, 24);
+  wav.writeUInt32LE(88200, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(data, 40);
+  return wav;
+}
 function setup() {
   const dir = mkdtempSync(`${tmpdir()}/studio-stale-`),
     calls: Record<string, any>[] = [];
@@ -41,8 +59,9 @@ function setup() {
     },
   };
   const app = createService({dir, token: 'stale-owner', fish: fish as any, providerKeys: {}, recognizer: null});
-  app.worker.processAudio = async (raw, staged) => {
-    await Bun.write(staged, Bun.file(raw));
+  // Every take is a real one-second silent WAV, so the live episode can register it as sync audio.
+  app.worker.processAudio = async (_raw, staged) => {
+    await Bun.write(staged, silentWav(1));
     return {duration: 1, peaks: [0, 1]} as any;
   };
   app.worker.download = async () => new Response('fixture audio');

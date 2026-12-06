@@ -28,17 +28,15 @@ function lines(): Project {
 const longer = {id: 'a2', src: 'app:/data/a2.wav', duration: 6, bins: []};
 const at = (p: Project, id: string) => p.segments.find(c => c.id === id)!;
 const trim = (p: Project, id: string, by: number): Project => {
-  const clip = at(p, id);
-  return {
-    ...p,
-    segments: p.segments.map(c =>
+  const clip = at(p, id),
+    segments = p.segments.map(c =>
       c.id === id
         ? {...c, sourceEnd: c.sourceEnd - by, end: c.end - by}
         : c.start >= clip.end
           ? {...c, start: c.start - by, end: c.end - by}
           : c,
-    ),
-  };
+    );
+  return {...p, segments, duration: Math.max(...segments.map(c => c.end))};
 };
 
 test('a concurrent master change is a conflict, not a silent revert to the base gain', () => {
@@ -60,7 +58,101 @@ test('a retake on live and a stale trim on another line add their shifts: no ove
   expect(at(project, '1')).toMatchObject({assetId: 'a2', start: 0, end: 6});
   expect(at(project, '2')).toMatchObject({start: 7, end: 10, sourceEnd: 3});
   expect(at(project, '3')).toMatchObject({start: 11, end: 15});
-  expect(overwrote.map(o => o.clip)).toEqual(['2', '3']);
+  // Only the ripple and the trim met: nothing either side chose was replaced.
+  expect(overwrote).toEqual([]);
+  expect(project.duration).toBe(15);
+});
+
+test('a stale move of a line never brings back the take live has since adopted', () => {
+  const base = lines(),
+    live = replaceTake(base, '2', {...longer, id: 'b2'}, 0, 6, 'Line 2', true), // line 2 now 6 s, line 3 +2 s
+    tip = {...base, segments: base.segments.map(c => (c.id === '2' ? {...c, start: 5.5, end: 9.5} : c))},
+    {project, overwrote} = mergeOntoLive(base, live, tip);
+  expect(at(project, '2')).toMatchObject({assetId: 'b2', sourceEnd: 6, start: 5.5, end: 11.5});
+  expect(at(project, '3')).toMatchObject({start: 12, end: 16});
+  expect(overwrote).toEqual([]);
+});
+
+test('a stale trim of line 1 while live retook line 2: both stay, line 3 moves by both', () => {
+  const base = lines(),
+    live = replaceTake(base, '2', {...longer, id: 'b2'}, 0, 6, 'Line 2', true),
+    tip = trim(base, '1', 1),
+    {project} = mergeOntoLive(base, live, tip);
+  expect(at(project, '1')).toMatchObject({start: 0, end: 3, sourceEnd: 3});
+  expect(at(project, '2')).toMatchObject({assetId: 'b2', start: 4, end: 10});
+  expect(at(project, '3')).toMatchObject({start: 11, end: 15});
+});
+
+test('a retake both sides already hold ripples once', () => {
+  const base = lines(),
+    live = replaceTake(base, '1', longer, 0, 6, 'Line 1', true),
+    tip = {...live, segments: live.segments.map(c => (c.id === '3' ? {...c, gain: 0.5} : c))},
+    {project, overwrote} = mergeOntoLive(base, live, tip);
+  expect(at(project, '2')).toMatchObject({start: 7, end: 11});
+  expect(at(project, '3')).toMatchObject({start: 12, end: 16, gain: 0.5});
+  expect(overwrote).toEqual([]);
+});
+
+test('equal moves made apart from each other add up', () => {
+  const base = lines(),
+    nudge = (p: Project) => ({
+      ...p,
+      segments: p.segments.map(c => (c.id === '3' ? {...c, start: 10.5, end: 14.5} : c)),
+    }),
+    {project} = mergeOntoLive(base, nudge(base), nudge(base));
+  expect(at(project, '3')).toMatchObject({start: 11, end: 15});
+});
+
+test('a stale split is carried by the ripple live made before it', () => {
+  const base = lines(),
+    live = replaceTake(base, '1', longer, 0, 6, 'Line 1', true), // +2 s from line 1 on
+    tip = {
+      ...base,
+      segments: [
+        ...base.segments.map(c => (c.id === '3' ? {...c, end: 12, sourceEnd: 2} : c)),
+        {...at(base, '3'), id: '4', start: 12.5, end: 14.5, sourceStart: 2},
+      ],
+    },
+    {project} = mergeOntoLive(base, live, tip);
+  expect(at(project, '3')).toMatchObject({start: 12, end: 14, sourceEnd: 2});
+  expect(at(project, '4')).toMatchObject({start: 14.5, end: 16.5});
+});
+
+test('two music splits that would stack the same bed are refused', () => {
+  const base = lines(),
+    bed = {
+      id: 'm',
+      speaker: 'Music',
+      text: '',
+      start: 0,
+      end: 14,
+      gain: 1,
+      assetId: 'c',
+      sourceStart: 0,
+      sourceEnd: 14,
+    },
+    withBed: Project = {
+      ...base,
+      assets: [...base.assets, {id: 'bed', src: 'app:/data/bed.wav', duration: 14, bins: []}],
+      segments: [...base.segments, {...bed, assetId: 'bed', role: 'music' as const}],
+    },
+    split = (p: Project, cut: number) => ({
+      ...p,
+      segments: [
+        ...p.segments.map(c => (c.id === 'm' ? {...c, end: cut, sourceEnd: cut} : c)),
+        {...at(p, 'm'), id: '5', start: cut + 0.5, end: 14, sourceStart: cut + 0.5},
+      ],
+    });
+  expect(() => mergeOntoLive(withBed, split(withBed, 4), split(withBed, 8))).toThrow('over each other');
+});
+
+test('a merge longer than two hours is refused', () => {
+  const base = lines(),
+    far = (p: Project, id: string, at: number) => ({
+      ...p,
+      segments: p.segments.map(c => (c.id === id ? {...c, start: at, end: at + 4} : c)),
+    });
+  expect(() => mergeOntoLive(base, far(base, '3', 4000), far(base, '3', 3900))).toThrow('two hours');
 });
 
 test('the same item changed on both sides: the arriving edit wins and is reported', () => {

@@ -282,7 +282,8 @@ export function addEpisodeArchiveTables(db: Database) {
  *   to an older id, so that happens once per version): when (`live_at`), the live version it replaced
  *   (`live_previous`), how (`live_kind` edit | merge | adopt | generation | restore | revert | markers | legacy)
  *   and what an arriving edit overwrote (`overwrote`, JSON [{clip, group}]). Versions that were live before v15
- *   have none; their history is derived from ancestry.
+ *   have none; their history is derived from ancestry. `retained`: 1 for a source archive a device pinned with
+ *   `/retain` (a transcription's recording), never an edit: kept out of History.
  * - `take_adoptions.revision`: the take counter after each adoption, so an installed app's `/adopt` is refused
  *   only when that line changed since it read the counter. Rows from before v15 get the episode's counter at the
  *   upgrade (conservative: an app that read an older counter is asked to refresh).
@@ -299,6 +300,7 @@ export function addLiveColumns(db: Database) {
       ['live_previous', 'TEXT'],
       ['live_kind', 'TEXT'],
       ['overwrote', 'TEXT'],
+      ['retained', 'INTEGER'],
     ])
       if (!branch.has(name)) db.exec(`ALTER TABLE cloud_branch_state ADD COLUMN ${name} ${type}`);
   const adoptions = columns('take_adoptions');

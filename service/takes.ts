@@ -210,9 +210,10 @@ export class Takes {
    * DEV-44: the live timeline decides which take each line plays. Every line whose clip (the clip with the line's
    * id) plays a succeeded take of that line now uses it: the take counter goes up once per changed line, and each
    * change is recorded like an adoption. Split pieces and removed lines keep their production default.
-   * Returns the lines that changed.
+   * `previous` (the live version this one replaced): only clips whose recording changed since it are followed,
+   * so a take adopted in production alone is not undone by an unrelated live edit. Returns the lines that changed.
    */
-  followLive(id: string, project: Project, by?: Adopter) {
+  followLive(id: string, project: Project, by?: Adopter, previous?: Project | null) {
     const store = this.production.store,
       db = store.db;
     return db.transaction(() => {
@@ -227,12 +228,18 @@ export class Takes {
           ),
         ),
         sources = new Map(project.assets.map(a => [a.id, a.src])),
+        before = previous
+          ? new Map(
+              previous.segments.map(c => [c.id, previous.assets.find(a => a.id === c.assetId)?.src ?? ''] as const),
+            )
+          : null,
         changed: {lineId: string; previous: string; adopted: string}[] = [];
       let revision = this.revision(id);
       for (const clip of project.segments) {
         const match = /^app:\/data\/([a-f0-9-]{36})\.wav$/i.exec(sources.get(clip.assetId) ?? ''),
           job = match?.[1];
         if (!job || owners.get(job) !== clip.id) continue;
+        if (before && before.get(clip.id) === sources.get(clip.assetId)) continue;
         const current = lines.get(clip.id);
         if (current === undefined || current === job || store.job(job)?.status !== 'succeeded') continue;
         revision++;
@@ -245,7 +252,7 @@ export class Takes {
           Date.now(),
           revision,
         );
-        if (by?.kind === 'agent')
+        if (by)
           db.query('INSERT INTO agent_activity(episode,kind,target,data,created) VALUES (?,?,?,?,?)').run(
             id,
             'take_adopted',
@@ -787,6 +794,23 @@ export class Takes {
     return this.list(id, input.lineId, 0);
   }
   /**
+   * DEV-44: the counter moves with every line's take (other lines, live edits), so the guard is per line:
+   * refused only when this line's take changed after the counter the caller read.
+   */
+  assertLineUnchanged(id: string, lineId: string, expected: number) {
+    const revision = this.revision(id);
+    if (
+      expected > revision ||
+      (revision !== expected &&
+        this.production.store.db
+          .query('SELECT 1 FROM take_adoptions WHERE episode=? AND line=? AND (revision IS NULL OR revision>?)')
+          .get(id, lineId, expected))
+    )
+      throw new Error(
+        'Take conflict: another agent or device changed the cloud choice. Refresh and compare before publishing. Your local edits are unchanged.',
+      );
+  }
+  /**
    * Selects a completed take for a line. Reversible: adopting the original or any other completed take
    * works the same way. `by`, when given, is recorded in the episode's agent activity log.
    */
@@ -795,7 +819,9 @@ export class Takes {
         .object({
           lineId: z.string().min(1).max(40),
           takeId: z.string().uuid(),
-          expectedAudioRevision: z.number().int().nonnegative(),
+          // DEV-44: optional. Apps on a live-editing service omit it: the take is also on the timeline they
+          // share, and live decides (the newer edit wins). Given, the per-line guard below applies.
+          expectedAudioRevision: z.number().int().nonnegative().optional(),
         })
         .strict()
         .parse(raw),
@@ -811,18 +837,8 @@ export class Takes {
         throw new Error('Only a completed take from this episode line can be adopted.');
       if (line.jobId === input.takeId) return this.list(id, input.lineId, 0);
       const revision = this.revision(id);
-      // DEV-44: the counter moves with every line's take (other lines, live edits), so the guard is per line:
-      // refused only when this line's take changed after the counter the caller read.
-      if (
-        input.expectedAudioRevision > revision ||
-        (revision !== input.expectedAudioRevision &&
-          store.db
-            .query('SELECT 1 FROM take_adoptions WHERE episode=? AND line=? AND (revision IS NULL OR revision>?)')
-            .get(id, input.lineId, input.expectedAudioRevision))
-      )
-        throw new Error(
-          'Take conflict: another agent or device changed the cloud choice. Refresh and compare before publishing. Your local edits are unchanged.',
-        );
+      if (input.expectedAudioRevision !== undefined)
+        this.assertLineUnchanged(id, input.lineId, input.expectedAudioRevision);
       store.db.query('UPDATE episode_lines SET job=? WHERE episode=? AND line=?').run(input.takeId, id, input.lineId);
       store.db.query('INSERT OR REPLACE INTO episode_audio_revisions VALUES (?,?)').run(id, revision + 1);
       store.db

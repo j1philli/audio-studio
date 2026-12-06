@@ -14,6 +14,7 @@ import {createService} from './server';
 import {migrate, schemaVersion} from './migrations';
 import type {AgentPrincipal} from './agent-tokens';
 import {commit, currentProject, openDocument, type Project} from '../studio/model';
+import {SyncApi} from './sync-api';
 import {packDocument} from '../studio/document-codec';
 
 const schema = {
@@ -267,7 +268,7 @@ test('a device publish built on an older live merges onto it and reads as publis
     await t.ready();
     const agent = t.issue(['read', 'propose']),
       device = crypto.randomUUID();
-    const l0 = (await t.app.sync.ensureLive(t.ep.id))!;
+    const l0 = (await t.app.sync.ensureLive(t.ep.id, true))!;
     const publish = (requestKey: string, base: string, change: (p: Project) => Project, owner = true) => {
       const v = t.app.sync.versions.get(base),
         doc = openDocument(v.snapshot.document),
@@ -292,6 +293,8 @@ test('a device publish built on an older live merges onto it and reads as publis
     const shared = publish('line-3', l0, gain('3', 0.3));
     expect(shared).toMatchObject({published: true, conflict: false});
     const merged = t.head()!;
+    // The reply says where live ended up.
+    expect(shared.head).toBe(merged);
     expect(merged).not.toBe(l1);
     expect(t.app.sync.versions.isAncestor(shared.version, merged)).toBe(true);
     expect(t.project(merged).segments.map(s => s.gain)).toEqual([0.5, 1, 0.3]);
@@ -311,6 +314,13 @@ test('a device publish built on an older live merges onto it and reads as publis
     const retained = publish('pin', l0, gain('2', 0.2), false);
     expect(retained.published).toBe(false);
     expect(t.head()).toBe(merged);
+    // History lists the merge once (not the device copy it carried) and never the pinned source archive.
+    const listed = (await t.call(null, 'get_episode_history', {episodeId: t.ep.id})).structuredContent;
+    expect(listed.items.map((i: any) => i.version)).not.toContain(shared.version);
+    expect(listed.aside.map((i: any) => i.version)).not.toContain(retained.version);
+    // Another device sends the very change live already has: nothing to change, but it is in live (no Compare).
+    const twin = publish('line-3-again', l0, gain('3', 0.3));
+    expect(twin).toMatchObject({published: true, conflict: false});
     // Live moves line 2 earlier; the device (still on l0) moves line 1 later: each alone is fine, merged they
     // would put speech over speech, so the device's copy is kept for Compare and live is unchanged.
     const p = t.project(merged),
@@ -332,6 +342,18 @@ test('a device publish built on an older live merges onto it and reads as publis
     }));
     expect(late).toMatchObject({published: false, conflict: true});
     expect(t.head()).toBe(before);
+    // An agent's operations built on that older version would do the same: refused, live unchanged.
+    const stale = await t.call(agent, 'propose_sync_edits', {
+      episodeId: t.ep.id,
+      baseVersion: l0,
+      requestKey: 'later-1-agent',
+      label: 'Line 1 later',
+      operations: [
+        {kind: 'timing', clip: '1', start: a.start + gap * 0.5, sourceStart: a.sourceStart, sourceEnd: a.sourceEnd},
+      ],
+    });
+    expect(stale.structuredContent.code).toBe('overlap_on_live');
+    expect(t.head()).toBe(before);
   } finally {
     await t.close();
   }
@@ -341,7 +363,7 @@ test('a render says whether it is of the live episode', async () => {
   const t = await setup();
   try {
     await t.ready();
-    const l0 = (await t.app.sync.ensureLive(t.ep.id))!;
+    const l0 = (await t.app.sync.ensureLive(t.ep.id, true))!;
     const agent = t.issue(['read', 'propose']);
     await t.call(agent, 'propose_sync_edits', {
       episodeId: t.ep.id,
@@ -399,3 +421,223 @@ test('migration v15 is re-runnable after a rollback, changes no live version and
     db.close();
   }
 });
+
+test('restore and choose replay their first reply; choose leaves a receipt /resolve finds', async () => {
+  const t = await setup();
+  try {
+    await t.ready();
+    const agent = t.issue(['read', 'propose']),
+      device = crypto.randomUUID();
+    const l0 = (await t.app.sync.ensureLive(t.ep.id, true))!;
+    await t.call(agent, 'propose_sync_edits', {
+      episodeId: t.ep.id,
+      requestKey: 'g',
+      label: 'Quieter 2',
+      operations: [{kind: 'gain', clip: '2', gain: 0.5}],
+    });
+    const l1 = t.head()!;
+    // An agent restores l0 (mode left to its default) and the reply is lost: the same request answers the same.
+    const args = {episodeId: t.ep.id, requestKey: 'back', version: l0, expectedLiveVersion: l1};
+    const first = (await t.call(agent, 'restore_episode_version', args)).structuredContent;
+    expect(first).toMatchObject({changed: true});
+    const again = (await t.call(agent, 'restore_episode_version', args)).structuredContent;
+    expect(again).toMatchObject({changed: true, liveVersion: first.liveVersion});
+    const restored = (await t.call(null, 'get_episode_history', {episodeId: t.ep.id})).structuredContent.items[0];
+    expect(restored).toMatchObject({kind: 'restore', author: {kind: 'agent', name: 'Pod Bot'}});
+    // A device copy not in live, chosen in Compare: it becomes part of live; a retry and /resolve find it.
+    const head = t.head()!,
+      v = t.app.sync.versions.get(l1),
+      doc = openDocument(v.snapshot.document),
+      quiet = commit(
+        doc,
+        {...currentProject(doc), segments: currentProject(doc).segments.map(c => ({...c, gain: 0.25}))},
+        'All quiet',
+      );
+    const copy = t.app.sync.publish(
+      {
+        episode: t.ep.id,
+        device,
+        requestKey: 'copy',
+        base: l1,
+        snapshot: {...v.snapshot, document: packDocument(quiet)},
+      },
+      false,
+    ) as any;
+    const choice = {episode: t.ep.id, device, requestKey: 'pick', wanted: copy.version, expectedHead: head};
+    const chosen = t.app.sync.choose(choice) as any;
+    expect(chosen).toMatchObject({published: true, head: t.head()});
+    expect(t.app.sync.versions.isAncestor(copy.version, t.head()!)).toBe(true);
+    expect(t.project(t.head()!).segments.map(c => c.gain)).toEqual([0.25, 0.25, 0.25]);
+    expect(t.app.sync.choose(choice)).toMatchObject({version: chosen.version, published: true});
+    expect(t.app.sync.versions.resolve({episode: t.ep.id, device, requestKey: 'pick', kind: 'choose'})).toMatchObject({
+      arrived: true,
+      published: true,
+    });
+    expect(() => t.app.sync.choose({...choice, wanted: l0})).toThrow('different decision');
+  } finally {
+    await t.close();
+  }
+}, 60000);
+
+test('live, its stamp and the takes commit together: a failed projection leaves live and the reply unrecorded', async () => {
+  const t = await setup();
+  try {
+    await t.ready();
+    const agent = t.issue(['read', 'propose', 'generate']),
+      original = t.jobs();
+    await t.app.sync.ensureLive(t.ep.id, true);
+    const live = t.head()!,
+      takes = t.app.production.takes,
+      follow = takes.followLive.bind(takes);
+    takes.followLive = () => {
+      throw new Error('projection failed');
+    };
+    const edit = {
+      episodeId: t.ep.id,
+      requestKey: 'g',
+      label: 'Quieter 2',
+      operations: [{kind: 'gain', clip: '2', gain: 0.5}],
+    };
+    expect((await t.call(agent, 'propose_sync_edits', edit)).isError).toBe(true);
+    expect(t.head()).toBe(live);
+    takes.followLive = follow;
+    // Nothing was recorded under the key: the retry lands.
+    expect((await t.call(agent, 'propose_sync_edits', edit)).structuredContent).toMatchObject({state: 'applied'});
+    // A take adopted in production alone (an installed app's /adopt before live existed) is not undone by an
+    // unrelated live edit.
+    const two = await t.retake(agent, '2', 'r2');
+    takes.adopt(t.ep.id, {lineId: '2', takeId: two});
+    await t.call(agent, 'propose_sync_edits', {
+      episodeId: t.ep.id,
+      requestKey: 'g3',
+      label: 'Quieter 3',
+      operations: [{kind: 'gain', clip: '3', gain: 0.5}],
+    });
+    expect(t.jobs()).toEqual([original[0], two, original[2]]);
+  } finally {
+    await t.close();
+  }
+}, 60000);
+
+test('the owner’s app adoption lands on live; adoption with no live version keeps the batch contract', async () => {
+  const t = await setup();
+  try {
+    await t.ready();
+    const agent = t.issue(['read', 'propose', 'generate']),
+      original = t.jobs();
+    const one = await t.retake(agent, '1', 'r1');
+    // No live version (as for an episode that is not ready): a stale guard refuses the whole batch.
+    const ensure = t.app.sync.ensureLive.bind(t.app.sync);
+    t.app.sync.ensureLive = async () => null;
+    const refused = await t.call(agent, 'adopt_line_take', {
+      episodeId: t.ep.id,
+      requestKey: 'headless',
+      adoptions: [
+        {lineId: '1', takeId: one},
+        {lineId: '2', takeId: original[1], expectedTakeId: one},
+      ],
+    });
+    expect(refused.structuredContent.code).toBe('take_changed');
+    expect(t.jobs()).toEqual(original);
+    const batch = {episodeId: t.ep.id, requestKey: 'headless-2', adoptions: [{lineId: '1', takeId: one}]};
+    expect((await t.call(agent, 'adopt_line_take', batch)).structuredContent).toMatchObject({changed: ['1']});
+    t.app.production.takes.adopt(t.ep.id, {lineId: '1', takeId: original[0]});
+    // The lost reply's retry answers the same and does not adopt again.
+    expect((await t.call(agent, 'adopt_line_take', batch)).structuredContent).toMatchObject({changed: ['1']});
+    expect(t.jobs()[0]).toBe(original[0]);
+    t.app.sync.ensureLive = ensure;
+    // With live: the app's /adopt lands on live, so the next live edit keeps it.
+    await t.app.sync.ensureLive(t.ep.id, true);
+    const res = await t.app.fetch(
+      new Request(`http://studio.test/v1/episodes/${t.ep.id}/adopt`, {
+        method: 'POST',
+        headers: {Authorization: 'Bearer live-owner', 'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          lineId: '1',
+          takeId: one,
+          expectedAudioRevision: t.app.production.takes.revision(t.ep.id),
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(t.playing(t.head()!, '1')).toBe(`app:/data/${one}.wav`);
+    expect(t.jobs()[0]).toBe(one);
+  } finally {
+    await t.close();
+  }
+}, 60000);
+
+test('a connection with auto-apply off may not prepare (seed) live; a legacy request key is bound to its edit', async () => {
+  const t = await setup();
+  try {
+    await t.ready();
+    const off = t.app.agentTokens.verify(
+      t.app.agentTokens.issue({label: 'Quiet Bot', scopes: ['read', 'propose'], days: 1, autoApply: false}).token,
+    )!;
+    const prepared = await t.call(off, 'prepare_sync_episode', {episodeId: t.ep.id});
+    expect(prepared.structuredContent.code).toBe('connection_not_live_writer');
+    expect(t.head()).toBeNull();
+    // A request from before DEV-44: a version saved under the key, no stored reply.
+    const agent = t.issue(['read', 'propose']),
+      live = (await t.app.sync.ensureLive(t.ep.id, true))!,
+      v = t.app.sync.versions.get(live),
+      doc = openDocument(v.snapshot.document),
+      next = commit(doc, {...currentProject(doc), master: {gainDb: -3}}, 'Master −3');
+    t.app.sync.versions.publish(
+      {
+        episode: t.ep.id,
+        device: agent.id,
+        requestKey: 'old',
+        base: live,
+        label: 'Master −3',
+        snapshot: {...v.snapshot, document: packDocument(next)},
+      },
+      false,
+    );
+    const op = {episodeId: t.ep.id, requestKey: 'old', operations: [{kind: 'gain', clip: '1', gain: 0.5}]};
+    expect((await t.call(agent, 'propose_sync_edits', {...op, label: 'Something else'})).structuredContent.code).toBe(
+      'request_key_reused',
+    );
+    const same = (await t.call(agent, 'propose_sync_edits', {...op, label: 'Master −3'})).structuredContent;
+    expect(same.message).toContain('new requestKey');
+  } finally {
+    await t.close();
+  }
+}, 60000);
+
+test('rollback rehearsal: writes by the 0.18 build (schema 14) are stamped legacy at startup and change no take', async () => {
+  const t = await setup();
+  try {
+    await t.ready();
+    const agent = t.issue(['read', 'propose', 'generate']);
+    const live = (await t.app.sync.ensureLive(t.ep.id, true))!,
+      one = await t.retake(agent, '1', 'r1'),
+      before = t.jobs();
+    // The old build publishes on live and adopts in production without stamping or projecting.
+    const v = t.app.sync.versions.get(live),
+      doc = openDocument(v.snapshot.document),
+      next = commit(doc, {...currentProject(doc), master: {gainDb: -2}}, 'Old build edit');
+    const old = t.app.sync.versions.publish(
+      {
+        episode: t.ep.id,
+        device: crypto.randomUUID(),
+        requestKey: 'old-build',
+        base: live,
+        snapshot: {...v.snapshot, document: packDocument(next)},
+      },
+      true,
+    );
+    expect(t.head()).toBe(old.version);
+    t.app.production.takes.adopt(t.ep.id, {lineId: '1', takeId: one});
+    // This build starts again.
+    const restarted = new SyncApi(t.app.store, t.app.production, t.app.agents);
+    const row = t.app.store.db
+      .query('SELECT live_kind FROM cloud_branch_state WHERE version=?')
+      .get(old.version) as any;
+    expect(row.live_kind).toBe('legacy');
+    expect(t.jobs()).toEqual([one, before[1], before[2]]);
+    expect(restarted.liveHistory(t.ep.id).items[0]).toMatchObject({version: old.version, kind: 'legacy', isLive: true});
+  } finally {
+    await t.close();
+  }
+}, 60000);

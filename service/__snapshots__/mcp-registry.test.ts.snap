@@ -12755,7 +12755,7 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
   },
   "POST /v1/episodes/00000000-0000-4000-8000-000000000000/adopt": {
     "code": "invalid",
-    "error": "Invalid request: lineId: Required; takeId: Required; expectedAudioRevision: Required",
+    "error": "Invalid request: lineId: Required; takeId: Required",
     "status": 400,
   },
   "POST /v1/episodes/00000000-0000-4000-8000-000000000000/approval": {
