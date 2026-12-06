@@ -75,9 +75,16 @@ test('an edit on one device reaches the other with its notes kept, and nothing l
   }
 }, 30000);
 
-test('when both devices changed the episode nothing is automatic; a compared merge then syncs on its own', async () => {
+// DEV-44: on a service that keeps one live version, the Mac's edit merges onto live instead
+// (live-editing-app.test.ts); a service without live history (no /live) keeps this behavior.
+test('on a service without live editing, when both devices changed the episode nothing is automatic; a compared merge then syncs on its own', async () => {
   const f = await fixture(),
-    server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: r => f.app.fetch(r)}),
+    server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: r =>
+        new URL(r.url).pathname.endsWith('/live') ? new Response('Not found', {status: 404}) : f.app.fetch(r),
+    }),
     endpoint = server.url.origin;
   try {
     const phone = await open(f, endpoint),

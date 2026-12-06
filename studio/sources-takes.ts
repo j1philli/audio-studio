@@ -294,11 +294,14 @@ export const takeSources = {
       if (context.demo) throw new Error('The local demo has no cloud choice.');
       const cache = await readCache(storage, source),
         entry = entryFor(context, cache);
-      if (entry.audioRevision < 0) throw new Error('Refresh the cloud take list before publishing.');
+      // DEV-44: a live-editing service takes the choice without the episode-wide counter: the take is also on the
+      // timeline this device shares, and the live episode decides (the newer edit wins).
+      const liveEditing = (await readLibrary(storage).catch(() => null))?.liveEditing === true;
+      if (!liveEditing && entry.audioRevision < 0) throw new Error('Refresh the cloud take list before publishing.');
       const remote = await api(endpoint, `/v1/episodes/${context.episodeId}/adopt`, token, store, {
         lineId: context.lineId,
         takeId: context.currentId,
-        expectedAudioRevision: entry.audioRevision,
+        ...(liveEditing ? {} : {expectedAudioRevision: entry.audioRevision}),
       });
       await changeCache(
         storage,

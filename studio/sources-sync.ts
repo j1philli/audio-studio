@@ -55,6 +55,7 @@ import {
   emptyEditsView,
   refreshPendingEdits,
   revertChange,
+  restoreVersion,
   type EditOutcome,
 } from './sync-edits';
 import {gate} from './gates';
@@ -243,17 +244,19 @@ export const syncSources = {
   },
   /**
    * The owner's decision on agent edits: "apply" (versions, comma-separated; none = all waiting), "revert"
-   * (one applied change; `before` is what Review compares when it overlaps), "dismiss", or "clear" (forget
-   * an apply's overlap message). This device's own edits are shared first, and it takes the new head after.
+   * (one applied change; `before` is what Review compares when it overlaps), "dismiss", "restore" (DEV-44: one
+   * version back on top of live), or "clear" (forget an apply's overlap message). This device's own edits are
+   * shared first, and it takes the new head after.
    */
   syncEditAction: async ([source, endpoint, token, kind, versions, before, playing], liveStore, storage, native) => {
-    const reply = (outcome: Partial<EditOutcome> & {error?: string}) => ({
+    const reply = (outcome: Partial<EditOutcome> & {error?: string; restored?: boolean}) => ({
       source,
       ok: !outcome.error,
       error: outcome.error ?? '',
       kind,
       applied: outcome.applied ?? 0,
       reverted: outcome.reverted ?? false,
+      restored: outcome.restored ?? false,
       message: outcome.message ?? '',
       review: outcome.review ?? '',
     });
@@ -274,14 +277,18 @@ export const syncSources = {
         await refreshPendingEdits(storage, service, source, http, (await readSync(storage, service, source)).device);
         return reply(outcome);
       }
-      if (kind !== 'apply' && kind !== 'revert') throw new Error('Choose apply, revert or dismiss.');
+      if (kind !== 'apply' && kind !== 'revert' && kind !== 'restore')
+        throw new Error('Choose apply, revert, restore or dismiss.');
       if (kind === 'revert' && listed.length !== 1) throw new Error('Choose one change to revert.');
+      if (kind === 'restore' && listed.length !== 1) throw new Error('Choose one version to restore.');
       // Unshared edits on this device go first, so the service decides on top of them.
       await follow();
       const outcome =
         kind === 'apply'
           ? await applyEdits(storage, service, source, http, listed)
-          : await revertChange(storage, service, source, http, listed[0], before);
+          : kind === 'restore'
+            ? await restoreVersion(storage, service, source, http, listed[0])
+            : await revertChange(storage, service, source, http, listed[0], before);
       await follow();
       return reply(outcome);
     } catch (e) {

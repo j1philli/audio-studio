@@ -1832,6 +1832,11 @@ component Studio
                           text versionsDeviceText role="status" font="-exact-subheadline" color=(syncEdits.deviceState == "review" ? "ink.warning" : "-exact-secondary-label") flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "versions-device-state")
                         if syncStatus.total > 0 and pending(syncChanged)
                           text `${(syncStatus.completed / 1048576).toFixed(1)} / ${(syncStatus.total / 1048576).toFixed(1)} MB` font="-exact-caption1" color="-exact-secondary-label" font-variant-numeric="tabular-nums"
+                    if syncEdits.overwroteNote != ""
+                      row padding-top=10 padding-bottom=10
+                        text syncEdits.overwroteNote role="status" font="-exact-footnote" color="ink.warning" flex=1 min-width=0 class=(hostCards ? CardMacInset : CardFlush) testId=routeControl(e.id, top(nav).id, "versions-overwrote")
+                      button press=restoreSyncVersion(syncEdits.overwroteBefore) disabled=pending(syncEditDone) class=RowAction testId=routeControl(e.id, top(nav).id, "versions-overwrote-restore")
+                        text "Restore the version before it"
                     if syncEdits.deviceState == "review"
                       button press=reviewSyncEdit(syncStatus.head) class=RowAction testId=routeControl(e.id, top(nav).id, "versions-compare-conflict")
                         text "Compare and choose"
@@ -1882,12 +1887,18 @@ component Studio
                         if h.canRevert and not h.reverted
                           button press=revertSyncChange(h.id, h.before) disabled=pending(syncEditDone) class=SecondaryAction aria-label=`Revert ${h.title}, ${h.when}` testId=routeControl(e.id, top(nav).id, `revert-${h.id}`)
                             text "Revert"
+                        if h.canRestore
+                          button press=restoreSyncVersion(h.id) disabled=pending(syncEditDone) class=SecondaryAction aria-label=`Restore ${h.title}, ${h.when}` testId=routeControl(e.id, top(nav).id, `restore-${h.id}`)
+                            text "Restore"
                     if syncStatus.hasMore
                       button press=syncRun("older","") disabled=pending(syncChanged) class=RowAction testId=routeControl(e.id, top(nav).id, "versions-earlier")
                         text "Show earlier changes"
                     if pending(syncEditDone)
                       row padding-top=10 padding-bottom=10
                         text "Working…" role="status" font="-exact-footnote" color="-exact-secondary-label" class=(hostCards ? CardMacInset : CardFlush)
+                    if syncEditRestored
+                      row padding-top=10 padding-bottom=10
+                        text "Restored as the live episode. Your other devices follow on their own; the version it replaced stays in History." role="status" font="-exact-footnote" color="ink.accent" flex=1 min-width=0 class=(hostCards ? CardMacInset : CardFlush) testId=routeControl(e.id, top(nav).id, "versions-restored")
                     if syncEditReverted
                       row padding-top=10 padding-bottom=10
                         text "Reverted. Your other devices follow on their own; Undo on this device takes it back." role="status" font="-exact-footnote" color="ink.accent" flex=1 min-width=0 class=(hostCards ? CardMacInset : CardFlush) testId=routeControl(e.id, top(nav).id, "versions-reverted")
@@ -1898,7 +1909,7 @@ component Studio
                         button press=reviewSyncEdit(syncEditReview) class=RowAction testId=routeControl(e.id, top(nav).id, "versions-revert-review")
                           text "Review"
                     footer
-                      text "Revert takes back just that change, on every device. Changes made after it stay."
+                      text (syncEdits.liveEditing ? "Every change lands on the one live episode. Revert takes back just that change; Restore puts an earlier version back on top. Nothing is lost." : "Revert takes back just that change, on every device. Changes made after it stay.")
                   if syncEditError != "" or syncStatus.error != "" or syncError != ""
                     section class=(hostCards ? HostCard : GroupedCard)
                       row padding-top=10 padding-bottom=10

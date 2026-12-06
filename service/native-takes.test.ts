@@ -219,6 +219,11 @@ test('lost retake responses are idempotent, local adoption stays local, cloud co
     expect(conflict.ok).toBe(false);
     expect(conflict.error).toContain('conflict');
     expect((await savedProject(m.store, m.storage)).segments[0].assetId).toBe(`1@${next.id}`);
+    // DEV-44: a live-editing service (its library says so) gets no take counter: this device's choice is the newer
+    // edit, and it lands.
+    expect((await answer('refreshProduction', [endpoint, '', '3'], m.store, m.storage)).ok).toBe(true);
+    expect((await answer('publishTake', [original.src, '1', endpoint, ''], m.store, m.storage)).ok).toBe(true);
+    expect(app.production.episode(episode.id).lines[0].jobId).toBe(next.id);
     server.stop(true);
     expect((await answer('buildAudition', auditionArgs, fresh.store, fresh.storage)).ok).toBe(true);
     expect(

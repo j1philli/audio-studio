@@ -7,6 +7,11 @@
  * this device's notes exactly as they are: they sync on their own channel (members-delivery.contract).
  * After a fast-forward `sharedDocument` is the new local print and `base` the head, so the next cycle on
  * either device sees nothing to do: an update never publishes again.
+ *
+ * DEV-44: a service that keeps one live version per episode (/v1/library liveEditing) merges an edit made on an
+ * older version onto live itself (the newer edit wins on the same item), so a device that already shared once
+ * sends its edits even when live moved, then takes the merged live version at once. A copy the service could
+ * not merge (it would put speech over speech) stays for Compare, as does a first share onto a cloud episode.
  */
 import type {NativeModule, Storage, Store as SecretStore} from './app.contract.d.ts';
 import {commit, currentProject} from './model';
@@ -42,9 +47,10 @@ import {assertSource} from './navigation';
 import {serviceBase} from './service-url';
 import {errorMessage} from './reply';
 import {nextTurn} from './turns';
-import {arrivalStep, arrivalsSince, refreshPendingEdits, whatChanged} from './sync-edits';
+import {arrivalStep, arrivalsSince, keepsLive, refreshPendingEdits, whatChanged} from './sync-edits';
 import {changeSummary} from './sync-summary';
 import {gate} from './gates';
+import {readLibrary} from './production';
 
 export type AutoSyncAction = 'none' | 'shared' | 'updated' | 'conflict' | 'waiting';
 /** `incoming`: the agent whose newer edit waits for playback to pause ("" when none, or not an agent's). */
@@ -124,7 +130,8 @@ async function syncOnce(
           );
           return done('none');
         }
-        if (state.head !== state.base) return done('conflict');
+        if (state.head !== state.base && !(await mergesOnLive(storage, service, source, http, state)))
+          return done('conflict');
       }
       await prepareSync(
         storage,
@@ -138,7 +145,8 @@ async function syncOnce(
       );
       const prepared = await readSync(storage, service, source);
       if (!prepared.pending) return done('none');
-      return done(await settlePending(storage, service, source, http, native, prepared));
+      const settled = await settlePending(storage, service, source, http, native, prepared);
+      return done(settled === 'shared' ? await followMerge(storage, service, source, http, native, playing) : settled);
     }
     if (!state.head || state.head === state.base) return done('none');
     const author = state.items.find(i => i.version === state.head)?.author,
@@ -152,6 +160,41 @@ async function syncOnce(
   } catch (error) {
     return done('waiting', errorMessage(error));
   }
+}
+
+/**
+ * DEV-44: whether this device's edits on an older version go to the service to merge onto live: the service
+ * keeps one live version, this device shared before (a first share onto a cloud episode keeps Compare), and no
+ * copy the service refused to merge is waiting for Compare (mergeParents).
+ */
+async function mergesOnLive(storage: Storage, service: string, source: string, http: SyncHttp, state: SyncState) {
+  if (!state.base || (state.mergeParents?.length ?? 0) > 0) return false;
+  try {
+    // The episode's own /live answer (cached each cycle), else the library's flag, else ask (an older service
+    // answers 404).
+    if ((await keepsLive(storage, service, source)) || (await readLibrary(storage)).liveEditing === true) return true;
+    const probe = await http(`/v1/sync/episodes/${source.slice(8)}/live`);
+    await probe.text().catch(() => '');
+    return probe.ok;
+  } catch {
+    return false;
+  }
+}
+/**
+ * DEV-44: after a share the service merged onto a newer live version, take that version now (it holds this
+ * device's edits) instead of on the next cycle; while playing, the next cycle does.
+ */
+async function followMerge(
+  storage: Storage,
+  service: string,
+  source: string,
+  http: SyncHttp,
+  native: NativeModule | null | undefined,
+  playing: boolean,
+): Promise<AutoSyncAction> {
+  const after = await readSync(storage, service, source);
+  if (!after.head || after.head === after.base || after.pending || playing) return 'shared';
+  return (await fastForward(storage, service, source, after.head, http, native)) ? 'updated' : 'shared';
 }
 
 /** Sends (or re-sends) the saved publication; one that may have arrived but now fails is looked up. */

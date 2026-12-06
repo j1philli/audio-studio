@@ -74,6 +74,8 @@ export type Library = {
   }[];
   /** DEV-43: the service archives episodes (its last /v1/library said so). */
   archiving?: boolean;
+  /** DEV-44: the service keeps one live version per episode and merges edits onto it (its last /v1/library). */
+  liveEditing?: boolean;
   /**
    * DEV-43: a counter bumped by each archive or unarchive made here, and the count at each episode's last one, so
    * a library refresh that started before it keeps the newer archive state instead of the stale list's.
