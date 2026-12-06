@@ -235,7 +235,7 @@ test('agent uploads are capped by unready manifests and unverified bytes per pri
     await rm(dir, {recursive: true, force: true});
   }
 });
-test('the stale sweep frees idle unready parts and orphaned staging, releases quota and leaves ready audio and active uploads alone', async () => {
+test('the stale sweep frees idle unready parts, idle parts of verified audio and orphaned staging, releases quota and leaves ready audio and active uploads alone', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sync-sweep-')),
     db = new Database(':memory:');
   try {
@@ -256,12 +256,14 @@ test('the stale sweep frees idle unready parts and orphaned staging, releases qu
     expect((await store.sweepStale(Date.now() + day / 2)).removed).toEqual([]);
     const swept = await store.sweepStale(Date.now() + 2 * day);
     expect(swept.removed).toContain(hash(idle));
+    expect(swept.removed).toContain(hash(ready));
     expect(swept.removed).toContain('f'.repeat(64));
     expect(swept.removed.some(n => n.startsWith('incoming-'))).toBe(true);
-    expect(swept.bytes).toBe(80 + 10 + 20);
+    expect(swept.bytes).toBe(80 + 80 + 10 + 20);
     expect(existsSync(join(dir, 'parts', hash(idle)))).toBe(false);
-    expect(existsSync(join(dir, 'parts', hash(ready)))).toBe(true);
+    expect(existsSync(join(dir, 'parts', hash(ready)))).toBe(false);
     expect(store.status(hash(ready)).ready).toBe(true);
+    expect(hash(await readFile(store.path(hash(ready))))).toBe(hash(ready));
     expect(store.usage()).toEqual([]);
     const expired: any = await store.part(hash(idle), 0, hash(idle), idle, started.generation).catch(e => e);
     expect(expired.code).toBe('upload_expired');
@@ -327,6 +329,46 @@ test('W11: durations within ±1 ms verify and store the measured value; correcte
     expect(store.usage()).toEqual([{principal: 'agent-3', manifests: 1, bytes: 80}]);
     await store.part(thirdId, 0, thirdId, third, fixed.generation);
     expect((await store.finish(thirdId, fixed.generation)).ready).toBe(true);
+  } finally {
+    db.close();
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('parts of verified audio stay while a damaged blob needs them; once swept, repair asks for the original and a re-upload restores it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sync-ready-sweep-')),
+    db = new Database(':memory:');
+  try {
+    const day = 86400000,
+      store = new AudioStore(db, dir, async () => ({duration: 1}), {staleAfterMs: day}),
+      bytes = quotaBody(4),
+      id = hash(bytes),
+      later = () => Date.now() + 2 * day;
+    await store.begin(quotaManifest(bytes), true);
+    await store.part(id, 0, id, bytes);
+    await store.finish(id);
+    // A blob that no longer matches keeps its parts, and repair rebuilds from them.
+    await writeFile(store.path(id), new Uint8Array(bytes.length).fill(9));
+    expect((await store.sweepStale(later())).removed).toEqual([]);
+    expect(existsSync(join(dir, 'parts', id))).toBe(true);
+    expect((await store.repair(id)).ready).toBe(true);
+    expect(hash(await readFile(store.path(id)))).toBe(id);
+    // An intact blob lets them go. Re-registering or re-sending a part then stores nothing.
+    expect((await store.sweepStale(later())).removed).toEqual([id]);
+    expect(existsSync(join(dir, 'parts', id))).toBe(false);
+    expect((await store.begin(quotaManifest(bytes), true)).ready).toBe(true);
+    expect((await store.part(id, 0, id, bytes)).ready).toBe(true);
+    expect(existsSync(join(dir, 'parts', id))).toBe(false);
+    expect((await store.repair(id)).ready).toBe(true);
+    // Damage after the sweep: repair cannot rebuild, marks it unverified and asks for the original.
+    await writeFile(store.path(id), new Uint8Array(bytes.length).fill(9));
+    await expect(store.repair(id)).rejects.toThrow('uploaded again');
+    expect(store.status(id).ready).toBe(false);
+    const again = await store.begin(quotaManifest(bytes), true);
+    expect(again.present).toEqual([]);
+    await store.part(id, 0, id, bytes, again.generation);
+    expect((await store.finish(id, again.generation)).ready).toBe(true);
+    expect(hash(await readFile(store.path(id)))).toBe(id);
   } finally {
     db.close();
     await rm(dir, {recursive: true, force: true});

@@ -36,6 +36,11 @@ def backup_command(digest):
  """A fresh online SQLite backup named for this deployment's source, so every deploy has its own restore point."""
  name='/data/backups/pre-'+digest[:12]+'.sqlite'
  return 'mkdir -p /data/backups; test -e '+name+' || python3 -c '+shlex.quote("import sqlite3; sqlite3.connect('/data/studio.sqlite').backup(sqlite3.connect('"+name+"'))")
+def prune_command(digest,keep=5,directory='/data/backups'):
+ """Keep the newest `keep` pre-deploy backups by mtime, plus this deploy's own (a redeploy of an older source reuses an older file).
+ Pruned files take their -wal/-shm with them; rollback-*.sqlite and one-off *.json backups are never touched."""
+ if not re.fullmatch('[a-f0-9]{64}',digest) or keep<2:raise ValueError('Invalid backup retention.')
+ return 'cd '+shlex.quote(directory)+'&&ls -t pre-*.sqlite|tail -n +'+str(keep+1)+'|grep -vx pre-'+digest[:12]+'.sqlite|while read f;do rm -f "$f" "$f-wal" "$f-shm";done'
 OWNERSHIP='chown -hR 1000:1000 /data'
 
 class Coolify:
@@ -100,6 +105,7 @@ def main():
  if args.prepare_only:print('Private deployment source is verified; the hosted service is unchanged.');return
  retain_task(api,state,state_path,transfer+'-backup',backup_command(digest))
  retain_task(api,state,state_path,transfer+'-backup-check','test -s /data/backups/pre-'+digest[:12]+'.sqlite')
+ retain_task(api,state,state_path,transfer+'-backup-prune',prune_command(digest))
  retain_task(api,state,state_path,transfer+'-ownership',OWNERSHIP)
  retain_task(api,state,state_path,transfer+'-owner-stat','stat -c %u:%g /data /data/studio.sqlite')
  content=(ROOT/'.tools/coolify.Dockerfile').read_bytes()

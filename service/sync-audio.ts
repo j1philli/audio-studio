@@ -1,8 +1,8 @@
-/** Immutable audio blobs and resumable bounded pieces. */
+/** Immutable audio blobs and resumable bounded pieces (kept only until a week after the blob is verified). */
 import type {Database} from 'bun:sqlite';
 import {createHash, randomUUID} from 'node:crypto';
-import {mkdir, writeFile, rename, rm, open, link, copyFile} from 'node:fs/promises';
-import {createReadStream, statSync, renameSync, existsSync} from 'node:fs';
+import {mkdir, writeFile, rename, rm, open, link, copyFile, readdir} from 'node:fs/promises';
+import {createReadStream, statSync, renameSync, existsSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {Conflict} from './errors';
@@ -167,10 +167,11 @@ export class AudioStore {
             .run(v.hash, v.bytes, v.duration, JSON.stringify(v.chunks));
         const current = this.row(v.hash)!;
         this.claim(current, meter);
-        return current.generation;
+        return current.ready ? null : current.generation;
       })
       .immediate();
-    await mkdir(join(this.dir, 'parts', v.hash, String(generation)), {recursive: true});
+    // Verified audio takes no parts, so re-registering it leaves no empty part folder behind.
+    if (generation !== null) await mkdir(join(this.dir, 'parts', v.hash, String(generation)), {recursive: true});
     return this.status(v.hash);
   }
   /**
@@ -223,6 +224,8 @@ export class AudioStore {
     const size = Math.min(CHUNK, v.bytes - index * CHUNK);
     if (body.byteLength !== size) throw new Error('Audio part is incomplete or exceeds its bound.');
     if (createHash('sha256').update(body).digest('hex') !== digest) throw new Error('Audio part digest mismatch.');
+    // A verified blob already holds these bytes, and its parts may have been swept: nothing to store.
+    if (v.ready) return this.status(id);
     const old = this.db
       .query('SELECT digest,bytes FROM sync_audio_parts WHERE hash=? AND generation=? AND part=?')
       .get(id, v.generation, index) as {digest: string; bytes: number} | null;
@@ -306,19 +309,30 @@ export class AudioStore {
       await rm(staging, {force: true});
     }
   }
-  /** Explicit integrity check and restoration from retained verified pieces, never generation. */
+  /** Whether the blob for `id` has exactly `bytes` bytes and hashes to `id`. */
+  private async blobIntact(id: string, bytes: number) {
+    try {
+      let seen = 0;
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(this.path(id))) {
+        seen += (chunk as Buffer).length;
+        if (seen > bytes) return false;
+        hash.update(chunk as Buffer);
+      }
+      return seen === bytes && hash.digest('hex') === id;
+    } catch {
+      return false;
+    }
+  }
+  /**
+   * Explicit integrity check, never generation. A damaged blob is rebuilt from its retained parts
+   * while they are kept (see `sweepStale`); after that its original must be uploaded again.
+   */
   async repair(id: string) {
     const v = this.status(id);
     let valid = false;
     try {
-      let bytes = 0;
-      const hash = createHash('sha256');
-      for await (const chunk of createReadStream(this.path(id))) {
-        bytes += (chunk as Buffer).length;
-        if (bytes > v.bytes) throw new Error('Corrupt recording length.');
-        hash.update(chunk as Buffer);
-      }
-      valid = bytes === v.bytes && hash.digest('hex') === id;
+      valid = await this.blobIntact(id, v.bytes);
       if (valid) {
         const metadata = await this.verify(this.path(id));
         valid = durationMatches(metadata.duration, v.duration);
@@ -414,7 +428,9 @@ export class AudioStore {
   /**
    * Deletes the retained parts of unready uploads idle for `staleAfterMs` and releases their quota.
    * Manifest rows stay, so `begin` resumes them (re-reserving quota). Also removes orphaned part
-   * directories and interrupted staging files. Ready audio and its parts are never touched.
+   * directories and interrupted staging files. Ready audio is never touched; its parts go once they
+   * are idle for `staleAfterMs` and the blob still hashes to its identity, since the blob is the copy
+   * that serves, renders and uploads, and the parts are only a duplicate on the same disk.
    */
   async sweepStale(now = Date.now()): Promise<SweepResult> {
     const cutoff = now - this.quotas.staleAfterMs,
@@ -442,6 +458,33 @@ export class AudioStore {
       result.bytes += await pathBytes(folder);
       await rm(folder, {recursive: true, force: true});
       result.removed.push(row.hash);
+    }
+    for (const name of await readdir(join(this.dir, 'parts')).catch(() => [] as string[])) {
+      const v = sha.safeParse(name).success ? this.row(name) : null;
+      if (!v?.ready) continue;
+      const folder = join(this.dir, 'parts', name),
+        touched = await latestChange(folder);
+      if (touched === undefined || touched >= cutoff || !(await this.blobIntact(name, v.bytes))) continue;
+      const bytes = await pathBytes(folder);
+      // Synchronous, so no begin/part/repair can run between the re-check and the delete. A row that
+      // is no longer ready, or a blob of the wrong size, means finish or repair may still need the parts.
+      const removed = this.db
+        .transaction(() => {
+          const current = this.row(name);
+          if (!current?.ready) return false;
+          try {
+            if (statSync(this.path(name)).size !== current.bytes) return false;
+          } catch {
+            return false;
+          }
+          this.db.query('DELETE FROM sync_audio_parts WHERE hash=?').run(name);
+          rmSync(folder, {recursive: true, force: true});
+          return true;
+        })
+        .immediate();
+      if (!removed) continue;
+      result.bytes += bytes;
+      result.removed.push(name);
     }
     const orphans = await sweepStaleEntries(
       join(this.dir, 'parts'),
