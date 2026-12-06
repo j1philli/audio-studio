@@ -13,7 +13,9 @@ import {
 } from '../studio/model-capabilities';
 import {normalizeCastModel} from '../studio/script';
 import {spliceFiles} from './splice';
-import {resolve} from 'node:path';
+import {join, resolve} from 'node:path';
+import {peakBins, type Project} from '../studio/model';
+import {addLiveColumns} from './migrations';
 import {existsSync} from 'node:fs';
 
 import {redact} from './log';
@@ -155,6 +157,13 @@ export function sentDictionary(raw: unknown): {id: string; version: string; veri
   }
 }
 export class Takes {
+  /** DEV-44: set by the service (SyncApi.adoptOnLive): MCP adoptions land on the live episode. */
+  liveAdopt?: (
+    episode: string,
+    adoptions: {lineId: string; takeId: string; expectedTakeId?: string}[],
+    requestKey: string | undefined,
+    by: Adopter,
+  ) => Promise<Record<string, unknown>>;
   constructor(public production: Production) {
     const db = production.store.db;
     db.exec(`CREATE TABLE IF NOT EXISTS episode_takes(job TEXT PRIMARY KEY,episode TEXT NOT NULL,line TEXT NOT NULL,text TEXT NOT NULL,direction TEXT NOT NULL,created INTEGER NOT NULL);
@@ -165,6 +174,94 @@ export class Takes {
     db.exec(
       `INSERT OR IGNORE INTO episode_takes SELECT j.id,l.episode,l.line,json_extract(j.args,'$.text'),'',j.created FROM episode_lines l JOIN jobs j ON j.id=l.job;`,
     );
+    addLiveColumns(db);
+  }
+  /**
+   * DEV-44: a succeeded take of a line as the asset a live timeline plays (the same id, source and length
+   * `episodeProject` gives it), and the WAV to register as sync audio.
+   */
+  liveTake(id: string, lineId: string, takeId: string) {
+    const store = this.production.store,
+      ep = this.production.episode(id),
+      line = ep.lines.find(l => l.id === lineId);
+    if (!line) throw new Invalid('Episode line not found.', {code: 'line_not_found'});
+    const row = store.db
+        .query('SELECT text FROM episode_takes WHERE episode=? AND line=? AND job=?')
+        .get(id, lineId, takeId) as {text: string} | null,
+      job = store.job(takeId);
+    if (!row || job?.status !== 'succeeded')
+      throw new Invalid('Only a completed take from this episode line can be adopted.', {code: 'take_not_adoptable'});
+    const project = JSON.parse(job.result!).project as {duration: number; peaks: number[]};
+    return {
+      lineId,
+      takeId,
+      previous: line.jobId,
+      text: row.text || line.text,
+      asset: {
+        id: line.originalJobId !== takeId ? `${line.id}@${takeId}` : line.id,
+        src: `app:/data/${takeId}.wav`,
+        duration: project.duration,
+        bins: peakBins(project.peaks, project.duration),
+      },
+      path: join(store.dir, takeId + '.wav'),
+    };
+  }
+  /**
+   * DEV-44: the live timeline decides which take each line plays. Every line whose clip (the clip with the line's
+   * id) plays a succeeded take of that line now uses it: the take counter goes up once per changed line, and each
+   * change is recorded like an adoption. Split pieces and removed lines keep their production default.
+   * Returns the lines that changed.
+   */
+  followLive(id: string, project: Project, by?: Adopter) {
+    const store = this.production.store,
+      db = store.db;
+    return db.transaction(() => {
+      const lines = new Map(
+          (db.query('SELECT line,job FROM episode_lines WHERE episode=?').all(id) as {line: string; job: string}[]).map(
+            r => [r.line, r.job],
+          ),
+        ),
+        owners = new Map(
+          (db.query('SELECT job,line FROM episode_takes WHERE episode=?').all(id) as {job: string; line: string}[]).map(
+            r => [r.job, r.line],
+          ),
+        ),
+        sources = new Map(project.assets.map(a => [a.id, a.src])),
+        changed: {lineId: string; previous: string; adopted: string}[] = [];
+      let revision = this.revision(id);
+      for (const clip of project.segments) {
+        const match = /^app:\/data\/([a-f0-9-]{36})\.wav$/i.exec(sources.get(clip.assetId) ?? ''),
+          job = match?.[1];
+        if (!job || owners.get(job) !== clip.id) continue;
+        const current = lines.get(clip.id);
+        if (current === undefined || current === job || store.job(job)?.status !== 'succeeded') continue;
+        revision++;
+        db.query('UPDATE episode_lines SET job=? WHERE episode=? AND line=?').run(job, id, clip.id);
+        db.query('INSERT INTO take_adoptions(episode,line,previous,adopted,created,revision) VALUES (?,?,?,?,?,?)').run(
+          id,
+          clip.id,
+          current,
+          job,
+          Date.now(),
+          revision,
+        );
+        if (by?.kind === 'agent')
+          db.query('INSERT INTO agent_activity(episode,kind,target,data,created) VALUES (?,?,?,?,?)').run(
+            id,
+            'take_adopted',
+            job,
+            JSON.stringify({lineId: clip.id, previous: current, adopted: job, by}),
+            Date.now(),
+          );
+        lines.set(clip.id, job);
+        changed.push({lineId: clip.id, previous: current, adopted: job});
+      }
+      if (changed.length) {
+        db.query('INSERT OR REPLACE INTO episode_audio_revisions VALUES (?,?)').run(id, revision);
+        store.event(id, 'take_adopted');
+      }
+      return changed;
+    })();
   }
   revision(id: string): number {
     return (
@@ -714,15 +811,23 @@ export class Takes {
         throw new Error('Only a completed take from this episode line can be adopted.');
       if (line.jobId === input.takeId) return this.list(id, input.lineId, 0);
       const revision = this.revision(id);
-      if (revision !== input.expectedAudioRevision)
+      // DEV-44: the counter moves with every line's take (other lines, live edits), so the guard is per line:
+      // refused only when this line's take changed after the counter the caller read.
+      if (
+        input.expectedAudioRevision > revision ||
+        (revision !== input.expectedAudioRevision &&
+          store.db
+            .query('SELECT 1 FROM take_adoptions WHERE episode=? AND line=? AND (revision IS NULL OR revision>?)')
+            .get(id, input.lineId, input.expectedAudioRevision))
+      )
         throw new Error(
           'Take conflict: another agent or device changed the cloud choice. Refresh and compare before publishing. Your local edits are unchanged.',
         );
       store.db.query('UPDATE episode_lines SET job=? WHERE episode=? AND line=?').run(input.takeId, id, input.lineId);
       store.db.query('INSERT OR REPLACE INTO episode_audio_revisions VALUES (?,?)').run(id, revision + 1);
       store.db
-        .query('INSERT INTO take_adoptions(episode,line,previous,adopted,created) VALUES (?,?,?,?,?)')
-        .run(id, input.lineId, line.jobId, input.takeId, Date.now());
+        .query('INSERT INTO take_adoptions(episode,line,previous,adopted,created,revision) VALUES (?,?,?,?,?,?)')
+        .run(id, input.lineId, line.jobId, input.takeId, Date.now(), revision + 1);
       store.event(id, 'take_adopted');
       if (by)
         store.db

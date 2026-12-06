@@ -9,7 +9,7 @@ import {makeProject, openDocument} from '../studio/model';
 import {packDocument} from '../studio/document-codec';
 import {emptyReview} from '../studio/review';
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-test('real HTTP audio upload; a connection without automatic apply leaves publication under owner control', async () => {
+test('real HTTP audio upload; a connection without automatic apply is refused; with it, edits land on live', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sync-api-')),
     app = createService({dir, token: 'sync-owner-only'}),
     server = Bun.serve({port: 0, fetch: app.fetch}),
@@ -66,7 +66,7 @@ test('real HTTP audio upload; a connection without automatic apply leaves public
     expect(published.status).toBe(200);
     const base = await published.json();
     expect(base.published).toBe(true);
-    // Automatic apply is on by default (agent-edits.test.ts); this connection has it off, so edits wait.
+    // Automatic apply is on by default (agent-edits.test.ts); this connection has it off, so it may not edit live.
     const agent = app.agentTokens.issue({
       label: 'Cloud editor',
       scopes: ['read', 'propose'],
@@ -83,7 +83,7 @@ test('real HTTP audio upload; a connection without automatic apply leaves public
     expect(names).not.toContain('publish_sync_archive');
     expect(names).not.toContain('choose_sync_branch');
     expect(names).not.toContain('begin_sync_audio_upload');
-    const tool = await client.callTool({
+    const quieter = {
       name: 'propose_sync_edits',
       arguments: {
         baseVersion: base.version,
@@ -92,13 +92,17 @@ test('real HTTP audio upload; a connection without automatic apply leaves public
         device: crypto.randomUUID(),
         operations: [{kind: 'gain', clip: '1', gain: 0.6}],
       },
-    });
+    };
+    const refused = (await client.callTool(quieter)) as any;
+    expect([refused.isError, refused.structuredContent.code]).toEqual([true, 'connection_not_live_writer']);
+    expect(app.sync.versions.head(ep.id)).toBe(base.version);
+    app.agentTokens.setAutoApply(agent.connection.id, true);
+    const tool = await client.callTool(quieter);
     expect(tool.isError).not.toBe(true);
     const proposed = tool.structuredContent as any;
-    expect(proposed.retained).toBe(true);
-    expect(proposed.published).toBe(false);
-    expect(proposed.state).toBe('waiting');
-    expect(app.sync.versions.head(ep.id)).toBe(base.version);
+    expect(proposed.published).toBe(true);
+    expect(proposed.state).toBe('applied');
+    expect(app.sync.versions.head(ep.id)).toBe(proposed.version);
     expect(app.sync.versions.get(proposed.version).device).toBe(agent.connection.id);
     const replay = await client.callTool({
       name: 'propose_sync_edits',
@@ -135,7 +139,10 @@ test('real HTTP audio upload; a connection without automatic apply leaves public
       [1, 2],
     ]);
     expect(cutClips.map((c: any) => c.end).slice(0, 2)).toEqual([1, expect.closeTo(3.936, 2)]);
-    expect(app.sync.versions.head(ep.id)).toBe(base.version);
+    // Built on the base, replayed on live: Maya's quieter gain stays.
+    const live = cut.structuredContent.version;
+    expect(app.sync.versions.head(ep.id)).toBe(live);
+    expect(cutClips[0].gain).toBe(0.6);
     const readable = await client.callTool({
       name: 'get_sync_version',
       arguments: {version: proposed.version, limit: 1},
@@ -159,7 +166,7 @@ test('real HTTP audio upload; a connection without automatic apply leaves public
     })) as any;
     expect(foreign.structuredContent.code).toBe('invalid_cursor');
     const versions = (await client.callTool({name: 'list_sync_versions', arguments: {episode: ep.id}})) as any;
-    expect(versions.structuredContent.head).toBe(base.version);
+    expect(versions.structuredContent).toMatchObject({head: live, liveVersion: live});
     expect(versions.structuredContent.items.map((v: any) => v.version)).toContain(proposed.version);
     expect(versions.structuredContent.nextCursor).toBeNull();
     const shared = (await client.callTool({
@@ -173,7 +180,7 @@ test('real HTTP audio upload; a connection without automatic apply leaves public
       contextId: (readable.structuredContent as any).context,
     });
     const head = (await client.callTool({name: 'create_episode_context', arguments: {episodeId: ep.id}})) as any;
-    expect(head.structuredContent).toMatchObject({source: 'published-head', version: base.version});
+    expect(head.structuredContent).toMatchObject({source: 'published-head', version: live});
     const download = await fetch(origin + `/v1/sync/audio/${hash}/parts/0`, {
       headers: {Authorization: 'Bearer ' + agent.token},
     });
@@ -192,11 +199,14 @@ test('real HTTP audio upload; a connection without automatic apply leaves public
         device: request.device,
         requestKey: 'choose',
         wanted: proposed.version,
-        expectedHead: base.version,
+        expectedHead: live,
       }),
     });
     expect(selected.status).toBe(200);
-    expect((await selected.json()).published).toBe(true);
+    // DEV-44: choose restores the chosen timeline on top of live (the cut undone), never a jump back.
+    const chosen = await selected.json();
+    expect(chosen).toMatchObject({published: true, changed: true});
+    expect(app.sync.versions.get(app.sync.versions.head(ep.id)!).base).toBe(live);
     expect(app.store.used()).toBe(0);
     expect(app.providerJournal.used('openai')).toBe(0);
   } finally {

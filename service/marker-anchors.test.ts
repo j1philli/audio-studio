@@ -82,22 +82,22 @@ test('a timing edit on the anchor line moves the marker; a removed line keeps it
   const f = await markedFixture(cleanups),
     line2 = f.project(f.seed).segments.find(s => s.id === '2')!;
   // Line 2 a second later: the break after it follows; the chapter at line 3 stays.
-  const later = f.propose(f.seed, 'line-2-later', [
+  const later = await f.propose(f.seed, 'line-2-later', [
     {kind: 'timing', clip: '2', start: line2.start + 1, sourceStart: line2.sourceStart, sourceEnd: line2.sourceEnd},
   ]);
   expect(later.state).toBe('applied');
   expect([at(f.project(f.head()), 'ad-1'), at(f.project(f.head()), 'chapter-1')]).toEqual([12.506, 11.756]);
   // An explicit move is kept (the middle of the pause after line 1, now 4.936–6.436), and the break then follows
   // its new line.
-  f.propose(f.head(), 'after-1', [{kind: 'marker', id: 'ad-1', afterLine: 1}]);
+  await f.propose(f.head(), 'after-1', [{kind: 'marker', id: 'ad-1', afterLine: 1}]);
   expect(at(f.project(f.head()), 'ad-1')).toBe(5.686);
   const line1 = f.project(f.head()).segments.find(s => s.id === '1')!;
-  f.propose(f.head(), 'trim-1', [
+  await f.propose(f.head(), 'trim-1', [
     {kind: 'timing', clip: '1', start: 0, sourceStart: line1.sourceStart, sourceEnd: line1.sourceEnd - 1},
   ]);
   expect(at(f.project(f.head()), 'ad-1')).toBe(4.686);
   // Remove line 1: the break keeps 4.686 and the reply names it.
-  const removed = f.propose(f.head(), 'remove-1', [{kind: 'remove', clip: '1'}]);
+  const removed = await f.propose(f.head(), 'remove-1', [{kind: 'remove', clip: '1'}]);
   expect(removed.markersUnresolved).toEqual(['ad-1']);
   expect(at(f.project(f.head()), 'ad-1')).toBe(4.686);
 });
@@ -153,12 +153,12 @@ test('backfill repairs a head whose markers were left behind, from the generatio
   expect(f.app.sync.versions.get(f.head()).label).toBe('Ad breaks and chapters follow their lines');
   // Anchored now: the next edit moves them with their lines.
   const line2 = repaired.segments.find(s => s.id === '2')!;
-  f.propose(f.head(), 'line-2', [
+  await f.propose(f.head(), 'line-2', [
     {kind: 'timing', clip: '2', start: line2.start + 1, sourceStart: line2.sourceStart, sourceEnd: line2.sourceEnd},
   ]);
   expect(at(f.project(f.head()), 'ad-1')).toBe(14.506);
   // Again on the repaired head: nothing to repair. A head whose anchor line is gone is reported.
   expect(f.app.sync.backfillMarkers(f.ep.id, generation).markersRepaired).toEqual([]);
-  f.propose(f.head(), 'drop-2', [{kind: 'remove', clip: '2'}]);
+  await f.propose(f.head(), 'drop-2', [{kind: 'remove', clip: '2'}]);
   expect(f.app.sync.backfillMarkers(f.ep.id, generation).markersUnresolved).toEqual(['ad-1']);
 });

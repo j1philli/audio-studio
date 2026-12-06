@@ -192,14 +192,20 @@ export class CloudVersions {
       })
       .immediate();
   }
+  /**
+   * DEV-44: `published` means "in the live episode": live itself or one of its ancestors (an edit the service
+   * merged onto live, then live moved on). Installed apps read it after publish, a same-key retry and /resolve;
+   * a false would open Compare for work that is already live.
+   */
   result(version: string) {
     const row = this.meta(version),
-      head = this.head(row.episode);
+      head = this.head(row.episode),
+      inLive = head === version || (head !== null && this.isAncestor(version, head));
     return {
       version,
       head,
-      published: head === version,
-      conflict: head !== version,
+      published: inLive,
+      conflict: !inLive,
       retained: true,
       created: row.created,
     };

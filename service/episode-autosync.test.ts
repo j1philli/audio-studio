@@ -157,7 +157,7 @@ test('agent edits applied on the service reach every device through the same aut
       issued = f.app.agentTokens.issue({label: 'Grokbot', scopes: ['propose'], days: 1}),
       grok = f.app.agentTokens.verify(issued.token)!;
     // Built on the head: the head moves to it and both devices take it.
-    const first = f.app.sync.proposeEdits(
+    const first = (await f.app.sync.proposeEdits(
       {
         baseVersion: f.head()!,
         requestKey: 'eli',
@@ -165,7 +165,7 @@ test('agent edits applied on the service reach every device through the same aut
         operations: [{kind: 'gain', clip: '2', gain: 0.7}],
       },
       grok,
-    ) as any;
+    )) as any;
     expect(first.state).toBe('applied');
     expect(await auto(phone)).toMatchObject({ok: true, action: 'updated'});
     expect(await auto(mac)).toMatchObject({ok: true, action: 'updated'});
@@ -175,7 +175,7 @@ test('agent edits applied on the service reach every device through the same aut
     // The phone edits and shares; the agent's next edit is on the head it read before that, so it merges.
     expect((await phone.call('setGain', [f.source, '1', 0.4])).ok).toBe(true);
     expect(await auto(phone)).toMatchObject({ok: true, action: 'shared'});
-    const second = f.app.sync.proposeEdits(
+    const second = (await f.app.sync.proposeEdits(
       {
         baseVersion: first.version,
         requestKey: 'maya',
@@ -183,7 +183,7 @@ test('agent edits applied on the service reach every device through the same aut
         operations: [{kind: 'gain', clip: '3', gain: 0.2}],
       },
       grok,
-    ) as any;
+    )) as any;
     expect(second.state).toBe('applied');
     expect(f.head()).toBe(second.appliedAs);
     expect(await auto(mac)).toMatchObject({ok: true, action: 'updated'});

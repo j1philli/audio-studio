@@ -2,7 +2,11 @@
 import {join} from 'node:path';
 import {z} from 'zod';
 import {CloudVersions} from './sync';
-import {AgentEdits} from './sync-edits';
+import {AgentEdits, type Author, type LiveKind} from './sync-edits';
+import type {Overwrite} from '../studio/sync-merge';
+import {snapshotRecordings, type CloudSnapshot} from '../studio/sync-format';
+import {replaceTake} from '../studio/model';
+import type {Adopter} from './takes';
 import {AudioStore, CHUNK} from './sync-audio';
 import {runMedia} from './media';
 import type {Store} from './store';
@@ -33,7 +37,7 @@ import {assets} from './env';
 import {Conflict, DomainError, Forbidden, Invalid, NotFound} from './errors';
 import {incompleteEpisode} from './credit-plan';
 import {adPolicy, versionAdSpacing} from './ad-segments';
-import {newRequestId} from './log';
+import {log, newRequestId} from './log';
 import {errorResponse, readJson} from './http/respond';
 import {
   cursorArg,
@@ -101,7 +105,48 @@ export class SyncApi {
       device => (typeof device === 'string' ? (store.get<string>('sync.device-name:' + device) ?? null) : null),
       Date.now,
       (episode, base, project) => this.anchors.settle(episode, base, project).project,
+      move => this.onLive(move),
     );
+  }
+  /**
+   * DEV-44: every live move is stamped in history (cloud_branch_state.live_*) and the live timeline decides each
+   * line's take (Takes.followLive), right after the move, in the same turn.
+   */
+  private onLive(move: {
+    episode: string;
+    version: string;
+    previous: string | null;
+    kind: LiveKind;
+    overwrote: Overwrite[];
+    by?: Adopter;
+  }) {
+    this.edits.recordPublication(move.version, true);
+    this.store.db
+      .query(
+        'UPDATE cloud_branch_state SET live_at=?,live_previous=?,live_kind=?,overwrote=? WHERE version=? AND live_at IS NULL',
+      )
+      .run(Date.now(), move.previous, move.kind, JSON.stringify(move.overwrote), move.version);
+    try {
+      this.production.takes.followLive(
+        move.episode,
+        currentProject(openDocument(this.versions.get(move.version).snapshot.document)),
+        move.by,
+      );
+    } catch {
+      // The take projection is reconciled again on the next live move; a stamp never fails an edit.
+    }
+  }
+  /** Stamps the current live version when a path outside this service's writers moved it (or a rollback did). */
+  private stampLive(episode: string) {
+    const head = this.versions.head(episode);
+    if (!head) return null;
+    this.edits.recordPublication(head, true);
+    const row = this.store.db.query('SELECT live_at FROM cloud_branch_state WHERE version=?').get(head) as {
+      live_at: number | null;
+    } | null;
+    if (row && row.live_at === null)
+      this.onLive({episode, version: head, previous: this.versions.get(head).base, kind: 'legacy', overwrote: []});
+    return head;
   }
   context(version: string) {
     const known = this.store.get<string>('sync.context:' + version);
@@ -163,11 +208,25 @@ export class SyncApi {
   }
   /** `deviceName`: the paired device that sent it, remembered as the author name of its sync device. */
   publish(value: unknown, owner: boolean, deviceName?: string) {
-    const result = this.versions.publish(value, owner),
+    const before = this.versions.head(
+        typeof (value as {episode?: unknown})?.episode === 'string' ? (value as {episode: string}).episode : '',
+      ),
+      result = this.versions.publish(value, owner),
       device = (value as {device?: unknown})?.device;
     if (deviceName && typeof device === 'string') this.store.set('sync.device-name:' + device, deviceName);
+    const episode = this.versions.episodeOf(result.version);
     this.edits.recordPublication(result.version, result.published);
-    if (result.published) this.followMarkers(result.version);
+    if (result.published && result.head === result.version && before !== result.version) {
+      this.onLive({episode, version: result.version, previous: before, kind: 'edit', overwrote: []});
+      this.followMarkers(result.version);
+    }
+    // DEV-44: a publication on an older base lands on live (studio/sync-merge.ts mergeOntoLive) instead of waiting
+    // beside it. `/retain` (owner=false: transcription pins a recording) never does. A merge that would break the
+    // layout, or a copy that shares no version with live, stays for comparison as before.
+    if (owner && !result.published && this.versions.head(episode)) {
+      const landed = this.edits.applyOne(episode, result.version);
+      if (landed.outcome !== 'conflict') return this.withContext(this.versions.result(result.version));
+    }
     return this.withContext(result);
   }
   /**
@@ -217,6 +276,8 @@ export class SyncApi {
       true,
     );
     this.edits.recordPublication(result.version, result.published);
+    if (result.published)
+      this.onLive({episode: v.episode, version: result.version, previous: version, kind: 'markers', overwrote: []});
   }
   /**
    * Round 6: anchors for an episode's markers from its generation's layout, where the line before each marker
@@ -269,16 +330,68 @@ export class SyncApi {
           true,
         );
       this.edits.recordPublication(result.version, result.published);
-      if (result.published) version = result.version;
+      if (result.published) {
+        this.onLive({episode, version: result.version, previous: head, kind: 'markers', overwrote: []});
+        version = result.version;
+      }
     }
     this.anchors.write(episode, version, repaired, anchors);
     return {markersRepaired: moved, markersUnresolved: unresolved};
   }
+  /**
+   * DEV-44: the owner's branch choice is a restore: the chosen version becomes live on top of live (a fast-forward
+   * when it already builds on live), never a jump back to an older id.
+   */
   choose(value: unknown) {
-    const expected = (value as {expectedHead?: string | null})?.expectedHead ?? null,
-      result = this.versions.choose(value);
-    this.edits.recordChoice(result.version, expected);
-    return this.withContext(result);
+    const v = z
+      .object({
+        episode: uuid,
+        device: uuid,
+        requestKey: z.string().min(1).max(160),
+        wanted: hash,
+        expectedHead: hash.nullable(),
+      })
+      .strict()
+      .parse(value);
+    const restored = this.restore(
+      v.episode,
+      {
+        device: v.device,
+        requestKey: v.requestKey,
+        version: v.wanted,
+        mode: 'replace',
+        expectedLiveVersion: v.expectedHead,
+      },
+      {kind: 'owner', id: v.device, name: this.store.get<string>('sync.device-name:' + v.device) ?? null},
+    );
+    const live = restored.liveVersion ?? v.wanted;
+    return this.withContext({...this.versions.result(live), ...restored, version: live});
+  }
+  /** DEV-44: restore_episode_version (owner, or an agent within its scope). */
+  restore(episode: string, input: Record<string, unknown>, by: Author) {
+    const value = input as {version?: string; mode?: string; device?: string; requestKey?: string};
+    // A fast-forward (the version already builds on live, e.g. a newer generation) moves live to it as is.
+    const head = this.versions.head(episode);
+    if (
+      (value.mode ?? 'replace') === 'replace' &&
+      typeof value.version === 'string' &&
+      head &&
+      value.version !== head &&
+      /^[a-f0-9]{64}$/.test(value.version) &&
+      this.versions.episodeOf(value.version) === episode &&
+      this.versions.isAncestor(head, value.version)
+    )
+      return this.edits.action(episode, value.device ?? '', value.requestKey ?? '', 'restore', input, () => {
+        const expected = (input as {expectedLiveVersion?: string | null}).expectedLiveVersion;
+        if (expected !== undefined && this.versions.head(episode) !== expected)
+          throw new Conflict('The episode changed since you looked. Refresh and try again.', {code: 'stale_head'});
+        if (!this.versions.moveHead(episode, head, value.version!))
+          throw new Conflict('The episode changed. Try again.');
+        this.edits.recordChoice(value.version!, head);
+        this.onLive({episode, version: value.version!, previous: head, kind: 'restore', overwrote: []});
+        return {changed: true, liveVersion: value.version!, version: value.version!, overwrote: [] as Overwrite[]};
+      });
+    return this.edits.restore(episode, input, by);
   }
   private withContext<T extends {version: string}>(result: T) {
     try {
@@ -301,26 +414,30 @@ export class SyncApi {
     if (!owner) this.production.assertAgentMayChange(episode);
     const generation = prepared.version;
     onHead?.(generation);
+    // DEV-44: adoption lands on live itself, so there is no rebased branch to build: the version to build on is
+    // live. `seed` stays the generation of the current takes, which installed apps opened from generated audio
+    // recognize as their first base (studio/sync-client.ts refreshSync).
+    const head = this.versions.head(episode) ?? generation;
+    return {
+      ...this.versions.result(head),
+      seed: generation,
+      ready: true,
+      context: this.context(head),
+      generation,
+      liveVersion: head,
+    };
+  }
+  /**
+   * DEV-44: the episode's live version, seeding it from the first generation when the episode is ready and has
+   * none yet (anyone may: an edit or adoption right after generate_episode needs no prepare first). Null while
+   * the episode is not ready (failed or partial lines).
+   */
+  async ensureLive(episode: string) {
     const head = this.versions.head(episode);
-    if (!head || head === generation || this.versions.isAncestor(head, generation)) return {...prepared, generation};
-    const rebased = this.edits.rebasedOnHead(head, generation);
-    if (rebased === null) return {...prepared, generation};
-    if (rebased === 'unchanged')
-      return {...this.versions.result(head), seed: head, ready: true, context: this.context(head), generation};
-    const result = this.versions.publish(
-      {
-        episode,
-        device: this.device,
-        requestKey: `server-sync:rebase:${generation}:${head}`,
-        base: head,
-        snapshot: rebased.snapshot,
-        label: rebased.label,
-      },
-      false,
-      true,
-    );
-    this.edits.recordPublication(result.version, result.published);
-    return {...result, seed: result.version, ready: true, context: this.context(result.version), generation};
+    if (head) return head;
+    if (this.production.episode(episode).status !== 'ready_for_review') return null;
+    await this.prepareGeneration(episode, true);
+    return this.versions.head(episode);
   }
   private async prepareGeneration(episode: string, owner: boolean) {
     // The generated layout's music levels come from measured loudness: measure anything still missing first.
@@ -375,11 +492,13 @@ export class SyncApi {
         snapshot,
         label: `Generated performances ${ep.audioRevision + 1}`,
       },
-      owner && this.versions.head(episode) === null,
+      this.versions.head(episode) === null,
       true,
     );
     this.store.set(`sync.generation:${episode}:${ep.audioRevision}`, result.version);
     this.edits.recordPublication(result.version, result.published);
+    if (result.published && result.head === result.version)
+      this.onLive({episode, version: result.version, previous: null, kind: 'generation', overwrote: []});
     return {...result, seed: result.version, ready: true, context: this.context(result.version)};
   }
   /** Round 6: a version's markers and its ad-break spacing, measured on that version (the head that ships). */
@@ -402,7 +521,8 @@ export class SyncApi {
     return {
       ...result,
       ...(markers ?? {markersRepaired: [], markersUnresolved: []}),
-      ...this.adSpacingOn(episode, currentProject(openDocument(this.versions.get(result.seed).snapshot.document))),
+      // DEV-44: measured on the version to build on (live), not the generation it was seeded from.
+      ...this.adSpacingOn(episode, currentProject(openDocument(this.versions.get(result.version).snapshot.document))),
     };
   }
   /** Versions with their author (agent connection label, paired device name, or the service) and edit state. */
@@ -492,48 +612,345 @@ export class SyncApi {
         : null,
     };
   }
+  /** DEV-44: the episode an MCP edit targets (episodeId, baseVersion or both, which must agree). */
+  targetEpisode(episodeId: string | undefined, version: string | undefined) {
+    if (!episodeId && !version)
+      throw new Invalid('Pass episodeId (or a version of the episode).', {code: 'missing_episode'});
+    const fromVersion = version ? this.versions.episodeOf(version) : undefined;
+    if (episodeId && fromVersion && episodeId !== fromVersion)
+      throw new Invalid('This version belongs to another episode.', {code: 'wrong_episode'});
+    return (episodeId ?? fromVersion)!;
+  }
+  /** DEV-44: a connection the owner set not to apply edits automatically may not change the live episode. */
+  assertLiveWriter(principal: AgentPrincipal | null) {
+    if (principal && principal.autoApply === false)
+      throw new Forbidden(
+        'This connection may not change the live episode: the owner turned off “Apply edits automatically” for it. Ask the owner to turn it on (Settings › Agents) or edit through another connection.',
+        {code: 'connection_not_live_writer'},
+      );
+  }
+  /** DEV-44: who an MCP caller is in history: its agent connection, else the owner (an owner client's device). */
+  author(c: {owner: boolean; principal?: AgentPrincipal | null}, device?: string): Author & {id: string} {
+    if (!c.owner && c.principal) return {kind: 'agent', id: c.principal.id, name: c.principal.label};
+    return {kind: 'owner', id: device ?? this.device, name: null};
+  }
   /**
-   * A cloud branch from explicit edit operations. Agents are their own device. An agent connection that applies
-   * edits automatically (the default) moves the head at once: a fast-forward, or a clean server merge over newer
-   * edits; an overlap stays waiting for the owner. Owner MCP clients' branches wait for the owner to apply.
+   * DEV-44: an edit from explicit operations lands on the live episode at once, for every caller (agent or owner
+   * MCP client). The operations are replayed on the current live version, so they set what they say even when
+   * live moved after `baseVersion` (absolute values: the newer edit wins; `overwrote` lists clips someone else
+   * changed since that base). An operation on a clip live no longer has is refused; nothing waits.
+   * Retry-safe on requestKey (the first reply is returned).
    */
-  proposeEdits(
-    v: {baseVersion: string; requestKey: string; device?: string; label: string; operations: unknown},
+  async proposeEdits(
+    v: {
+      baseVersion?: string;
+      episodeId?: string;
+      requestKey: string;
+      device?: string;
+      label: string;
+      operations: unknown;
+    },
     principal: AgentPrincipal | null,
   ) {
-    const branch = this.versions.get(v.baseVersion),
-      doc = openDocument(branch.snapshot.document),
-      p = currentProject(doc),
+    const episode = this.targetEpisode(v.episodeId, v.baseVersion),
       device = principal?.id ?? v.device;
     if (!device) throw new Invalid('Owner MCP clients must persist and provide a device UUID.');
-    // DEV-43: match_music_levels calls this after awaiting measurements; an archive made meanwhile wins.
-    if (principal) this.production.assertAgentMayChange(branch.episode);
-    const settled = this.anchors.settle(branch.episode, p, this.applyOperations(p, v.label, v.operations)),
+    this.assertLiveWriter(principal);
+    if (principal) this.production.assertAgentMayChange(episode);
+    // A request made before DEV-44 (a version under this key, no recorded reply) reports what became of it.
+    const legacy = this.versions.request(episode, device, v.requestKey);
+    if (legacy && !this.edits.hasAction(episode, device, v.requestKey, 'propose'))
+      return this.withContext({...legacy, ...this.edits.view(legacy.version), liveVersion: legacy.head, overwrote: []});
+    if (!this.versions.head(episode)) await this.ensureLive(episode);
+    // DEV-43: match_music_levels and the seed above await; an archive made meanwhile wins.
+    if (principal) this.production.assertAgentMayChange(episode);
+    const input = {episode, baseVersion: v.baseVersion ?? null, label: v.label, operations: v.operations};
+    const reply = this.edits.action(episode, device, v.requestKey, 'propose', input, () =>
+      this.landOperations(episode, device, v, principal),
+    );
+    return this.withContext(reply);
+  }
+  private landOperations(
+    episode: string,
+    device: string,
+    v: {baseVersion?: string; requestKey: string; label: string; operations: unknown},
+    principal: AgentPrincipal | null,
+  ) {
+    const head = this.versions.head(episode);
+    if (!head)
+      throw (
+        incompleteEpisode(this.production.episode(episode)) ??
+        new Conflict('This episode has no live version yet: it is not ready. Generate it first.', {code: 'not_ready'})
+      );
+    const branch = this.versions.get(head),
+      doc = openDocument(branch.snapshot.document),
+      p = currentProject(doc),
+      moved = !!v.baseVersion && v.baseVersion !== head;
+    let next: Project;
+    try {
+      next = this.applyOperations(p, v.label, v.operations);
+    } catch (error) {
+      if (moved && error instanceof Error && !(error instanceof DomainError))
+        throw new Invalid(
+          `${error.message} Live changed after your baseVersion; read the live version (list_sync_versions liveVersion) and try again.`,
+          {status: 422, code: 'clip_not_in_live'},
+        );
+      throw error;
+    }
+    const settled = this.anchors.settle(episode, p, next),
       after = commit(doc, settled.project, v.label);
     if (after === doc) throw new Invalid('These operations make no change.', {status: 422, code: 'no_change'});
+    // Clips this edit changed that someone else changed after the caller's base: the newer edit (this one) wins.
+    const overwrote: Overwrite[] = [];
+    if (moved) {
+      const base = new Map(
+          currentProject(openDocument(this.versions.get(v.baseVersion!).snapshot.document)).segments.map(c => [
+            c.id,
+            JSON.stringify(c),
+          ]),
+        ),
+        live = new Map(p.segments.map(c => [c.id, JSON.stringify(c)]));
+      for (const c of settled.project.segments)
+        if (
+          live.has(c.id) &&
+          live.get(c.id) !== JSON.stringify(c) &&
+          base.has(c.id) &&
+          base.get(c.id) !== live.get(c.id)
+        )
+          overwrote.push({clip: c.id, group: 'edited since your base'});
+    }
     const published = this.versions.publish(
-        {
-          episode: branch.episode,
-          device,
-          requestKey: v.requestKey,
-          base: v.baseVersion,
-          label: v.label,
-          snapshot: {...branch.snapshot, document: packDocument(after)},
-        },
-        false,
-      ),
-      edit = this.edits.propose(published.version, !!principal && principal.autoApply !== false),
-      head = this.versions.head(branch.episode);
-    return this.withContext({
+      {
+        episode,
+        device,
+        requestKey: v.requestKey,
+        base: head,
+        label: v.label,
+        snapshot: {...branch.snapshot, document: packDocument(after)},
+      },
+      true,
+    );
+    if (!published.published) throw new Conflict('The episode changed while this edit landed. Try again.');
+    this.edits.recordPublication(published.version, true);
+    this.edits.supersede(published.version);
+    this.onLive({episode, version: published.version, previous: head, kind: 'edit', overwrote});
+    return {
       ...published,
-      head,
-      published: head === published.version,
-      conflict: edit.state === 'waiting',
-      ...edit,
-      message: proposalMessage(edit.state, principal ? principal.autoApply !== false : null, 'reason' in edit),
+      head: published.version,
+      liveVersion: published.version,
+      published: true,
+      conflict: false,
+      ...this.edits.view(published.version),
+      overwrote,
+      ...(moved ? {rebased: true} : {}),
+      message: `Applied: this is now the live episode${principal ? '' : ''}, on every device. The owner can revert it. Build your next edit on liveVersion.`,
       // Round 6: markers whose line this edit removed keep their last time.
       ...(settled.unresolved.length ? {markersUnresolved: settled.unresolved} : {}),
+    };
+  }
+  /**
+   * DEV-44: adopt_line_take over MCP: each take goes onto its line's clip in the live timeline (the app's own
+   * replaceTake, rippling what follows; markers follow their lines), as one live version for the whole batch,
+   * and the line's take follows live. An episode with no live version yet (failed or partial lines) adopts in
+   * production only, as before (liveVersion null). Retry-safe on requestKey.
+   */
+  async adoptOnLive(
+    episode: string,
+    adoptions: {lineId: string; takeId: string; expectedTakeId?: string}[],
+    requestKey: string | undefined,
+    by: Adopter,
+  ) {
+    const takes = this.production.takes,
+      candidates = adoptions.map(a => ({
+        ...takes.liveTake(episode, a.lineId, a.takeId),
+        expectedTakeId: a.expectedTakeId,
+      }));
+    // Live seeded on demand (an adoption right after generate_episode). When it cannot be (a recording the sync
+    // store cannot read), the take is adopted in production as before DEV-44; the seed made later carries it.
+    let head: string | null;
+    try {
+      head = await this.ensureLive(episode);
+    } catch (error) {
+      if (this.versions.head(episode)) throw error;
+      log.warn('Live could not be seeded for an adoption; adopting in production only.', {episode, err: error});
+      head = null;
+    }
+    if (by.kind === 'agent') this.production.assertAgentMayChange(episode);
+    if (!head) {
+      for (const c of candidates)
+        takes.adopt(episode, {lineId: c.lineId, takeId: c.takeId, expectedAudioRevision: takes.revision(episode)}, by);
+      return {
+        liveVersion: null,
+        version: null,
+        changed: candidates.map(c => c.lineId),
+        audioRevision: takes.revision(episode),
+      };
+    }
+    // Register each take's audio as sync audio first (async hashing), outside any transaction.
+    const media = new Map<string, CloudSnapshot['media'][number]>();
+    for (const c of candidates) {
+      const file = await this.audio.registerFile(c.path, c.asset.duration);
+      media.set(c.asset.src, {src: c.asset.src, hash: file.hash, bytes: file.bytes, duration: file.duration});
+    }
+    if (by.kind === 'agent') this.production.assertAgentMayChange(episode);
+    const device = by.kind === 'agent' ? by.id : this.device,
+      key = requestKey ?? 'adopt:' + crypto.randomUUID(),
+      input = {adoptions};
+    return this.edits.action(episode, device, key, 'adopt', input, () => {
+      const live = this.versions.head(episode)!,
+        branch = this.versions.get(live),
+        doc = openDocument(branch.snapshot.document);
+      let project = currentProject(doc);
+      const changed: string[] = [],
+        unchanged: string[] = [];
+      for (const c of candidates) {
+        const clip = project.segments.find(s => s.id === c.lineId);
+        if (!clip)
+          throw new Invalid(`Line ${c.lineId} is not in the live episode (it was removed). Nothing was adopted.`, {
+            status: 422,
+            code: 'line_not_in_live',
+          });
+        const playing = project.assets.find(a => a.id === clip.assetId)?.src;
+        if (c.expectedTakeId && playing !== `app:/data/${c.expectedTakeId}.wav`)
+          throw new Conflict(`Line ${c.lineId} changed take since you read it. Nothing was adopted.`, {
+            code: 'take_changed',
+          });
+        if (playing === c.asset.src) {
+          unchanged.push(c.lineId);
+          continue;
+        }
+        try {
+          project = replaceTake(project, c.lineId, c.asset, 0, c.asset.duration, c.text, true);
+        } catch (error) {
+          throw new Invalid(`Line ${c.lineId}: ${(error as Error).message} Nothing was adopted.`, {
+            status: 422,
+            code: 'line_split',
+          });
+        }
+        changed.push(c.lineId);
+      }
+      if (!changed.length)
+        return {liveVersion: live, version: null, changed, unchanged, audioRevision: takes.revision(episode)};
+      const label = (changed.length === 1 ? `Adopt take on line ${changed[0]}` : `Adopt ${changed.length} takes`).slice(
+          0,
+          160,
+        ),
+        settled = this.anchors.settle(episode, currentProject(doc), project),
+        after = commit(doc, settled.project, label),
+        all = new Map([...branch.snapshot.media.map(m => [m.src, m] as const), ...media]),
+        review = branch.snapshot.review,
+        snapshot = {
+          ...branch.snapshot,
+          document: packDocument(after),
+          media: snapshotRecordings(after, review).map(n => {
+            const m = all.get(n.src);
+            if (!m) throw new Error('A recording needed by the adopted version is missing.');
+            return m;
+          }),
+        },
+        published = this.versions.publish(
+          {episode, device, requestKey: 'adopt:' + key, base: live, label, snapshot},
+          true,
+          true,
+        );
+      if (!published.published) throw new Conflict('The episode changed while adopting. Try again.');
+      this.edits.recordPublication(published.version, true);
+      this.onLive({episode, version: published.version, previous: live, kind: 'adopt', overwrote: [], by});
+      return {
+        liveVersion: published.version,
+        version: published.version,
+        changed,
+        unchanged,
+        audioRevision: takes.revision(episode),
+        ...(settled.unresolved.length ? {markersUnresolved: settled.unresolved} : {}),
+      };
     });
+  }
+  /** DEV-44: get_episode / list_episodes fields: the live version, its last change, and versions not in live. */
+  liveSummary(episode: string) {
+    // The caller already resolved the episode; read the head directly (versions.head builds the whole episode).
+    const head =
+      (this.store.db.query('SELECT version FROM cloud_heads WHERE episode=?').get(episode) as {version: string} | null)
+        ?.version ?? null;
+    if (!head) return {liveVersion: null, liveUpdatedAt: null, liveUpdatedBy: null, asideVersions: 0};
+    const row = this.store.db
+        .query('SELECT author_kind,author_name,live_at FROM cloud_branch_state WHERE version=?')
+        .get(head) as {author_kind: string; author_name: string | null; live_at: number | null} | null,
+      graph = this.versions.graph(episode),
+      inLive = this.versions.ancestors(head, graph),
+      generations = new Set(this.versions.generations(episode).map(g => g.version)),
+      aside = [...graph.keys()].filter(v => !inLive.has(v) && !generations.has(v)).length;
+    return {
+      liveVersion: head,
+      liveUpdatedAt: row?.live_at ?? this.versions.get(head).created,
+      liveUpdatedBy: row ? {kind: row.author_kind, name: row.author_name} : null,
+      asideVersions: aside,
+    };
+  }
+  /**
+   * DEV-44: an episode's live history: every version that was live, newest first, with how it became live
+   * (edit, merge, adopt, restore, revert, …), who and what it overwrote; versions live before history was kept
+   * come from ancestry (kind null). `aside` lists versions not in live (device copies kept for comparison,
+   * legacy waiting edits), excluding the service's generation records.
+   */
+  liveHistory(episode: string, before = Number.MAX_SAFE_INTEGER) {
+    this.production.episode(episode);
+    const live = this.stampLive(episode);
+    this.edits.ensure(episode);
+    const graph = this.versions.graph(episode),
+      inLive = live ? this.versions.ancestors(live, graph) : new Set<string>(),
+      rows = this.store.db
+        .query(
+          `SELECT v.rowid AS sequence,v.id,v.device,v.base,v.created,v.label,s.author_kind,s.author_name,s.state,s.live_at,s.live_previous,s.live_kind,s.overwrote
+           FROM cloud_versions v LEFT JOIN cloud_branch_state s ON s.version=v.id WHERE v.episode=? ORDER BY v.rowid DESC`,
+        )
+        .all(episode) as {
+        sequence: number;
+        id: string;
+        base: string | null;
+        created: number;
+        label: string;
+        author_kind: string | null;
+        author_name: string | null;
+        state: string | null;
+        live_at: number | null;
+        live_previous: string | null;
+        live_kind: string | null;
+        overwrote: string | null;
+      }[],
+      generations = new Set(this.versions.generations(episode).map(g => g.version));
+    const entry = (r: (typeof rows)[number]) => ({
+      version: r.id,
+      label: r.label,
+      created: r.created,
+      author: {kind: r.author_kind ?? 'owner', name: r.author_name},
+      kind: r.live_kind,
+      liveAt: r.live_at,
+      previous: r.live_previous ?? r.base,
+      overwrote: r.overwrote ? (JSON.parse(r.overwrote) as Overwrite[]) : [],
+      isLive: r.id === live,
+    });
+    const history = rows
+        .filter(
+          r =>
+            inLive.has(r.id) &&
+            (r.live_at !== null || r.state === 'applied' || !generations.has(r.id) || r.id === live),
+        )
+        .sort((a, b) => (b.live_at ?? b.created) - (a.live_at ?? a.created) || b.sequence - a.sequence),
+      start = before === Number.MAX_SAFE_INTEGER ? 0 : Math.max(0, history.findIndex(r => r.sequence === before) + 1),
+      page = history.slice(start, start + 100);
+    return {
+      episodeId: episode,
+      liveVersion: live,
+      liveEditing: true,
+      items: page.map(entry),
+      hasMore: start + 100 < history.length,
+      next: page.at(-1)?.sequence ?? null,
+      aside: rows
+        .filter(r => !inLive.has(r.id) && !generations.has(r.id))
+        .slice(0, 100)
+        .map(r => ({...entry(r), state: r.state})),
+    };
   }
   /**
    * The operations of one proposal, in order: clip edits through the app's proposal kernel, marker edits
@@ -577,10 +994,21 @@ export class SyncApi {
    * the same `gain` operations as propose_sync_edits; returns the measurements either way.
    */
   async matchMusicLevels(
-    v: {versionId: string; requestKey: string; belowSpeechLU?: number; device?: string; label?: string},
+    v: {
+      versionId?: string;
+      episodeId?: string;
+      requestKey: string;
+      belowSpeechLU?: number;
+      device?: string;
+      label?: string;
+    },
     principal: AgentPrincipal | null,
   ) {
-    const branch = this.versions.get(v.versionId),
+    const episode = this.targetEpisode(v.episodeId, v.versionId);
+    this.assertLiveWriter(principal);
+    const versionId = v.versionId ?? (await this.ensureLive(episode));
+    if (!versionId) throw new Conflict('This episode has no live version yet: it is not ready.', {code: 'not_ready'});
+    const branch = this.versions.get(versionId),
       p = currentProject(openDocument(branch.snapshot.document)),
       ep = this.production.episode(branch.episode),
       below =
@@ -661,9 +1089,10 @@ export class SyncApi {
       if (Math.abs(level.gain - s.gain) > 1e-4) operations.push({kind: 'gain', clip: s.id, gain: level.gain});
     }
     const proposal = operations.length
-      ? this.proposeEdits(
+      ? await this.proposeEdits(
           {
-            baseVersion: v.versionId,
+            episodeId: episode,
+            baseVersion: versionId,
             requestKey: v.requestKey,
             ...(v.device ? {device: v.device} : {}),
             label: v.label ?? `Match music ${below} LU under speech`,
@@ -672,7 +1101,7 @@ export class SyncApi {
           principal,
         )
       : null;
-    return {versionId: v.versionId, speechLoudness: speech, belowSpeechLU: below, clips, operations, proposal};
+    return {versionId, speechLoudness: speech, belowSpeechLU: below, clips, operations, proposal};
   }
   async fetch(
     req: Request,
@@ -798,7 +1227,7 @@ export class SyncApi {
         return json({episode: ep.id, show: ep.show.id, revision: ep.show.revision, generated: false});
       }
       const episode =
-        /^\/v1\/sync\/episodes\/([a-f0-9-]{36})(?:\/(prepare|publish|retain|choose|ancestor|resolve|history|pending|apply|revert|dismiss))?$/.exec(
+        /^\/v1\/sync\/episodes\/([a-f0-9-]{36})(?:\/(prepare|publish|retain|choose|ancestor|resolve|history|pending|apply|revert|dismiss|live|restore))?$/.exec(
           path,
         );
       if (episode) {
@@ -813,6 +1242,22 @@ export class SyncApi {
             this.listVersions(id, url.searchParams.has('before') ? Number(url.searchParams.get('before')) : undefined),
           );
         if (episode[2] === 'pending' && req.method === 'GET') return json(this.edits.pending(id));
+        // DEV-44: live history on its own route; /history keeps its exact shape (installed apps parse it strictly).
+        if (episode[2] === 'live' && req.method === 'GET')
+          return json(
+            this.liveHistory(id, url.searchParams.has('before') ? Number(url.searchParams.get('before')) : undefined),
+          );
+        if (episode[2] === 'restore' && req.method === 'POST') {
+          const body = (await readJson(req)) as Record<string, unknown>;
+          const device = typeof body.device === 'string' ? body.device : '';
+          return json(
+            this.restore(id, body, {
+              kind: 'owner',
+              id: device,
+              name: deviceName ?? this.store.get<string>('sync.device-name:' + device) ?? null,
+            }),
+          );
+        }
         if (episode[2] === 'apply' && req.method === 'POST') return json(this.edits.apply(id, await readJson(req)));
         if (episode[2] === 'revert' && req.method === 'POST')
           return json(this.edits.revert(id, await readJson(req), deviceName ?? null));
@@ -888,7 +1333,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'List an episode’s cloud versions, newest first (100 per page). head is the current version every device follows. Each item has author {kind: agent|owner|server, name}, state (applied: in the head, appliedAs is the version that carried it; waiting: the owner has not applied it, e.g. it overlaps newer edits; replaced: an older attempt superseded by a newer one from the same author; reverted: applied, then reverted by the owner; dismissed: declined; null: neither, e.g. a generation not in use) and inHead. Build new edits on head. Next: read one with get_sync_version. Follow nextCursor for older versions.',
+        'List an episode’s cloud versions, newest first (100 per page). head (also liveVersion) is the live episode: what every device plays and every edit lands on (DEV-44: there are no unpublished working versions; get_episode_history has who changed what and when, with restore). Each item has author {kind: agent|owner|server, name}, state (applied: in the head, appliedAs is the version that carried it; waiting: the owner has not applied it, e.g. it overlaps newer edits; replaced: an older attempt superseded by a newer one from the same author; reverted: applied, then reverted by the owner; dismissed: declined; null: neither, e.g. a generation not in use) and inHead. Build new edits on head. Next: read one with get_sync_version. Follow nextCursor for older versions.',
       annotations: readOnly,
       input: zv4.object({episodeId: uuidArg(), cursor: cursorArg().optional()}).strict(),
       deprecated: {
@@ -896,15 +1341,40 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
         params: {before: zv4.number().int().min(1).optional()},
         notes: ['`before` → use `cursor`'],
       },
-      output: out({head: zv4.string().nullable(), ...outPage(versionItem).shape}),
-      handler: v =>
-        withNextCursor(
-          'list_sync_versions',
-          sync.listVersions(
-            v.episodeId,
-            pagePosition('list_sync_versions', v.cursor, zv4.number().int().min(1), {name: 'before', value: v.before}),
-          ),
-        ),
+      output: out({head: zv4.string().nullable(), liveVersion: zv4.string().nullable(), ...outPage(versionItem).shape}),
+      handler: v => {
+        const page = sync.listVersions(
+          v.episodeId,
+          pagePosition('list_sync_versions', v.cursor, zv4.number().int().min(1), {name: 'before', value: v.before}),
+        );
+        return withNextCursor('list_sync_versions', {...page, liveVersion: page.head});
+      },
+    }),
+    defineTool({
+      name: 'get_episode_history',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'DEV-44: the live episode’s history, newest first: every version that was live, with how it became live (kind: edit, merge, adopt, generation, restore, revert, markers; legacy or null for versions live before history was kept), who (author {kind, name}), when (liveAt), the live version it replaced (previous) and what an arriving edit overwrote ([{clip, group}]: where two edits changed the same item, the newer one wins). isLive marks the current one. aside lists versions that are not in live (a device copy kept for comparison, an older waiting edit) — bring one in with restore_episode_version. Every past version can be heard (render_episode_mix versionId) and restored. Follow nextCursor for older entries.',
+      annotations: readOnly,
+      input: zv4.object({episodeId: uuidArg(), cursor: cursorArg().optional()}).strict(),
+      output: out({
+        liveVersion: zv4.string().nullable(),
+        items: zv4.array(out({version: zv4.string()})),
+        nextCursor: nextCursor(),
+      }),
+      handler: v => {
+        const at =
+          v.cursor === undefined
+            ? undefined
+            : decodeCursor('get_episode_history', v.cursor, zv4.object({before: zv4.number().int()}));
+        const page = sync.liveHistory(v.episodeId, at?.before);
+        return {
+          ...page,
+          nextCursor:
+            page.hasMore && page.next !== null ? encodeCursor('get_episode_history', {before: page.next}) : null,
+        };
+      },
     }),
     defineTool({
       name: 'get_sync_version',
@@ -1042,7 +1512,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Register an episode’s completed generated recordings as verified cloud audio, without generating anything. Returns the version to build your next edit on, and its context: the current head with the newest re-recorded lines carried onto it (each retake moves what follows, as adopting a take does), so your earlier applied edits are already in it and an edit on it applies like any other; generation names the bare generation. With no head yet it is the generation, which only an owner can make the head. Neither replaces the head by itself: propose your edits (e.g. your levels) on version and they are applied like any edit. Later generations never overwrite edited versions. Ad breaks, chapters and gaps are held to their lines: this call anchors the head’s markers from the generation’s layout and repairs any a timing edit or retake left behind (markersRepaired: their ids; markersUnresolved: markers whose line the head removed, kept at their last time); from then on every edit, merge and rebase moves them with their lines. Returns markers and adSpacing measured on version (as get_sync_version).',
+        'Deprecated (DEV-44): edits and adoptions land on the live episode by themselves and seed it when needed, so this is no longer required. Registers an episode’s completed generated recordings as verified cloud audio, without generating anything, and returns version = liveVersion, the live episode (with no live version yet, its first generation becomes live), and its context; generation names the bare generation of the current takes. It creates no side branch. Ad breaks, chapters and gaps are held to their lines: this call anchors the head’s markers from the generation’s layout and repairs any a timing edit or retake left behind (markersRepaired: their ids; markersUnresolved: markers whose line the head removed, kept at their last time); from then on every edit, merge and rebase moves them with their lines. Returns markers and adSpacing measured on version (as get_sync_version).',
       annotations: idempotent,
       input: zv4.object({episodeId: uuidArg()}).strict(),
       deprecated: {aliases: {episode: 'episodeId'}},
@@ -1052,13 +1522,17 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       name: 'propose_sync_edits',
       access: 'propose',
       archived: 'refused',
-      scope: v => ({version: v.baseVersion}),
+      scope: v => [
+        ...(v.episodeId === undefined ? [] : [{episode: v.episodeId}]),
+        ...(v.baseVersion === undefined ? [] : [{version: v.baseVersion}]),
+      ],
       description:
-        'Edit an episode: creates a cloud version from baseVersion (use the head from list_sync_versions) with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. When the owner lets your connection apply edits automatically (the default), the edit takes effect at once, like a collaborator in a shared file: it becomes the head, or is merged over edits made after your base, and every owner device follows; the owner can revert it. The reply’s state says what happened: applied (appliedAs is the version now carrying it), or waiting (it overlaps newer edits, listed in overlaps, or the owner applies edits by hand). A newer proposal marks your own older waiting attempts replaced; versions are complete snapshots, so a restart replaces, never stacks. Spends no credits. Persist requestKey before calling and reuse it after a lost reply.',
+        'Edit the live episode (DEV-44: every edit lands on the version everyone plays, at once). Pass episodeId; baseVersion (optional) is the version you read: your operations are replayed on the current live version, so they set what they say even if live moved since (where someone else changed the same clip since your base, your newer edit wins and overwrote lists it). The edit becomes the live version (liveVersion), every owner device follows, and the owner (or you) can revert it. An operation on a clip live no longer has is refused (clip_not_in_live); nothing waits. A connection the owner set not to apply edits automatically is refused (connection_not_live_writer). Operations: with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. Spends no credits. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).',
       annotations: idempotent,
       input: zv4
         .object({
-          baseVersion: sha256(),
+          episodeId: uuidArg().optional().describe('The episode to edit (required when baseVersion is omitted).'),
+          baseVersion: sha256().optional().describe('The version you read (optional); edits always land on live.'),
           requestKey: syncKey(),
           device: uuidArg().optional(),
           label: zv4.string().min(1).max(160),
@@ -1072,13 +1546,17 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       name: 'match_music_levels',
       access: 'propose',
       archived: 'refused',
-      scope: v => ({version: v.versionId}),
+      scope: v => [
+        ...(v.episodeId === undefined ? [] : [{episode: v.episodeId}]),
+        ...(v.versionId === undefined ? [] : [{version: v.versionId}]),
+      ],
       description:
-        'Match a cloud branch’s placed music to its voices from measured loudness (ffmpeg EBU R128, cached per recording): the speech average is the duration-weighted loudness of every audible voice clip (with its gain), and each music clip’s gain is set so it sits belowSpeechLU (default: the episode’s musicLevel, else the show’s, else 18) under that average as heard under speech, its duck floor included; gains are clamped to +12 dB. Changed gains are proposed as gain operations exactly as propose_sync_edits (applied at once when the owner allows it, else waiting; the owner can revert; proposal.state says which). Returns speechLoudness, each music clip’s trackLoudness, old and new gain, and proposal (null when nothing changes). Persist requestKey first and reuse it after a lost reply. Spends no credits.',
+        'DEV-44: measures the live episode (or versionId) and lands the changed gains on live like propose_sync_edits (pass episodeId). Match a cloud branch’s placed music to its voices from measured loudness (ffmpeg EBU R128, cached per recording): the speech average is the duration-weighted loudness of every audible voice clip (with its gain), and each music clip’s gain is set so it sits belowSpeechLU (default: the episode’s musicLevel, else the show’s, else 18) under that average as heard under speech, its duck floor included; gains are clamped to +12 dB. Changed gains are proposed as gain operations exactly as propose_sync_edits (applied at once when the owner allows it, else waiting; the owner can revert; proposal.state says which). Returns speechLoudness, each music clip’s trackLoudness, old and new gain, and proposal (null when nothing changes). Persist requestKey first and reuse it after a lost reply. Spends no credits.',
       annotations: idempotent,
       input: zv4
         .object({
-          versionId: sha256(),
+          episodeId: uuidArg().optional(),
+          versionId: sha256().optional().describe('The version to measure (default: live).'),
           requestKey: syncKey(),
           belowSpeechLU: zv4.number().min(0).max(60).optional().describe('LU under the speech average (default 18).'),
           label: zv4.string().min(1).max(160).optional(),
@@ -1136,7 +1614,7 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
       name: 'choose_sync_branch',
       access: 'owner',
       description:
-        'Owner-only explicit branch publication after comparison. expectedHead prevents a third arrival being overwritten. Persist the requestKey before sending; an exact retry never overwrites newer work.',
+        'Owner-only. Deprecated alias of restore_episode_version (mode replace): makes wanted the live episode as a new history entry on top of live (a fast-forward when wanted already builds on live). expectedHead must be the current live version. Persist the requestKey before sending; an exact retry never overwrites newer work.',
       annotations: idempotent,
       input: zv4
         .object({
@@ -1186,14 +1664,53 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
     }),
     defineTool({
       name: 'revert_sync_change',
-      access: 'owner',
+      access: 'propose',
+      archived: 'refused',
+      scope: v => [{episode: v.episodeId}, {version: v.version}],
       description:
-        'Owner-only. Revert one applied change (an agent edit or any version in the head) by an inverse three-way merge onto the current head: later edits stay. Publishes when clean (reverted: true); when later edits changed the same clips, returns them in conflicts and changes nothing. expectedHead must be the current head. Persist requestKey before sending; a retry returns the first reply.',
+        'Revert one change in the live episode (an agent edit, an adoption or any version in live) by an inverse three-way merge onto live: later edits stay. Lands on live when clean (reverted: true); when later edits changed the same clips, returns them in conflicts and changes nothing (restore_episode_version is the forced path). DEV-44: the owner and agents (propose scope, within their shows) may revert; expectedHead must be the current live version. Persist requestKey before sending; a retry returns the first reply.',
       annotations: idempotent,
-      input: zv4.object({...ownerAction, expectedHead: sha256().nullable(), version: sha256()}).strict(),
+      input: zv4
+        .object({
+          episodeId: uuidArg(),
+          device: uuidArg().optional().describe('Owner MCP clients: your persisted device UUID (agents: omit).'),
+          requestKey: syncKey(),
+          expectedHead: sha256().nullable(),
+          version: sha256(),
+        })
+        .strict(),
       handler: ({episodeId, ...rest}, c) => {
-        if (!c.owner) throw new Forbidden('Only the owner can revert changes.');
-        return sync.edits.revert(episodeId, rest, null);
+        const by = sync.author(c, rest.device);
+        sync.assertLiveWriter(c.principal ?? null);
+        return sync.edits.revert(episodeId, {...rest, device: by.id}, null, by);
+      },
+    }),
+    defineTool({
+      name: 'restore_episode_version',
+      access: 'propose',
+      archived: 'refused',
+      scope: v => [{episode: v.episodeId}, {version: v.version}],
+      description:
+        'DEV-44: make a past version (get_episode_history) or a version not in live (aside) the live episode again, as a new history entry on top of live — nothing is lost, and the version it replaces stays restorable. mode replace (default): that version’s timeline exactly (live’s review notes stay); a version that already builds on live (e.g. a newer generation) becomes live as is. mode merge: that version’s changes merged onto live as an arriving edit (where both changed the same item it wins; overwrote lists those; refused with no_shared_base when it shares no earlier version with live). expectedLiveVersion (required for agents) must be the current live version. changed: false when live already is that. The owner and agents (propose scope, within their shows) may restore. Persist requestKey before sending; a retry returns the first reply.',
+      annotations: idempotent,
+      input: zv4
+        .object({
+          episodeId: uuidArg(),
+          version: sha256(),
+          mode: zv4.enum(['replace', 'merge']).optional(),
+          requestKey: syncKey(),
+          expectedLiveVersion: sha256().nullable().optional(),
+          device: uuidArg().optional().describe('Owner MCP clients: your persisted device UUID (agents: omit).'),
+        })
+        .strict(),
+      handler: ({episodeId, ...rest}, c) => {
+        const by = sync.author(c, rest.device);
+        sync.assertLiveWriter(c.principal ?? null);
+        if (!c.owner && rest.expectedLiveVersion === undefined)
+          throw new Invalid('Agents pass expectedLiveVersion (get_episode_history liveVersion).', {
+            code: 'expected_live_required',
+          });
+        return sync.restore(episodeId, {...rest, device: by.id}, by);
       },
     }),
     defineTool({

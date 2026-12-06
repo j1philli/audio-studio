@@ -133,12 +133,8 @@ export function mergeTimeline(base: Project, local: Project, remote: Project, ch
           ? local.duration
           : 0;
   const duration = Math.max(0.1, agreedDuration, ...clips.map(c => c.end));
-  const unknown = Object.keys(choices).filter(id => !used.has(id));
-  if (unknown.length) throw new Error('Conflict choices are stale. Compare the current versions again.');
-  const unresolved = conflicts.filter(c => !Object.hasOwn(choices, c.id));
-  if (clips.length < 1 || clips.length > MAX_CLIPS || !Number.isFinite(duration) || duration > 7200)
-    throw new Error('Merged timeline exceeds the episode limits. Both branches are retained.');
-  // R4a: the master gain merges as one episode-level value.
+  // R4a: the master gain merges as one episode-level value. DEV-44: picked before conflicts are counted, so a
+  // concurrent master change is a conflict (it used to slip past `unresolved` and keep the base gain).
   const master = pick(
     'episode:master',
     '',
@@ -147,6 +143,11 @@ export function mergeTimeline(base: Project, local: Project, remote: Project, ch
     local.master ?? {gainDb: 0},
     remote.master ?? {gainDb: 0},
   ) as Project['master'];
+  const unknown = Object.keys(choices).filter(id => !used.has(id));
+  if (unknown.length) throw new Error('Conflict choices are stale. Compare the current versions again.');
+  const unresolved = conflicts.filter(c => !Object.hasOwn(choices, c.id));
+  if (clips.length < 1 || clips.length > MAX_CLIPS || !Number.isFinite(duration) || duration > 7200)
+    throw new Error('Merged timeline exceeds the episode limits. Both branches are retained.');
   const {master: _localMaster, markers: _localMarkers, ...header} = local;
   const project = {
     ...header,
@@ -175,4 +176,63 @@ export function mergeTimeline(base: Project, local: Project, remote: Project, ch
       throw new Error('Merged passage is outside its recording. Review both original branches.');
   }
   return {project, conflicts, unresolved, ready: unresolved.length === 0};
+}
+
+const EPSILON = 2 / 44100;
+const speech = (c: Segment) => c.role === undefined || c.role === 'speech';
+/** Pairs of spoken clips that overlap in time (by id, ordered), so a merge can tell new overlaps from old. */
+function overlaps(p: Project) {
+  const spoken = p.segments.filter(speech).sort((a, b) => a.start - b.start),
+    pairs = new Set<string>();
+  for (let i = 0; i < spoken.length; i++)
+    for (let j = i + 1; j < spoken.length && spoken[j].start < spoken[i].end - EPSILON; j++)
+      pairs.add([spoken[i].id, spoken[j].id].sort().join('|'));
+  return pairs;
+}
+export type Overwrite = {clip: string; group: string};
+/**
+ * DEV-44: an edit lands on the live episode without waiting. Three-way merge of `tip` (the arriving edit, built
+ * on `base`) over `live`:
+ * - changes to different items merge as usual;
+ * - where both changed the same item, the arriving edit wins (`overwrote` lists those);
+ * - independent new passages (e.g. two splits of one clip) both stay;
+ * - a clip's place is base + live's shift + tip's shift (ripples from retakes or trims on other lines, or a hand
+ *   move), whichever side's content wins, so neither side's ripple undoes the other's.
+ * Refuses (throws) when the result would put two spoken clips over each other that overlapped in neither side:
+ * the caller keeps the edit for comparison instead of publishing a broken layout.
+ */
+export function mergeOntoLive(base: Project, live: Project, tip: Project) {
+  const first = mergeTimeline(base, live, tip),
+    choices: Record<string, Choice> = {};
+  for (const c of first.conflicts) choices[c.id] = c.allowBoth ? 'both' : 'remote';
+  const merged = first.ready ? first : mergeTimeline(base, live, tip, choices);
+  const b = new Map(base.segments.map(c => [c.id, c])),
+    l = new Map(live.segments.map(c => [c.id, c])),
+    t = new Map(tip.segments.map(c => [c.id, c]));
+  let moved = false;
+  const segments = merged.project.segments.map(c => {
+    const before = b.get(c.id),
+      mine = l.get(c.id),
+      theirs = t.get(c.id);
+    if (!before || !mine || !theirs) return c;
+    const dl = mine.start - before.start,
+      dt = theirs.start - before.start;
+    // Same place on both sides (or neither moved it): nothing to add. One side's shift alone is that side's place.
+    if (Math.abs(mine.start - theirs.start) <= EPSILON || Math.abs(c.start - (before.start + dl + dt)) <= EPSILON)
+      return c;
+    const start = Math.max(0, Math.round((before.start + dl + dt) * 1e6) / 1e6);
+    moved = true;
+    return {...c, start, end: Math.round((start + (c.sourceEnd - c.sourceStart)) * 1e6) / 1e6};
+  });
+  const project = moved
+    ? {...merged.project, segments, duration: Math.max(merged.project.duration, ...segments.map(c => c.end))}
+    : merged.project;
+  const known = new Set([...overlaps(live), ...overlaps(tip)]),
+    fresh = [...overlaps(project)].filter(pair => !known.has(pair));
+  if (fresh.length)
+    throw new Error(
+      `Merging these edits would put spoken lines over each other (${fresh.slice(0, 3).join(', ')}). Compare them to choose.`,
+    );
+  const overwrote: Overwrite[] = first.conflicts.filter(c => !c.allowBoth).map(c => ({clip: c.clip, group: c.group}));
+  return {project, overwrote};
 }

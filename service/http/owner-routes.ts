@@ -283,6 +283,8 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       json({
         // DEV-43: apps show archive controls only when the service says it can archive.
         archiving: true,
+        // DEV-44: every edit lands on one live version per episode (GET /v1/sync/episodes/:id/live, /restore).
+        liveEditing: true,
         shows: production.shows(),
         episodes: production
           .list()

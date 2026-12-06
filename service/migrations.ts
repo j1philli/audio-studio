@@ -213,6 +213,8 @@ export const agentEditTables: readonly string[] = [
 /** Idempotent, so `CloudVersions` can call it on an unmigrated database (unit tests). */
 export function addAgentEditTables(db: Database) {
   for (const sql of agentEditTables) db.exec(sql);
+  // DEV-44 (v15): on an unmigrated database (unit tests) the live columns come with the table.
+  addLiveColumns(db);
 }
 /** Idempotent, so `AgentTokens` can call it on an unmigrated database (unit tests). */
 export function addAgentConnectionAutoApply(db: Database) {
@@ -273,6 +275,42 @@ export function addEpisodeArchiveTables(db: Database) {
   for (const sql of episodeArchiveTables) db.exec(sql);
 }
 // ---- end v14 --------------------------------------------------------------------------------------
+
+// ---- v15 (DEV-44 one live episode, docs/podbot-feedback-2026-11-19/dev-44/PLAN.md) --------------------
+/**
+ * - `cloud_branch_state.live_*`: each time a version becomes the episode's live version (live never jumps back
+ *   to an older id, so that happens once per version): when (`live_at`), the live version it replaced
+ *   (`live_previous`), how (`live_kind` edit | merge | adopt | generation | restore | revert | markers | legacy)
+ *   and what an arriving edit overwrote (`overwrote`, JSON [{clip, group}]). Versions that were live before v15
+ *   have none; their history is derived from ancestry.
+ * - `take_adoptions.revision`: the take counter after each adoption, so an installed app's `/adopt` is refused
+ *   only when that line changed since it read the counter. Rows from before v15 get the episode's counter at the
+ *   upgrade (conservative: an app that read an older counter is asked to refresh).
+ * Additive and re-runnable (a rollback to 14 lowers `user_version` but keeps the columns): every ALTER checks
+ * first, and the backfill only fills NULLs.
+ */
+export function addLiveColumns(db: Database) {
+  const columns = (table: string) =>
+    new Set((db.query(`PRAGMA table_info(${table})`).all() as {name: string}[]).map(c => c.name));
+  const branch = columns('cloud_branch_state');
+  if (branch.size)
+    for (const [name, type] of [
+      ['live_at', 'INTEGER'],
+      ['live_previous', 'TEXT'],
+      ['live_kind', 'TEXT'],
+      ['overwrote', 'TEXT'],
+    ])
+      if (!branch.has(name)) db.exec(`ALTER TABLE cloud_branch_state ADD COLUMN ${name} ${type}`);
+  const adoptions = columns('take_adoptions');
+  if (adoptions.size && !adoptions.has('revision')) db.exec('ALTER TABLE take_adoptions ADD COLUMN revision INTEGER');
+}
+function backfillAdoptionRevisions(db: Database) {
+  if (!(db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='take_adoptions'").get() as unknown)) return;
+  db.exec(
+    'UPDATE take_adoptions SET revision=COALESCE((SELECT revision FROM episode_audio_revisions r WHERE r.episode=take_adoptions.episode),0) WHERE revision IS NULL',
+  );
+}
+// ---- end v15 --------------------------------------------------------------------------------------
 
 export const migrations: readonly Migration[] = [
   {
@@ -379,6 +417,16 @@ export const migrations: readonly Migration[] = [
     version: 14,
     description: 'Archived episodes (episode_archives).',
     up: addEpisodeArchiveTables,
+  },
+  // v15: DEV-44 one live episode (see addLiveColumns above). Additive and re-runnable after a rollback to 14.
+  {
+    version: 15,
+    description: 'Live history columns (cloud_branch_state.live_*, overwrote) and per-line adoption revisions.',
+    up(db) {
+      addAgentEditTables(db);
+      addLiveColumns(db);
+      backfillAdoptionRevisions(db);
+    },
   },
 ];
 

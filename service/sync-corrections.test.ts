@@ -115,7 +115,7 @@ async function fixture(run: (f: any) => Promise<void>) {
   }
 }
 test.each(['before comparison', 'between comparison and adoption', 'after adoption'])(
-  'an unheard third head stays published when it arrives %s',
+  'an unheard third head stays in live when it arrives %s',
   async when =>
     fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint}: any) => {
       const action = (kind: string, version = '', fingerprint = '') =>
@@ -170,7 +170,14 @@ test.each(['before comparison', 'between comparison and adoption', 'after adopti
         await action('refresh');
       }
       expect((await action('share')).ok).toBe(true);
-      expect(app.sync.versions.head(ep.id)).toBe(third.version);
+      // DEV-44: the share was built before the third head, so it merges onto live; the unheard change stays.
+      const merged = app.sync.versions.head(ep.id);
+      expect(app.sync.versions.isAncestor(third.version, merged)).toBe(true);
+      expect(
+        currentProject(unpackDocument(app.sync.versions.get(merged).snapshot.document)).segments.map(
+          (c: any) => c.gain,
+        ),
+      ).toEqual([0.4, 0.6, 0.2, 1]);
       expect(
         currentProject(unpackDocument(app.sync.versions.get(third.version).snapshot.document)).segments[2].gain,
       ).toBe(0.2);

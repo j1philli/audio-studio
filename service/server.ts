@@ -111,6 +111,9 @@ export function createService(options: ServiceOptions = {}) {
     if (!production.tombstone(id)) production.episode(id);
   };
   const sync = new SyncApi(store, production, agents, origin);
+  // DEV-44: adoptions over MCP land on the live episode.
+  production.takes.liveAdopt = (episode, adoptions, requestKey, by) =>
+    sync.adoptOnLive(episode, adoptions, requestKey, by);
   // W5: service-side mix renders (ffmpeg only; never a provider call).
   const renders = new Renders({store, production, sync, origin, download: options.artworkDownload});
   // W12: local line checks (free speech recognizer) and mix audits (duplicates, clicks, clipping, silence).
@@ -270,6 +273,7 @@ export function createService(options: ServiceOptions = {}) {
       ...auditTools(audits),
       ...creativeTools(creative),
       ...serviceTools({
+        live: episode => sync.liveSummary(episode),
         production,
         agents,
         worker,

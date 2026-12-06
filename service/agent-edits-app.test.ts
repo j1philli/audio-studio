@@ -1,12 +1,16 @@
 /**
- * Agent edits as the app sees them (docs/implementation-reviews/agent-edits/resolution.md, phase 2): an
- * applied agent edit arrives as one undo step named by its author, with the episode's notice; edits that wait
- * show under "Needs you" and Apply all lands them; an overlap stops and says where; Revert takes back one
- * change on every device; Dismiss declines; a lost reply is retried under its key; and a service without the
+ * Agent edits as the installed (0.18) app sees them against the DEV-44 service: an agent edit lands on live and
+ * arrives as one undo step named by its author, with the episode's notice — also when it changed a clip the owner
+ * changed after the agent read it (the newer edit wins); legacy edits still waiting from before DEV-44 show under
+ * "Needs you" and Apply all lands them; Revert takes back one change on every device; Dismiss declines; a lost
+ * reply is retried under its key; a connection with automatic apply off is refused; and a service without the
  * new routes leaves the app as it was. Real local service, in-memory app clients (autosync-fixture.ts).
  */
 import {test, expect} from 'bun:test';
 import {fixture, open} from './autosync-fixture';
+import {commit, currentProject, openDocument} from '../studio/model';
+import {packDocument} from '../studio/document-codec';
+import type {AgentPrincipal} from './agent-tokens';
 
 type F = Awaited<ReturnType<typeof fixture>>;
 type D = Awaited<ReturnType<typeof open>>;
@@ -27,7 +31,26 @@ async function setup(wrap?: (r: Request, f: F) => Promise<Response> | Response) 
       return doc.states.find(s => s.id === doc.cursor)?.label;
     },
     propose = (base: string, key: string, label: string, operations: unknown[]) =>
-      f.app.sync.proposeEdits({baseVersion: base, requestKey: key, label, operations}, grok()) as any;
+      f.app.sync.proposeEdits({baseVersion: base, requestKey: key, label, operations}, grok()) as Promise<any>,
+    /** An edit left waiting before DEV-44 (an agent with automatic apply off): recorded beside live, unapplied. */
+    legacy = (base: string, key: string, label: string, operations: unknown[], who: AgentPrincipal = grok()) => {
+      const sync = f.app.sync as any,
+        v = sync.versions.get(base),
+        doc = openDocument(v.snapshot.document),
+        next = commit(doc, sync.applyOperations(currentProject(doc), label, operations), label),
+        published = sync.versions.publish(
+          {
+            episode: f.ep.id,
+            device: who.id,
+            requestKey: key,
+            base,
+            label,
+            snapshot: {...v.snapshot, document: packDocument(next)},
+          },
+          false,
+        );
+      return {...published, ...sync.edits.propose(published.version, false)};
+    };
   return {
     f,
     endpoint,
@@ -38,6 +61,7 @@ async function setup(wrap?: (r: Request, f: F) => Promise<Response> | Response) 
     gains,
     step,
     propose,
+    legacy,
     close: async () => {
       server.stop(true);
       await f.close();
@@ -50,7 +74,9 @@ test('an applied agent edit arrives as one step named by its author, with a noti
   try {
     const phone = await open(t.f, t.endpoint);
     expect(await t.auto(phone)).toMatchObject({ok: true, action: 'none'});
-    const edit = t.propose(t.f.head()!, 'eli', 'Name retakes and master −6 dB', [{kind: 'gain', clip: '2', gain: 0.5}]);
+    const edit = await t.propose(t.f.head()!, 'eli', 'Name retakes and master −6 dB', [
+      {kind: 'gain', clip: '2', gain: 0.5},
+    ]);
     expect(edit.state).toBe('applied');
 
     // Playing: the device waits and says whose change it is.
@@ -93,7 +119,7 @@ test('the update notice closes for good; the change and its undo stay', async ()
   try {
     const phone = await open(t.f, t.endpoint);
     expect(await t.auto(phone)).toMatchObject({ok: true, action: 'none'});
-    t.propose(t.f.head()!, 'eli', 'Master −6 dB', [{kind: 'gain', clip: '2', gain: 0.5}]);
+    await t.propose(t.f.head()!, 'eli', 'Master −6 dB', [{kind: 'gain', clip: '2', gain: 0.5}]);
     expect(await t.auto(phone)).toMatchObject({ok: true, action: 'updated'});
     expect((await t.view(phone)).arrivalName).toBe('Grokbot');
 
@@ -111,28 +137,23 @@ test('the update notice closes for good; the change and its undo stay', async ()
   }
 }, 30000);
 
-test('edits waiting for the owner show under Needs you, and Apply all lands them on every device', async () => {
+test('legacy edits still waiting show under Needs you, and Apply all lands them on every device', async () => {
   const t = await setup();
   try {
     const phone = await open(t.f, t.endpoint),
       mac = await open(t.f, t.endpoint);
-    t.f.app.agentTokens.setAutoApply(t.connection, false);
-    // A chain: the second step builds on the first, so it is the one waiting and carries both.
-    const first = t.propose(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
-    const second = t.propose(first.version, 'maya', 'Quieter Maya', [{kind: 'gain', clip: '3', gain: 0.2}]);
+    // Left waiting before DEV-44. A chain: the second step builds on the first, so it is the one waiting and carries both.
+    const first = t.legacy(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
+    const second = t.legacy(first.version, 'maya', 'Quieter Maya', [{kind: 'gain', clip: '3', gain: 0.2}]);
     expect(second.state).toBe('waiting');
     // A second agent's edit waits too.
     const other = t.f.app.agentTokens.issue({label: 'Claude', scopes: ['propose'], days: 1});
-    t.f.app.agentTokens.setAutoApply(other.connection.id, false);
-    const claude = t.f.app.agentTokens.verify(other.token)!;
-    t.f.app.sync.proposeEdits(
-      {
-        baseVersion: t.f.head()!,
-        requestKey: 'master',
-        label: 'Master −6 dB',
-        operations: [{kind: 'master', gainDb: -6}],
-      },
-      claude,
+    t.legacy(
+      t.f.head()!,
+      'master',
+      'Master −6 dB',
+      [{kind: 'master', gainDb: -6}],
+      t.f.app.agentTokens.verify(other.token)!,
     );
     expect(await t.auto(phone)).toMatchObject({ok: true, action: 'none'});
     const v = await t.view(phone);
@@ -169,32 +190,31 @@ test('edits waiting for the owner show under Needs you, and Apply all lands them
   }
 }, 30000);
 
-test('an overlapping agent edit stops Apply all and says where; Review opens its comparison', async () => {
+test('an agent edit on a clip the owner changed after the agent read it lands (the newer edit wins); every device follows', async () => {
   const t = await setup();
   try {
     const phone = await open(t.f, t.endpoint),
+      mac = await open(t.f, t.endpoint),
       start = t.f.head()!;
     expect((await phone.call('setGain', [t.f.source, '2', 0.4])).ok).toBe(true);
     expect(await t.auto(phone)).toMatchObject({ok: true, action: 'shared'});
+    expect(await t.auto(mac)).toMatchObject({ok: true, action: 'updated'});
     // The agent worked from the version before Josh's edit and changed the same clip.
-    const edit = t.propose(start, 'eli', 'Louder Eli', [{kind: 'gain', clip: '2', gain: 1.5}]);
-    expect(edit.state).toBe('waiting');
-    expect(await t.auto(phone)).toMatchObject({ok: true, action: 'none'});
-    const v = await t.view(phone);
-    expect(v).toMatchObject({count: 1, overlaps: 1, title: 'Grokbot’s change overlaps yours', first: edit.version});
-    expect(v.groups[0].items[0].conflicts).not.toBe('');
-
-    const tried = await t.act(phone, 'apply');
-    expect(tried).toMatchObject({ok: true, applied: 0, review: edit.version});
-    expect(tried.message).toContain('Grokbot’s “Louder Eli” changes the same clips you did');
+    const edit = await t.propose(start, 'eli', 'Louder Eli', [{kind: 'gain', clip: '2', gain: 1.5}]);
+    expect(edit).toMatchObject({state: 'applied', liveVersion: t.f.head()});
+    expect(edit.overwrote).toEqual([{clip: '2', group: 'edited since your base'}]);
+    // Both installed apps take it as an ordinary update named by its author; nothing waits.
+    for (const d of [phone, mac]) {
+      expect(await t.auto(d)).toMatchObject({ok: true, action: 'updated', incoming: 'Grokbot'});
+      expect((await t.gains(d))[1]).toBe(1.5);
+      expect(await t.view(d)).toMatchObject({count: 0, overlaps: 0, arrivalName: 'Grokbot'});
+    }
+    // Josh's value is one undo away on the device, which shares like any edit.
+    expect((await phone.call('historyStep', [t.f.source, 'undo'])).ok).toBe(true);
     expect((await t.gains(phone))[1]).toBe(0.4);
-    expect(await t.view(phone)).toMatchObject({stoppedVersion: edit.version, stoppedName: 'Grokbot'});
-
-    // Compare names the agent: "Keep yours / Keep Grokbot's".
-    expect((await phone.call('syncAction', [t.f.source, t.endpoint, '', 'compare', edit.version, ''])).ok).toBe(true);
-    const compared = await phone.call('syncStatus', [t.f.source, t.endpoint]);
-    expect(compared.otherName).toBe('Grokbot');
-    expect(compared.conflicts.length).toBeGreaterThan(0);
+    expect(await t.auto(phone)).toMatchObject({ok: true, action: 'shared'});
+    expect(await t.auto(mac)).toMatchObject({ok: true, action: 'updated'});
+    expect((await t.gains(mac))[1]).toBe(0.4);
   } finally {
     await t.close();
   }
@@ -205,8 +225,8 @@ test('Revert takes back one applied change on every device; later changes stay',
   try {
     const phone = await open(t.f, t.endpoint),
       mac = await open(t.f, t.endpoint);
-    const first = t.propose(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
-    const second = t.propose(first.version, 'maya', 'Quieter Maya', [{kind: 'gain', clip: '3', gain: 0.2}]);
+    const first = await t.propose(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
+    const second = await t.propose(first.version, 'maya', 'Quieter Maya', [{kind: 'gain', clip: '3', gain: 0.2}]);
     expect(await t.auto(phone)).toMatchObject({action: 'updated'});
     expect(await t.auto(mac)).toMatchObject({action: 'updated'});
     const rows = (await t.view(phone)).history;
@@ -231,8 +251,7 @@ test('Dismiss declines waiting edits; they stay under Advanced', async () => {
   const t = await setup();
   try {
     const phone = await open(t.f, t.endpoint);
-    t.f.app.agentTokens.setAutoApply(t.connection, false);
-    const edit = t.propose(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
+    const edit = t.legacy(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
     expect(await t.auto(phone)).toMatchObject({ok: true});
     expect((await t.view(phone)).count).toBe(1);
     expect(await t.act(phone, 'dismiss', edit.version)).toMatchObject({ok: true, kind: 'dismiss'});
@@ -261,8 +280,7 @@ test('an apply whose reply was lost is sent again under its key and applied once
   });
   try {
     const phone = await open(t.f, t.endpoint);
-    t.f.app.agentTokens.setAutoApply(t.connection, false);
-    t.propose(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
+    t.legacy(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]);
     expect(await t.auto(phone)).toMatchObject({ok: true});
     lose = true;
     const failed = await t.act(phone, 'apply');
@@ -302,7 +320,7 @@ test('a service without the history and pending routes leaves the app as it was'
   }
 }, 30000);
 
-test('an agent connection’s switch applies its edits automatically or holds them', async () => {
+test('an agent connection’s switch lets it edit live, or refuses its edits', async () => {
   const t = await setup();
   try {
     const phone = await open(t.f, t.endpoint);
@@ -310,7 +328,16 @@ test('an agent connection’s switch applies its edits automatically or holds th
     expect(listed.items[0]).toMatchObject({label: 'Grokbot', autoApply: true, autoApplyKnown: true});
     expect(await phone.call('setAgentAutoApply', [t.endpoint, '', t.connection, false])).toMatchObject({ok: true});
     expect((await phone.call('agentConnections', [t.endpoint])).items[0].autoApply).toBe(false);
-    expect(t.propose(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]).state).toBe('waiting');
+    await expect(
+      t.propose(t.f.head()!, 'eli', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}]),
+    ).rejects.toMatchObject({
+      code: 'connection_not_live_writer',
+    });
+    expect(await t.auto(phone)).toMatchObject({ok: true, action: 'none'});
+    expect(await phone.call('setAgentAutoApply', [t.endpoint, '', t.connection, true])).toMatchObject({ok: true});
+    expect((await t.propose(t.f.head()!, 'eli-2', 'Quieter Eli', [{kind: 'gain', clip: '2', gain: 0.7}])).state).toBe(
+      'applied',
+    );
   } finally {
     await t.close();
   }

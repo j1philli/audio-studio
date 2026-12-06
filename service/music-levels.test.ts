@@ -189,7 +189,7 @@ test('music and speech loudness are measured, levels are applied and exposed, an
     sting = await segmentLoudness(path, 5.2, 1.6);
   expect(Math.abs(voice - sting - 6)).toBeLessThan(0.3);
 
-  // Already-placed music: match a cloud branch 12 LU under speech with gain operations, as a retained branch.
+  // Already-placed music: match live 12 LU under speech with gain operations.
   const seeded = await call('prepare_sync_episode', {episodeId: ep.id}),
     device = crypto.randomUUID(),
     matched = await call('match_music_levels', {
@@ -205,7 +205,9 @@ test('music and speech loudness are measured, levels are applied and exposed, an
   expect(bedClip.from).toBe(bedLevel.gain);
   expect(bedClip.gainDb).toBeCloseTo(bedLevel.gainDb + 8, 1);
   expect(matched.operations).toEqual(matched.clips.map((c: any) => ({kind: 'gain', clip: c.clip, gain: c.gain})));
-  expect(matched.proposal.published).toBe(false);
+  // DEV-44: the match lands on live, like every edit.
+  expect(matched.proposal).toMatchObject({published: true, liveVersion: matched.proposal.version});
+  expect(app.sync.versions.head(ep.id)).toBe(matched.proposal.version);
   const branch = app.sync.versions.get(matched.proposal.version),
     after = currentProject(openDocument(branch.snapshot.document));
   expect(after.segments.filter(s => s.role === 'music').map(s => s.gain)).toEqual(

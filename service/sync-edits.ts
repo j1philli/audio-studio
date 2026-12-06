@@ -20,7 +20,9 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {commit, currentProject, openDocument, type Document, type Project} from '../studio/model';
 import {packDocument} from '../studio/document-codec';
-import {mergeTimeline} from '../studio/sync-merge';
+import {mergeOntoLive, mergeTimeline, type Overwrite} from '../studio/sync-merge';
+import {mergeReview} from '../studio/sync-review';
+import {stableJSON} from '../studio/stable-json';
 import {rebaseGeneration} from '../studio/sync-rebase';
 import {snapshotRecordings, type CloudSnapshot} from '../studio/sync-format';
 import type {CloudVersions} from './sync';
@@ -49,7 +51,7 @@ type Loaded = {version: string; label: string; snapshot: CloudSnapshot; document
 type Assessment =
   | {kind: 'already'; appliedAs: string}
   | {kind: 'fast-forward'}
-  | {kind: 'merge'; base: string; snapshot: CloudSnapshot; summaryBase: Project; tip: Project}
+  | {kind: 'merge'; base: string; snapshot: CloudSnapshot; summaryBase: Project; tip: Project; overwrote: Overwrite[]}
   | {kind: 'conflict'; reason: string; message: string; conflicts: MergeConflict[]};
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/),
@@ -65,6 +67,25 @@ export const applyInput = z
   })
   .strict();
 export const revertInput = z.object({device, requestKey: key, expectedHead: hash.nullable(), version: hash}).strict();
+/** DEV-44: make a past (or not-in-live) version live again, as a new version on top of live. */
+export const restoreInput = z
+  .object({
+    device,
+    requestKey: key,
+    version: hash,
+    mode: z.enum(['replace', 'merge']).default('replace'),
+    expectedLiveVersion: hash.nullable().optional(),
+  })
+  .strict();
+/** DEV-44: what each live move records (cloud_branch_state live_* columns). */
+export type LiveKind = 'edit' | 'merge' | 'adopt' | 'generation' | 'restore' | 'revert' | 'markers' | 'legacy';
+export type LiveHook = (move: {
+  episode: string;
+  version: string;
+  previous: string | null;
+  kind: LiveKind;
+  overwrote: Overwrite[];
+}) => void;
 export const dismissInput = z.object({device, requestKey: key, versions: z.array(hash).min(1).max(100)}).strict();
 
 const short = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -80,7 +101,13 @@ export class AgentEdits {
     private readonly now: () => number = Date.now,
     /** Round 6: a new version's markers at the times their lines give (marker-anchors.ts), built on `base`. */
     private readonly settle: (episode: string, base: Project | null, project: Project) => Project = (_e, _b, p) => p,
+    /** DEV-44: told of every live move this class makes (history stamp, line→take projection). */
+    private readonly onLive: LiveHook = () => {},
   ) {}
+  /** DEV-44: records a live move made elsewhere (device fast-forward, generation seed, marker follow-up). */
+  liveMoved(episode: string, version: string, previous: string | null, kind: LiveKind, overwrote: Overwrite[] = []) {
+    this.onLive({episode, version, previous, kind, overwrote});
+  }
 
   // ---- authors and states -------------------------------------------------------------------------------
   private agentLabel(id: string) {
@@ -228,12 +255,13 @@ export class AgentEdits {
     label: string,
     sources: Loaded[],
     base: Project | null = local.project,
+    mergedReview: CloudSnapshot['review'] = local.snapshot.review,
   ) {
     const settled = this.settle(this.versions.episodeOf(local.version), base, merged),
       document = commit(local.document, {...settled, showId: local.project.showId}, label, true);
-    if (document === local.document) return null;
-    const review = local.snapshot.review,
-      media = new Map<string, CloudSnapshot['media'][number]>();
+    const review = mergedReview;
+    if (document === local.document && stableJSON(review) === stableJSON(local.snapshot.review)) return null;
+    const media = new Map<string, CloudSnapshot['media'][number]>();
     for (const s of sources) for (const m of s.snapshot.media) if (!media.has(m.src)) media.set(m.src, m);
     const needed = snapshotRecordings(document, review);
     return {
@@ -270,7 +298,13 @@ export class AgentEdits {
     const graph = this.versions.graph(episode);
     if (this.versions.isAncestor(tip, head, graph)) return {kind: 'already', appliedAs: head};
     if (this.versions.isAncestor(head, tip, graph)) return {kind: 'fast-forward'};
-    const base = this.versions.commonAncestor(head, tip);
+    // DEV-44: the version the arriving edit was built on, when it is in live, is the merge base (after
+    // criss-cross server merges the lowest common ancestor may not be unique).
+    const declared = this.versions.get(tip).base,
+      base =
+        declared && this.versions.isAncestor(declared, head, graph)
+          ? declared
+          : this.versions.commonAncestor(head, tip);
     if (!base)
       return {
         kind: 'conflict',
@@ -282,17 +316,12 @@ export class AgentEdits {
       h = this.load(head),
       t = this.load(tip);
     try {
-      const timeline = mergeTimeline(b.project, h.project, t.project);
-      if (!timeline.ready)
-        return {
-          kind: 'conflict',
-          reason: 'overlap',
-          message: 'This edit overlaps newer edits. Review it to choose.',
-          conflicts: this.conflictsOf(timeline.unresolved, h.project, t.project),
-        };
-      const snapshot = this.snapshotFor(h, timeline.project, t.label, [h, t, b]);
+      // DEV-44: the arriving edit lands (studio/sync-merge.ts mergeOntoLive); notes merge the same way.
+      const landed = mergeOntoLive(b.project, h.project, t.project),
+        review = landReview(b.snapshot.review, h.snapshot.review, t.snapshot.review),
+        snapshot = this.snapshotFor(h, landed.project, t.label, [h, t, b], b.project, review);
       if (!snapshot) return {kind: 'already', appliedAs: head};
-      return {kind: 'merge', base, snapshot, summaryBase: b.project, tip: t.project};
+      return {kind: 'merge', base, snapshot, summaryBase: b.project, tip: t.project, overwrote: landed.overwrote};
     } catch (error) {
       return {kind: 'conflict', reason: 'unmergeable', message: (error as Error).message, conflicts: []};
     }
@@ -331,6 +360,7 @@ export class AgentEdits {
     if (a.kind === 'fast-forward') {
       if (!this.versions.moveHead(episode, head, tip)) throw new Conflict('The episode changed. Try again.');
       this.markApplied(episode, tip, tip, head);
+      this.onLive({episode, version: tip, previous: head, kind: 'edit', overwrote: []});
       return {version: tip, label, outcome: 'fast-forward' as const, appliedAs: tip, head: tip};
     }
     const author = this.authorOf(tip),
@@ -354,7 +384,15 @@ export class AgentEdits {
       applies: tip,
     });
     this.markApplied(episode, tip, merged.version, head);
-    return {version: tip, label, outcome: 'merged' as const, appliedAs: merged.version, head: merged.version};
+    this.onLive({episode, version: merged.version, previous: head, kind: 'merge', overwrote: a.overwrote});
+    return {
+      version: tip,
+      label,
+      outcome: 'merged' as const,
+      appliedAs: merged.version,
+      head: merged.version,
+      overwrote: a.overwrote,
+    };
   }
   private authorOf(version: string): Author {
     const row = this.row(version);
@@ -396,15 +434,27 @@ export class AgentEdits {
     return this.view(version);
   }
 
+  /** DEV-44: whether a retry-safe action (`action`) already has a stored reply under this key. */
+  hasAction(episode: string, deviceId: string, requestKey: string, kind: string) {
+    return !!this.db
+      .query('SELECT 1 FROM cloud_actions WHERE episode=? AND device=? AND key=? AND kind=?')
+      .get(episode, deviceId, requestKey, kind);
+  }
+  /** DEV-44: an author's newer edit landed: its older attempts that never landed are replaced by it. */
+  supersede(version: string) {
+    const v = this.versions.get(version),
+      author = this.authorFor(v.device);
+    if (author.kind !== 'agent') return;
+    for (const o of this.db
+      .query(
+        "SELECT version FROM cloud_branch_state WHERE episode=? AND author_id=? AND state='waiting' AND version<>?",
+      )
+      .all(v.episode, author.id, version) as {version: string}[])
+      this.set(o.version, {state: 'replaced', replaced_by: version});
+  }
+
   // ---- owner actions -------------------------------------------------------------------------------------
-  private action<T>(
-    episode: string,
-    deviceId: string,
-    requestKey: string,
-    kind: string,
-    payload: unknown,
-    run: () => T,
-  ) {
+  action<T>(episode: string, deviceId: string, requestKey: string, kind: string, payload: unknown, run: () => T) {
     const body = JSON.stringify(payload),
       prior = this.db
         .query('SELECT payload,result FROM cloud_actions WHERE episode=? AND device=? AND key=? AND kind=?')
@@ -541,7 +591,7 @@ export class AgentEdits {
    * Reverts one applied change by an inverse three-way merge onto the current head: base = the change,
    * local = the head, remote = what came before the change. Published when clean; else the overlap is returned.
    */
-  revert(episode: string, value: unknown, ownerName: string | null) {
+  revert(episode: string, value: unknown, ownerName: string | null, by?: Author) {
     const v = revertInput.parse(value);
     this.ensure(episode);
     return this.action(episode, v.device, v.requestKey, 'revert', v, () => {
@@ -598,7 +648,7 @@ export class AgentEdits {
         true,
       );
       if (!published.published) throw new Conflict('The episode changed while reverting. Try again.');
-      this.insert(published.version, episode, {kind: 'owner', id: v.device, name: ownerName}, 'applied', {
+      this.insert(published.version, episode, by ?? {kind: 'owner', id: v.device, name: ownerName}, 'applied', {
         applied_as: published.version,
         previous: head,
         applies: change,
@@ -607,6 +657,7 @@ export class AgentEdits {
         .query('SELECT version FROM cloud_branch_state WHERE episode=? AND (applied_as=? OR version=?)')
         .all(episode, change, change) as {version: string}[];
       for (const r of carried) this.set(r.version, {state: 'reverted', reverted_by: published.version});
+      this.onLive({episode, version: published.version, previous: head, kind: 'revert', overwrote: []});
       return {
         reverted: true,
         head: published.version,
@@ -615,6 +666,74 @@ export class AgentEdits {
         message: '',
         conflicts: [],
       };
+    });
+  }
+
+  /**
+   * DEV-44: makes a past or not-in-live version live again as a new version on top of live (live never jumps
+   * back, so devices only fast-forward). replace: that version's timeline, keeping live's notes; merge: that
+   * version's changes merged onto live as an arriving edit. A result equal to live is `changed: false`.
+   */
+  restore(episode: string, value: unknown, by: Author) {
+    const v = restoreInput.parse(value);
+    this.ensure(episode);
+    return this.action(episode, v.device, v.requestKey, 'restore', v, () => {
+      if (v.expectedLiveVersion !== undefined) this.expect(episode, v.expectedLiveVersion);
+      if (this.versions.episodeOf(v.version) !== episode)
+        throw new Invalid('This version belongs to another episode.', {code: 'wrong_episode'});
+      const head = this.versions.head(episode),
+        wanted = this.load(v.version),
+        label = `Restore: ${wanted.label}`.slice(0, 160);
+      if (!head) throw new Conflict('This episode has no live version yet.', {code: 'not_ready'});
+      const h = this.load(head);
+      let snapshot: CloudSnapshot | null,
+        overwrote: Overwrite[] = [];
+      // Live already plays that timeline (restoring live itself, or a copy of it): nothing to do.
+      if (v.mode === 'replace' && stableJSON(wanted.project) === stableJSON(h.project))
+        return {changed: false, liveVersion: head, version: null, overwrote: []};
+      if (v.mode === 'replace') snapshot = this.snapshotFor(h, wanted.project, label, [h, wanted], null);
+      else {
+        const base = this.versions.commonAncestor(head, v.version);
+        if (!base)
+          throw new Invalid('This version shares no earlier version with live. Restore it with mode replace.', {
+            code: 'no_shared_base',
+            status: 422,
+          });
+        const b = this.load(base);
+        let landed;
+        try {
+          landed = mergeOntoLive(b.project, h.project, wanted.project);
+        } catch (error) {
+          throw new Invalid((error as Error).message + ' Restore it with mode replace instead.', {
+            code: 'unmergeable',
+            status: 422,
+          });
+        }
+        overwrote = landed.overwrote;
+        snapshot = this.snapshotFor(h, landed.project, label, [h, wanted, b], b.project);
+      }
+      if (!snapshot) return {changed: false, liveVersion: head, version: null, overwrote: []};
+      const published = this.versions.publish(
+        {
+          episode,
+          device: this.serverDevice,
+          requestKey: 'server-sync:restore:' + short(v.device + ':' + v.requestKey),
+          base: head,
+          parents: v.mode === 'merge' ? [v.version] : [],
+          label,
+          snapshot,
+        },
+        true,
+        true,
+      );
+      if (!published.published) throw new Conflict('The episode changed while restoring. Try again.');
+      this.insert(published.version, episode, by, 'applied', {
+        applied_as: published.version,
+        previous: head,
+        applies: v.version,
+      });
+      this.onLive({episode, version: published.version, previous: head, kind: 'restore', overwrote});
+      return {changed: true, liveVersion: published.version, version: published.version, overwrote};
     });
   }
 
@@ -636,4 +755,13 @@ export class AgentEdits {
       return {head: this.versions.head(episode), dismissed};
     });
   }
+}
+
+/** DEV-44: notes of an arriving edit merged onto live's: the arriving side wins where both changed one note. */
+function landReview(base: CloudSnapshot['review'], live: CloudSnapshot['review'], tip: CloudSnapshot['review']) {
+  const first = mergeReview(base, live, tip);
+  if (first.ready) return first.review;
+  const choices: Record<string, 'remote' | 'both'> = {};
+  for (const c of first.conflicts) choices[c.id] = c.allowBoth ? 'both' : 'remote';
+  return mergeReview(base, live, tip, choices).review;
 }

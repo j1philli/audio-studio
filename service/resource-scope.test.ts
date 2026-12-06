@@ -249,6 +249,19 @@ const table: Record<string, 'global' | 'filtered' | ((w: World) => Record<string
   get_sync_review_note: w => ({version: w.version, entity: 'n'}),
   create_episode_context: w => ({episodeId: w.episode, version: w.version}),
   prepare_sync_episode: w => ({episodeId: w.episode}),
+  get_episode_history: w => ({episodeId: w.episode}),
+  restore_episode_version: w => ({
+    episodeId: w.episode,
+    version: w.version,
+    requestKey: 'restore-' + w.episode,
+    expectedLiveVersion: null,
+  }),
+  revert_sync_change: w => ({
+    episodeId: w.episode,
+    version: w.version,
+    requestKey: 'revert-' + w.episode,
+    expectedHead: null,
+  }),
   propose_sync_edits: w => ({
     baseVersion: w.version,
     requestKey: 's',
