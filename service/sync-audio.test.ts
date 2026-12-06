@@ -340,7 +340,8 @@ test('parts of verified audio stay while a damaged blob needs them; once swept, 
     db = new Database(':memory:');
   try {
     const day = 86400000,
-      store = new AudioStore(db, dir, async () => ({duration: 1}), {staleAfterMs: day}),
+      // Verified parts have their own, shorter wait than unfinished uploads.
+      store = new AudioStore(db, dir, async () => ({duration: 1}), {staleAfterMs: 30 * day, verifiedPartsAfterMs: day}),
       bytes = quotaBody(4),
       id = hash(bytes),
       later = () => Date.now() + 2 * day;
@@ -353,7 +354,8 @@ test('parts of verified audio stay while a damaged blob needs them; once swept, 
     expect(existsSync(join(dir, 'parts', id))).toBe(true);
     expect((await store.repair(id)).ready).toBe(true);
     expect(hash(await readFile(store.path(id)))).toBe(id);
-    // An intact blob lets them go. Re-registering or re-sending a part then stores nothing.
+    // An intact blob lets them go once idle for verifiedPartsAfterMs. Re-registering or re-sending a part then stores nothing.
+    expect((await store.sweepStale(Date.now() + day / 2)).removed).toEqual([]);
     expect((await store.sweepStale(later())).removed).toEqual([id]);
     expect(existsSync(join(dir, 'parts', id))).toBe(false);
     expect((await store.begin(quotaManifest(bytes), true)).ready).toBe(true);

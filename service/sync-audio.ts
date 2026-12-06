@@ -1,4 +1,4 @@
-/** Immutable audio blobs and resumable bounded pieces (kept only until a week after the blob is verified). */
+/** Immutable audio blobs and resumable bounded pieces (kept only until a day after the blob is verified). */
 import type {Database} from 'bun:sqlite';
 import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, writeFile, rename, rm, open, link, copyFile, readdir} from 'node:fs/promises';
@@ -429,7 +429,7 @@ export class AudioStore {
    * Deletes the retained parts of unready uploads idle for `staleAfterMs` and releases their quota.
    * Manifest rows stay, so `begin` resumes them (re-reserving quota). Also removes orphaned part
    * directories and interrupted staging files. Ready audio is never touched; its parts go once they
-   * are idle for `staleAfterMs` and the blob still hashes to its identity, since the blob is the copy
+   * are idle for `verifiedPartsAfterMs` and the blob still hashes to its identity, since the blob is the copy
    * that serves, renders and uploads, and the parts are only a duplicate on the same disk.
    */
   async sweepStale(now = Date.now()): Promise<SweepResult> {
@@ -459,12 +459,13 @@ export class AudioStore {
       await rm(folder, {recursive: true, force: true});
       result.removed.push(row.hash);
     }
+    const verifiedCutoff = now - this.quotas.verifiedPartsAfterMs;
     for (const name of await readdir(join(this.dir, 'parts')).catch(() => [] as string[])) {
       const v = sha.safeParse(name).success ? this.row(name) : null;
       if (!v?.ready) continue;
       const folder = join(this.dir, 'parts', name),
         touched = await latestChange(folder);
-      if (touched === undefined || touched >= cutoff || !(await this.blobIntact(name, v.bytes))) continue;
+      if (touched === undefined || touched >= verifiedCutoff || !(await this.blobIntact(name, v.bytes))) continue;
       const bytes = await pathBytes(folder);
       // Synchronous, so no begin/part/repair can run between the re-check and the delete. A row that
       // is no longer ready, or a blob of the wrong size, means finish or repair may still need the parts.

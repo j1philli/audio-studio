@@ -19,7 +19,7 @@ been made during this milestone.
   paths survive devices. A path/content collision preserves both versions.
 - Explicit integrity repair can rebuild damaged cloud audio from retained verified
   pieces while they are kept: the hourly sweep deletes the pieces of verified audio
-  once they are a week idle and the blob still hashes to its identity (they are a
+  once they are a day idle and the blob still hashes to its identity (they are a
   same-disk duplicate; Dec 5 2026 they were 5.4 GB). After that, and for audio that
   never had pieces, repair marks the audio unverified and the next share from a device
   with the original uploads it again. Repair never generates.

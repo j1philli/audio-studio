@@ -20,6 +20,11 @@ export type UploadQuotas = {
   totalUnreadyManifests: number;
   /** Parts of an unready upload idle this long are swept and its reservation released. */
   staleAfterMs: number;
+  /**
+   * Parts of verified audio idle this long are swept: the verified blob is the copy that serves,
+   * and the parts are only a duplicate on the same disk. Until then, repair can rebuild from them.
+   */
+  verifiedPartsAfterMs: number;
 };
 export const UPLOAD_QUOTAS: Readonly<UploadQuotas> = {
   principalUnverifiedBytes: 2 * GiB,
@@ -27,6 +32,7 @@ export const UPLOAD_QUOTAS: Readonly<UploadQuotas> = {
   totalUnverifiedBytes: 8 * GiB,
   totalUnreadyManifests: 32,
   staleAfterMs: 7 * DAY,
+  verifiedPartsAfterMs: DAY,
 };
 
 /** Music imports and retained pronunciation audio (global: their routes carry no principal). */
