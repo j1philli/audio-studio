@@ -1,8 +1,118 @@
 # DEV-44: one live episode (plan)
 
-**Status:** draft for plan review, Dec 6 2026. Branch `one-live-episode-2026-12-06`, from `main` 7aa7907. Live is MCP 0.18.0, deploy-30, schema 14; origin/main is 7aa7907, checked Dec 6.
+**Status:** agreed after plan review, Dec 6 2026. Not built: building waits for a go. Branch `one-live-episode-2026-12-06`, from `main` 7aa7907. Live is MCP 0.18.0, deploy-30, schema 14; origin/main is 7aa7907, checked Dec 6.
 **Approval:** Josh via Pod Bot, Dec 6 ~1 PM America/Edmonton: "This shit should not be possible. If you edit something in audio studio it should just be what the file is now. No version this version that. One like anyone can edit with history of the changes. Get dev to fix that."
 This approves planning, and later building on this branch with tests. It does not approve a merge, a deploy or an app install.
+
+## Agreed plan (after plan reviews, Dec 6)
+
+**Reviews:** Opus, Sol, Fable, Astra, Grok and Neon. See [plan-review-*.md](.) and [review-summary.md](review-summary.md).
+Argon was requested, but its provider ran a substitute (gemini-flash-worker-agy), so `plan-review-argon.md` isn't counted as Argon's review. Two of its points were adopted on their merits.
+This section overrides the draft below wherever they differ.
+
+### What every reviewer found, and the fix
+1. **Installed apps parse `/history` strictly** (`studio/sync-client.ts:21-43`, `versionPage` at :338).
+   - `/history` and the plain version list keep their **exact 0.18.0 shape**.
+   - Live history goes on a new route, `GET /v1/sync/episodes/:id/live`. On an old server it 404s, which is how new apps detect the capability. `liveEditing: true` goes on `/v1/library` (parsed loosely).
+2. **`published` means "in live" on every path.**
+   - `CloudVersions.result` reports `published` when the version is live or an ancestor of live. That covers publish, same-key retry and `/resolve`.
+   - The submitted tip is stored as its own version, so `cacheOwnPublication`'s hash check passes. It is referenced as the merge's second parent, and its id is returned as `version`, with `head` = live.
+   - Otherwise a lost reply opens Compare on 0.18 (`sync-client.ts:843-858`).
+3. **Slice 1 can't remove Compare from installed apps.**
+   - `syncOnce` returns `conflict` *before* sending when a device has local edits and live has moved (`studio/sync-auto.ts:127`).
+   - So **slice 1** makes every **server-side** write live. That covers agents, adoption, prepare, restore, revert, legacy apply and choose, and marker repair, which is the T2 class.
+   - It also merges any stale device publish that does arrive (a race during upload, a retry).
+   - **Slice 2 (new apps) is required** for offline and concurrent device edits to converge without Compare. In slice 2, a stale local edit is submitted, and the server merges it.
+4. **Take selection has one authority: live.**
+   - Every `commit` derives each line's take from the resulting live timeline, in the same transaction, and writes it to `episode_lines`. That covers revert, restore, device publishes, overwrites and adoption.
+   - A clip counts when its asset is `app:/data/<job>.wav` for a succeeded take of that line. Split or removed lines keep their production default.
+   - `Takes.adopt`'s same-job shortcut compares against live.
+   - **Seeding on demand:** any `commit` on a `ready_for_review` episode with no live first seeds live from its first generation, in the same flow. So an agent's adoption or edit straight after `generate_episode` never needs `prepare_sync_episode` first.
+   - **Headless episodes** (failed or partial, no live yet) keep production-only adoption for failed-line recovery, and return `liveVersion: null`.
+5. **One-line adoption uses the app's `replaceTake`** (`studio/model.ts:482`, ripple on), not `rebaseGeneration`.
+   - Audio is registered **before** the transaction, and archive and scope are re-checked inside it.
+   - Outcomes are explicit:
+     - `applied`;
+     - `unchanged` (that take is already live);
+     - `line_not_in_live` (the line was removed): refused;
+     - `line_split`: refused with "undo the split", which is `replaceTake`'s own message.
+   - `adopt_line_take` gains `adoptions: [{lineId, takeId}]` (up to 100) and a `requestKey`. A batch is **one commit and one version**: "Pod Bot · 17 retakes", not 17 snapshots flushing the devices' 10 restore points. The key prevents replaying A after B.
+6. **Agents' edits are replayed as operations on live, not merged as snapshots.**
+   - `propose_sync_edits` and `match_music_levels` re-run their operations (`applyOperations`) on the current live inside `commit`.
+   - Absolute values (gain, timing, master) set what they say, so there's no stale ripple.
+   - An operation on a clip that's no longer in live is refused (`clip_not_in_live`); nothing waits.
+   - The request key binds to the resolved base and the result.
+7. **Device snapshot merges (`mergeTimeline`):**
+   - **Shifts are added together** when a clip only moved: base + live's shift + the device's shift. That covers a retake's ripple plus a trim on another line (Opus's and Fable's overlap fixtures).
+   - **Content conflicts** go to the arriving edit: asset, trims, gain, automation.
+   - Markers settle against **base**, not live (Neon).
+   - Then the result is validated, including **no overlapping speech**. An invalid result is refused atomically, and the device keeps Compare.
+   - Independent splits resolve as `both`, so their `clip:<id>:new` ids don't collide (Argon's file).
+   - **Notes merge** with `mergeReview` (`studio/sync-review.ts:42`), so Josh's notes reach live. Restore keeps live's notes.
+   - The merge base is the device's stored `base` when it's an ancestor of live. That avoids the `commonAncestor` null after criss-cross merges.
+   - **A no-shared-base first join** (and an invalid merge) keeps today's Compare. It's the one remaining non-live write from a device, and it's listed.
+8. **`mergeTimeline` master-gain bug (exists today):** `unresolved` is computed before the master conflict is pushed (`studio/sync-merge.ts:137` vs :141), so a concurrent master edit can silently revert. It gets fixed and tested in slice 1.
+9. **Non-live writes, enumerated:**
+   - `/retain` stays a **source archive** that never becomes live. Transcription pins its exact local recording through it (`studio/sources-transcription.ts:127`). It's not editorial history and is hidden from the live history.
+   - The app's `/prepare` (called every cycle) moves live **only** to seed the first generation when there's no live. That is checked in the seed transaction: readiness, the take map and archive. It keeps returning `seed` (the first generation) for `refreshSync`'s first-open adopt (`sync-client.ts:386`).
+   - Marker backfill runs only from MCP `prepare_sync_episode`.
+   - HTTP `/choose` and MCP `choose_sync_branch` go through `commit` as a **restore** (a new version on top). They never jump the head back unlogged.
+   - Legacy `/apply` goes through `commit` and keeps its states.
+10. **`audioRevision` keeps counting.** It's deprecated in MCP, but it's not read-only.
+    - It's bumped on every take change, including the derivation in point 4, so 0.18's `/adopt` guard and a rollback still work.
+    - `/adopt`'s guard becomes per line, using `take_adoptions.revision`. Rows from before the upgrade fence conservatively against a watermark stored at migration.
+    - **Generation keys stay `server-sync:generation:<int>`** (the hash identity isn't adopted), so `generations()`, anchors and a rollback keep working.
+11. **History storage: columns, not a new table** (Opus, Fable, Sol; Astra and Neon asked for ordered transitions).
+    - Because live never jumps back to an old id, each live move is exactly one version becoming live for the first time.
+    - So `cloud_branch_state` gains `live_at`, `live_previous`, `live_kind` and `overwrote`, in an additive v15 with guarded `ALTER`s.
+    - On start, if `cloud_heads` names a version with no `live_at` (after a rollback window), it's stamped with `live_kind='legacy'`, so there are no gaps.
+    - History from before v15 is derived from ancestry, labelled "before history was kept" (T2's `911cf70d` shows).
+12. **MCP targeting and authorship:**
+    - `propose_sync_edits` and `match_music_levels` gain `episodeId`, and one of the episode or the version is required. Scope and the archive gate cover every target given. A mismatch is refused, and the archive is re-checked inside the commit.
+    - `revert_sync_change` and `restore_episode_version` for agents:
+      - authorship comes from the credential (`kind: 'agent'`, `principal.id`), and `device` is optional for agents;
+      - `archived: 'refused'`, and both are added to the archive inventory test;
+      - they **require `expectedLiveVersion`**.
+    - Revert keeps refusing on overlap (`reverted: false`); restore is the forced path.
+13. **"Apply edits automatically" now means "may edit the live episode".**
+    - A connection with it off is **refused** (`connection_not_live_writer`, "ask the owner to turn on Apply edits automatically"). It doesn't wait, and it doesn't silently become a live writer.
+    - The 0.18 toggle keeps working with that meaning. Not adopted (Neon): hiding it on old apps.
+    - Owner MCP clients apply live.
+14. **Renders:** `isLive` is evaluated when the render is read. A generated-audio render (version null) reports `source: generated-audio`, `isLive: null`.
+15. **Migration v15 is re-entrant:** guarded `ALTER`s and idempotent stamping. It's rehearsed **15 → 14 with 0.18 writes (a publish, a choose, an adoption) → 15** on a copy of live data.
+16. **MCP `restore_episode_version {mode: 'merge'}`** with no shared base is refused (`no_shared_base`); use `replace`.
+
+### Not adopted
+- **Draft §2 "last arrival wins per item" for timing** is replaced by points 6 and 7: operations for agents, shifts added for devices.
+- **A separate `episode_live_log` table** is replaced by point 11.
+- **Hashing generation identity** (draft §2): dropped (point 10).
+- **Converting `create_edit_proposal` to a live edit:** it stays a deprecated draft flow until it's accepted (Sol: the mailbox may remain a draft flow).
+
+### Size and slices (revised)
+- **Slice 1 (server, web console History, the merge fix):** about 3–3.5k lines with tests, 3–4 days.
+  - It fixes T2-class splits on its own, with no install.
+  - Installed apps still see Compare for offline or concurrent local edits.
+- **Slice 2 (Mac and iPhone 0.19 apps):**
+  - submit stale edits automatically;
+  - fast-forward straight after a merged publish;
+  - Restore and Not-in-live in History;
+  - the overwrite notice;
+  - `/adopt` without the counter when `liveEditing`.
+  - About 1–1.5k lines plus native tests, 2 days, then the install. It's required for "no Compare" on devices.
+- **Versions:** MCP 0.19.0, schema 15.
+- **Approvals Josh must give, each in his own words:**
+  1. merge to `main`;
+  2. deploy slice 1 to `audio-studio-trial`, with the rollback `rollback.py --dockerfile .tools/rollback/deploy-30.Dockerfile --schema 14`;
+  3. later, install the slice 2 apps on the Mac and iPhone.
+- **Decisions for Josh:**
+  1. The device-merge rules: content goes to the arriving edit, shifts add together.
+  2. Auto-apply-off connections are refused rather than waiting.
+  3. Agents may revert and restore, with `expectedLiveVersion`.
+  4. The first-join Compare stays.
+
+---
+
+*The draft below is kept for the record.*
 
 ## 1. How it works today
 
