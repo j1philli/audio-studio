@@ -157,19 +157,56 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Select a succeeded take for one episode line as the line’s audio, without generating or spending anything. The owner and agent credentials with the generate scope (limited to their shows/episodes) may call it; only a succeeded take of that line can be adopted. It changes which take the line uses and bumps audioRevision; it is reversible: adopt the original or any other succeeded take the same way. Each adoption is recorded in get_agent_activity (kind take_adopted, with who adopted it). Requires expectedAudioRevision from list_line_takes; a conflict preserves the existing choice and must be reconciled. After replacing a failed line’s take, call resume_episode to continue held lines.",
+    "description": "Put a succeeded take on its line in the live episode (DEV-44: what every device plays, at once), without generating or spending anything. The take replaces the line’s clip in the live timeline and what follows moves with it, exactly as adopting a take in the app does; ad breaks and chapters follow their lines. Pass lineId and takeId for one line, or adoptions [{lineId, takeId, expectedTakeId?}] (up to 100) to adopt a batch as one live version and one history entry. The owner and agent credentials with the generate scope (within their shows) may call it; it is reversible: adopt the original or any other succeeded take, or revert it (revert_sync_change). Each adoption is recorded in get_agent_activity (kind take_adopted). Refusals change nothing: line_not_in_live (the line was removed from live), line_split (undo the split first), take_changed (expectedTakeId is not the take the line plays now). An episode with no live version yet (failed or held lines) adopts in production only (liveVersion null); then call resume_episode to continue held lines. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned). expectedAudioRevision is deprecated and ignored.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "adoptions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "expectedTakeId": {
+                "format": "uuid",
+                "type": "string",
+              },
+              "lineId": {
+                "type": "string",
+              },
+              "takeId": {
+                "format": "uuid",
+                "type": "string",
+              },
+            },
+            "required": [
+              "lineId",
+              "takeId",
+            ],
+            "type": "object",
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array",
+        },
         "episodeId": {
           "format": "uuid",
           "type": "string",
         },
         "expectedAudioRevision": {
+          "description": "Deprecated (DEV-44): ignored.",
           "minimum": 0,
           "type": "integer",
         },
+        "expectedTakeId": {
+          "description": "Refuse if the line no longer plays this take.",
+          "format": "uuid",
+          "type": "string",
+        },
         "lineId": {
+          "type": "string",
+        },
+        "requestKey": {
+          "maxLength": 160,
+          "minLength": 1,
           "type": "string",
         },
         "takeId": {
@@ -179,9 +216,6 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       },
       "required": [
         "episodeId",
-        "lineId",
-        "takeId",
-        "expectedAudioRevision",
       ],
       "type": "object",
     },
@@ -880,7 +914,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Owner-only explicit branch publication after comparison. expectedHead prevents a third arrival being overwritten. Persist the requestKey before sending; an exact retry never overwrites newer work. Deprecated but still accepted: \`episode\` → use \`episodeId\`.",
+    "description": "Owner-only. Deprecated alias of restore_episode_version (mode replace): makes wanted the live episode as a new history entry on top of live (a fast-forward when wanted already builds on live). expectedHead must be the current live version. Persist the requestKey before sending; an exact retry never overwrites newer work. Deprecated but still accepted: \`episode\` → use \`episodeId\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1987,6 +2021,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               ],
               "description": "Who archived it: "Owner" or an agent connection’s label.",
             },
+            "asideVersions": {
+              "description": "Versions kept aside, not in live (device copies kept for comparison, legacy waiting edits).",
+              "type": "integer",
+            },
             "audioRevision": {
               "type": "integer",
             },
@@ -2338,6 +2376,58 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 "type": "object",
               },
               "type": "array",
+            },
+            "liveUpdatedAt": {
+              "anyOf": [
+                {
+                  "type": "number",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "When live last changed.",
+            },
+            "liveUpdatedBy": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                    },
+                    "name": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                        },
+                        {
+                          "type": "null",
+                        },
+                      ],
+                    },
+                  },
+                  "required": [
+                    "kind",
+                    "name",
+                  ],
+                  "type": "object",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Who made the last live change: kind owner, device, agent or service, and its name.",
+            },
+            "liveVersion": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "The episode’s live version: what every app plays and every edit lands on (null before the first generation finishes). History: get_episode_history.",
             },
             "loudnessPending": {
               "description": "Lines and tracks whose loudness is still being measured in the background; speechLoudness and auto musicLevels settle once it is 0 (read again).",
@@ -3216,6 +3306,97 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "identity",
             "created",
             "project",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true,
+    },
+    "description": "DEV-44: the live episode’s history, newest first: every version that was live, with how it became live (kind: edit, merge, adopt, generation, restore, revert, markers; legacy or null for versions live before history was kept), who (author {kind, name}), when (liveAt), the live version it replaced (previous) and what an arriving edit overwrote ([{clip, group}]: where two edits changed the same item, the newer one wins). isLive marks the current one. aside lists versions that are not in live (a device copy kept for comparison, an older waiting edit) — bring one in with restore_episode_version. Every past version can be heard (render_episode_mix versionId) and restored. Follow nextCursor for older entries.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque nextCursor from the previous page of this tool. Omit for the first page.",
+          "maxLength": 400,
+          "minLength": 1,
+          "type": "string",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+      ],
+      "type": "object",
+    },
+    "name": "get_episode_history",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "items": {
+              "items": {
+                "properties": {
+                  "version": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "version",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "liveVersion": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+            "nextCursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+              "description": "Pass as cursor to fetch the next page; null when there are no more.",
+            },
+          },
+          "required": [
+            "liveVersion",
+            "items",
+            "nextCursor",
           ],
           "type": "object",
         },
@@ -5683,6 +5864,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                     ],
                     "description": "Who archived it: "Owner" or an agent connection’s label.",
                   },
+                  "asideVersions": {
+                    "description": "Versions kept aside, not in live (device copies kept for comparison, legacy waiting edits).",
+                    "type": "integer",
+                  },
                   "completed": {
                     "type": "integer",
                   },
@@ -5716,6 +5901,58 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   },
                   "lineCount": {
                     "type": "integer",
+                  },
+                  "liveUpdatedAt": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "When live last changed.",
+                  },
+                  "liveUpdatedBy": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                          },
+                          "name": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                              },
+                              {
+                                "type": "null",
+                              },
+                            ],
+                          },
+                        },
+                        "required": [
+                          "kind",
+                          "name",
+                        ],
+                        "type": "object",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "Who made the last live change: kind owner, device, agent or service, and its name.",
+                  },
+                  "liveVersion": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                    "description": "The episode’s live version: what every app plays and every edit lands on (null before the first generation finishes). History: get_episode_history.",
                   },
                   "reserved": {
                     "type": "number",
@@ -7413,7 +7650,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "List an episode’s cloud versions, newest first (100 per page). head is the current version every device follows. Each item has author {kind: agent|owner|server, name}, state (applied: in the head, appliedAs is the version that carried it; waiting: the owner has not applied it, e.g. it overlaps newer edits; replaced: an older attempt superseded by a newer one from the same author; reverted: applied, then reverted by the owner; dismissed: declined; null: neither, e.g. a generation not in use) and inHead. Build new edits on head. Next: read one with get_sync_version. Follow nextCursor for older versions. Deprecated but still accepted: \`episode\` → use \`episodeId\`; \`before\` → use \`cursor\`.",
+    "description": "List an episode’s cloud versions, newest first (100 per page). head (also liveVersion) is the live episode: what every device plays and every edit lands on (DEV-44: there are no unpublished working versions; get_episode_history has who changed what and when, with restore). Each item has author {kind: agent|owner|server, name}, state (applied: in the head, appliedAs is the version that carried it; waiting: the owner has not applied it, e.g. it overlaps newer edits; replaced: an older attempt superseded by a newer one from the same author; reverted: applied, then reverted by the owner; dismissed: declined; null: neither, e.g. a generation not in use) and inHead. Build new edits on head. Next: read one with get_sync_version. Follow nextCursor for older versions. Deprecated but still accepted: \`episode\` → use \`episodeId\`; \`before\` → use \`cursor\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7567,6 +7804,16 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               },
               "type": "array",
             },
+            "liveVersion": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
             "next": {
               "type": "integer",
             },
@@ -7584,6 +7831,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           },
           "required": [
             "head",
+            "liveVersion",
             "items",
             "hasMore",
             "next",
@@ -7614,7 +7862,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Match a cloud branch’s placed music to its voices from measured loudness (ffmpeg EBU R128, cached per recording): the speech average is the duration-weighted loudness of every audible voice clip (with its gain), and each music clip’s gain is set so it sits belowSpeechLU (default: the episode’s musicLevel, else the show’s, else 18) under that average as heard under speech, its duck floor included; gains are clamped to +12 dB. Changed gains are proposed as gain operations exactly as propose_sync_edits (applied at once when the owner allows it, else waiting; the owner can revert; proposal.state says which). Returns speechLoudness, each music clip’s trackLoudness, old and new gain, and proposal (null when nothing changes). Persist requestKey first and reuse it after a lost reply. Spends no credits.",
+    "description": "DEV-44: measures the live episode (or versionId) and lands the changed gains on live like propose_sync_edits (pass episodeId). Match a cloud branch’s placed music to its voices from measured loudness (ffmpeg EBU R128, cached per recording): the speech average is the duration-weighted loudness of every audible voice clip (with its gain), and each music clip’s gain is set so it sits belowSpeechLU (default: the episode’s musicLevel, else the show’s, else 18) under that average as heard under speech, its duck floor included; gains are clamped to +12 dB. Changed gains are proposed as gain operations exactly as propose_sync_edits (applied at once when the owner allows it, else waiting; the owner can revert; proposal.state says which). Returns speechLoudness, each music clip’s trackLoudness, old and new gain, and proposal (null when nothing changes). Persist requestKey first and reuse it after a lost reply. Spends no credits.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7629,6 +7877,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           "format": "uuid",
           "type": "string",
         },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
         "label": {
           "maxLength": 160,
           "minLength": 1,
@@ -7640,12 +7892,12 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           "type": "string",
         },
         "versionId": {
+          "description": "The version to measure (default: live).",
           "pattern": "^[a-f0-9]{64}$",
           "type": "string",
         },
       },
       "required": [
-        "versionId",
         "requestKey",
       ],
       "type": "object",
@@ -8124,7 +8376,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Register an episode’s completed generated recordings as verified cloud audio, without generating anything. Returns the version to build your next edit on, and its context: the current head with the newest re-recorded lines carried onto it (each retake moves what follows, as adopting a take does), so your earlier applied edits are already in it and an edit on it applies like any other; generation names the bare generation. With no head yet it is the generation, which only an owner can make the head. Neither replaces the head by itself: propose your edits (e.g. your levels) on version and they are applied like any edit. Later generations never overwrite edited versions. Ad breaks, chapters and gaps are held to their lines: this call anchors the head’s markers from the generation’s layout and repairs any a timing edit or retake left behind (markersRepaired: their ids; markersUnresolved: markers whose line the head removed, kept at their last time); from then on every edit, merge and rebase moves them with their lines. Returns markers and adSpacing measured on version (as get_sync_version). Deprecated but still accepted: \`episode\` → use \`episodeId\`.",
+    "description": "Deprecated (DEV-44): edits and adoptions land on the live episode by themselves and seed it when needed, so this is no longer required. Registers an episode’s completed generated recordings as verified cloud audio, without generating anything, and returns version = liveVersion, the live episode (with no live version yet, its first generation becomes live), and its context; generation names the bare generation of the current takes. It creates no side branch. Ad breaks, chapters and gaps are held to their lines: this call anchors the head’s markers from the generation’s layout and repairs any a timing edit or retake left behind (markersRepaired: their ids; markersUnresolved: markers whose line the head removed, kept at their last time); from then on every edit, merge and rebase moves them with their lines. Returns markers and adSpacing measured on version (as get_sync_version). Deprecated but still accepted: \`episode\` → use \`episodeId\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8203,15 +8455,21 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Edit an episode: creates a cloud version from baseVersion (use the head from list_sync_versions) with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. When the owner lets your connection apply edits automatically (the default), the edit takes effect at once, like a collaborator in a shared file: it becomes the head, or is merged over edits made after your base, and every owner device follows; the owner can revert it. The reply’s state says what happened: applied (appliedAs is the version now carrying it), or waiting (it overlaps newer edits, listed in overlaps, or the owner applies edits by hand). A newer proposal marks your own older waiting attempts replaced; versions are complete snapshots, so a restart replaces, never stacks. Spends no credits. Persist requestKey before calling and reuse it after a lost reply.",
+    "description": "Edit the live episode (DEV-44: every edit lands on the version everyone plays, at once). Pass episodeId; baseVersion (optional) is the version you read: your operations are replayed on the current live version, so they set what they say even if live moved since (where someone else changed the same clip since your base, your newer edit wins and overwrote lists it). The edit becomes the live version (liveVersion), every owner device follows, and the owner (or you) can revert it. An operation on a clip live no longer has is refused (clip_not_in_live); nothing waits. A connection the owner set not to apply edits automatically is refused (connection_not_live_writer). Operations: with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. Spends no credits. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "baseVersion": {
+          "description": "The version you read (optional); edits always land on live.",
           "pattern": "^[a-f0-9]{64}$",
           "type": "string",
         },
         "device": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "episodeId": {
+          "description": "The episode to edit (required when baseVersion is omitted).",
           "format": "uuid",
           "type": "string",
         },
@@ -8574,7 +8832,6 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
         },
       },
       "required": [
-        "baseVersion",
         "requestKey",
         "label",
         "operations",
@@ -9419,7 +9676,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "idempotentHint": true,
       "readOnlyHint": false,
     },
-    "description": "Render an episode’s finished mix to a downloadable MP3 (CBR, ID3 title/show/episode tags and chapter markers from [CHAPTER] cues) or 16-bit WAV, exactly as the app mixes it: clip placement, trims, gain (up to +12 dB), mute, fades, gain automation (swells/dips) and music ducking with phrase hold, and the master gain (the mix’s master edit plus masterGainDb), through a master soft-clip guard (identity below −1 dBFS) so boosts cannot clip. Ad breaks are returned separately as adBreaks [{at, label}] (points, for mid-roll timestamps); adBreakChapters: true also writes them as chapters. Source: versionId (a cloud branch), else the episode’s published head, else its completed generated audio. Rendering uses no provider and spends no credits. Returns a render task; poll get_render for status and a download link. Identical requests return the same cached render. normalize applies podcast loudness: −16 LUFS integrated with a −1.5 dBTP true-peak ceiling by default, or {lufs, truePeak}; get_render reports loudness.input and loudness.output (integrated LUFS, true peak dBTP, LRA) of the delivered file, measured after MP3 encoding and compensated to within 0.1 LU of target when the ceiling allows (off by default). Assets in the same render (each a file in get_render.artifacts with its own signed link, still free and cached by content): stems (one WAV per lane — voice, music, effects, or per speaker — aligned to 0 with the mix’s gain, automation, ducking and master gain, summing to the mix before the master guard and loudness), labels (an Audacity label track of chapters, ad breaks, gaps, line starts with speaker and first words, optional review notes, plus markers.json), captions (SRT and WebVTT from the clean line text: tags and [directions] removed, cues of at most two 42-character lines and 7 s, timed by local line-check words when checked, else proportionally), clips (audio excerpts of the delivered mix with short fades) and video (an MP4 for YouTube or Shorts: artwork or a colour title card, optional waveform and burned captions, chapter metadata; H.264 High yuv420p, AAC 192k, faststart).",
+    "description": "Render an episode’s finished mix to a downloadable MP3 (CBR, ID3 title/show/episode tags and chapter markers from [CHAPTER] cues) or 16-bit WAV, exactly as the app mixes it: clip placement, trims, gain (up to +12 dB), mute, fades, gain automation (swells/dips) and music ducking with phrase hold, and the master gain (the mix’s master edit plus masterGainDb), through a master soft-clip guard (identity below −1 dBFS) so boosts cannot clip. Ad breaks are returned separately as adBreaks [{at, label}] (points, for mid-roll timestamps); adBreakChapters: true also writes them as chapters. Source: versionId (any version in get_episode_history, to hear the past), else the live episode (what every device plays; DEV-44), else its completed generated audio. liveVersion and isLive (false once live has moved on; null for generated audio) say whether the render is of the live episode, checked each time you read it. Rendering uses no provider and spends no credits. Returns a render task; poll get_render for status and a download link. Identical requests return the same cached render. normalize applies podcast loudness: −16 LUFS integrated with a −1.5 dBTP true-peak ceiling by default, or {lufs, truePeak}; get_render reports loudness.input and loudness.output (integrated LUFS, true peak dBTP, LRA) of the delivered file, measured after MP3 encoding and compensated to within 0.1 LU of target when the ceiling allows (off by default). Assets in the same render (each a file in get_render.artifacts with its own signed link, still free and cached by content): stems (one WAV per lane — voice, music, effects, or per speaker — aligned to 0 with the mix’s gain, automation, ducking and master gain, summing to the mix before the master guard and loudness), labels (an Audacity label track of chapters, ad breaks, gaps, line starts with speaker and first words, optional review notes, plus markers.json), captions (SRT and WebVTT from the clean line text: tags and [directions] removed, cues of at most two 42-character lines and 7 s, timed by local line-check words when checked, else proportionally), clips (audio excerpts of the delivered mix with short fades) and video (an MP4 for YouTube or Shorts: artwork or a colour title card, optional waveform and burned captions, chapter metadata; H.264 High yuv420p, AAC 192k, faststart).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10089,6 +10346,60 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
+    "description": "DEV-44: make a past version (get_episode_history) or a version not in live (aside) the live episode again, as a new history entry on top of live — nothing is lost, and the version it replaces stays restorable. mode replace (default): that version’s timeline exactly (live’s review notes stay); a version that already builds on live (e.g. a newer generation) becomes live as is. mode merge: that version’s changes merged onto live as an arriving edit (where both changed the same item it wins; overwrote lists those; refused with no_shared_base when it shares no earlier version with live). expectedLiveVersion (required for agents) must be the current live version. changed: false when live already is that. The owner and agents (propose scope, within their shows) may restore. Persist requestKey before sending; a retry returns the first reply.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "device": {
+          "description": "Owner MCP clients: your persisted device UUID (agents: omit).",
+          "format": "uuid",
+          "type": "string",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "expectedLiveVersion": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "mode": {
+          "enum": [
+            "replace",
+            "merge",
+          ],
+          "type": "string",
+        },
+        "requestKey": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "version": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+        "version",
+        "requestKey",
+      ],
+      "type": "object",
+    },
+    "name": "restore_episode_version",
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+    },
     "description": "Resume held episode lines and retry retained polling or downloads. Never repeats an uncertain paid submission; for failed lines without a recoverable result, read why (providerError in list_line_takes, or get_take_response), request a take (request_line_retake), adopt it once it succeeds (adopt_line_take, generate scope), then resume. Returns the episode.",
     "inputSchema": {
       "additionalProperties": false,
@@ -10151,11 +10462,12 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Owner-only. Revert one applied change (an agent edit or any version in the head) by an inverse three-way merge onto the current head: later edits stay. Publishes when clean (reverted: true); when later edits changed the same clips, returns them in conflicts and changes nothing. expectedHead must be the current head. Persist requestKey before sending; a retry returns the first reply.",
+    "description": "Revert one change in the live episode (an agent edit, an adoption or any version in live) by an inverse three-way merge onto live: later edits stay. Lands on live when clean (reverted: true); when later edits changed the same clips, returns them in conflicts and changes nothing (restore_episode_version is the forced path). DEV-44: the owner and agents (propose scope, within their shows) may revert; expectedHead must be the current live version. Persist requestKey before sending; a retry returns the first reply.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "device": {
+          "description": "Owner MCP clients: your persisted device UUID (agents: omit).",
           "format": "uuid",
           "type": "string",
         },
@@ -10186,7 +10498,6 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       },
       "required": [
         "episodeId",
-        "device",
         "requestKey",
         "expectedHead",
         "version",
@@ -11617,6 +11928,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -11682,6 +11994,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -11724,6 +12037,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "repair_job_audio",
     "request_line_retake",
     "request_provider_task_again",
+    "restore_episode_version",
     "resume_episode",
     "retain_pronunciation_audio",
     "revert_sync_change",
@@ -11748,6 +12062,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -11781,6 +12096,8 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "quote_episode",
     "render_episode_mix",
     "repair_job_audio",
+    "restore_episode_version",
+    "revert_sync_change",
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "search_fish_voices",
@@ -11803,6 +12120,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -11843,8 +12161,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "repair_job_audio",
     "request_line_retake",
     "request_provider_task_again",
+    "restore_episode_version",
     "resume_episode",
     "retain_pronunciation_audio",
+    "revert_sync_change",
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "save_show",
@@ -11862,6 +12182,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -11905,6 +12226,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -11958,6 +12280,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -11991,6 +12314,8 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "quote_episode",
     "render_episode_mix",
     "repair_job_audio",
+    "restore_episode_version",
+    "revert_sync_change",
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "search_fish_voices",
@@ -12013,6 +12338,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_edit_proposal",
     "get_episode",
     "get_episode_context",
+    "get_episode_history",
     "get_fish_credits",
     "get_fish_voice_capabilities",
     "get_fish_voice_operation",
@@ -12053,8 +12379,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "repair_job_audio",
     "request_line_retake",
     "request_provider_task_again",
+    "restore_episode_version",
     "resume_episode",
     "retain_pronunciation_audio",
+    "revert_sync_change",
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "save_show",
@@ -12091,6 +12419,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "get_edit_proposal": "read",
   "get_episode": "read",
   "get_episode_context": "read",
+  "get_episode_history": "read",
   "get_fish_credits": "read",
   "get_fish_voice_capabilities": "read",
   "get_fish_voice_operation": "read",
@@ -12133,9 +12462,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "repair_job_audio": "propose",
   "request_line_retake": "generate",
   "request_provider_task_again": "generate",
+  "restore_episode_version": "propose",
   "resume_episode": "generate",
   "retain_pronunciation_audio": "generate",
-  "revert_sync_change": "owner",
+  "revert_sync_change": "propose",
   "save_pronunciation_evidence": "propose",
   "save_pronunciation_evidence_bulk": "propose",
   "save_show": "generate",
@@ -12170,8 +12500,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: a
   "repair_job_audio": "allowed",
   "request_line_retake": "refused",
   "request_provider_task_again": "refused",
+  "restore_episode_version": "refused",
   "resume_episode": "refused",
   "retain_pronunciation_audio": "none",
+  "revert_sync_change": "refused",
   "save_pronunciation_evidence": "none",
   "save_pronunciation_evidence_bulk": "none",
   "save_show": "none",
@@ -12423,7 +12755,7 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
   },
   "POST /v1/episodes/00000000-0000-4000-8000-000000000000/adopt": {
     "code": "invalid",
-    "error": "Invalid request: lineId: Required; takeId: Required; expectedAudioRevision: Required",
+    "error": "Invalid request: lineId: Required; takeId: Required",
     "status": 400,
   },
   "POST /v1/episodes/00000000-0000-4000-8000-000000000000/approval": {

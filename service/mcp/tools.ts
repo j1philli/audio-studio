@@ -15,6 +15,7 @@ import {parseScript} from '../../studio/script';
 import {GAIN_LIMIT} from '../../studio/mix-controls';
 import {resolveLaneOperations} from '../../studio/proposals';
 import {Forbidden, Invalid, NotFound} from '../errors';
+import type {Adopter} from '../takes';
 import {allowsEpisode, allowsShow, callerScope} from '../resource-scope';
 import {
   anyObject,
@@ -49,6 +50,13 @@ export type ServiceToolDeps = {
   fishAccount: Pick<FishAccount, 'read'>;
   /** W11: review notes written by agent connections. */
   reviewNotes: ReviewNotes;
+  /** DEV-44: the live version of an episode and its last change, for get_episode and list_episodes. */
+  live?: (episode: string) => {
+    liveVersion: string | null;
+    liveUpdatedAt: number | null;
+    liveUpdatedBy: {kind: string; name: string | null} | null;
+    asideVersions: number;
+  };
 };
 const empty = () => z.object({}).strict();
 const before = () => z.number().int().min(1).optional();
@@ -197,6 +205,26 @@ const archiveOut = () => ({
   archivedAt: timestamp().nullable(),
   archivedBy: z.string().nullable().describe('Who archived it: "Owner" or an agent connection’s label.'),
 });
+/** DEV-44: the episode's live version and its last change (absent when the service runs without sync). */
+const liveOut = () => ({
+  liveVersion: z
+    .string()
+    .nullable()
+    .optional()
+    .describe(
+      'The episode’s live version: what every app plays and every edit lands on (null before the first generation finishes). History: get_episode_history.',
+    ),
+  liveUpdatedAt: timestamp().nullable().optional().describe('When live last changed.'),
+  liveUpdatedBy: out({kind: z.string(), name: z.string().nullable()})
+    .nullable()
+    .optional()
+    .describe('Who made the last live change: kind owner, device, agent or service, and its name.'),
+  asideVersions: z
+    .number()
+    .int()
+    .optional()
+    .describe('Versions kept aside, not in live (device copies kept for comparison, legacy waiting edits).'),
+});
 const archiveResult = out({
   episodeId: id(),
   ...archiveOut(),
@@ -234,6 +262,7 @@ const episodeSummary = out({
   created: timestamp(),
   ...archiveOut(),
   ...heldOut(),
+  ...liveOut(),
 });
 
 const markupSummary = out({
@@ -967,17 +996,47 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Select a succeeded take for one episode line as the line’s audio, without generating or spending anything. The owner and agent credentials with the generate scope (limited to their shows/episodes) may call it; only a succeeded take of that line can be adopted. It changes which take the line uses and bumps audioRevision; it is reversible: adopt the original or any other succeeded take the same way. Each adoption is recorded in get_agent_activity (kind take_adopted, with who adopted it). Requires expectedAudioRevision from list_line_takes; a conflict preserves the existing choice and must be reconciled. After replacing a failed line’s take, call resume_episode to continue held lines.',
+        'Put a succeeded take on its line in the live episode (DEV-44: what every device plays, at once), without generating or spending anything. The take replaces the line’s clip in the live timeline and what follows moves with it, exactly as adopting a take in the app does; ad breaks and chapters follow their lines. Pass lineId and takeId for one line, or adoptions [{lineId, takeId, expectedTakeId?}] (up to 100) to adopt a batch as one live version and one history entry. The owner and agent credentials with the generate scope (within their shows) may call it; it is reversible: adopt the original or any other succeeded take, or revert it (revert_sync_change). Each adoption is recorded in get_agent_activity (kind take_adopted). Refusals change nothing: line_not_in_live (the line was removed from live), line_split (undo the split first), take_changed (expectedTakeId is not the take the line plays now). An episode with no live version yet (failed or held lines) adopts in production only (liveVersion null); then call resume_episode to continue held lines. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned). expectedAudioRevision is deprecated and ignored.',
       annotations: idempotent,
       input: z
-        .object({episodeId: uuid(), lineId: z.string(), takeId: uuid(), expectedAudioRevision: z.number().int().min(0)})
+        .object({
+          episodeId: uuid(),
+          lineId: z.string().optional(),
+          takeId: uuid().optional(),
+          expectedTakeId: uuid().optional().describe('Refuse if the line no longer plays this take.'),
+          adoptions: z
+            .array(z.object({lineId: z.string(), takeId: uuid(), expectedTakeId: uuid().optional()}).strict())
+            .min(1)
+            .max(100)
+            .optional(),
+          requestKey: z.string().min(1).max(160).optional(),
+          expectedAudioRevision: z.number().int().min(0).optional().describe('Deprecated (DEV-44): ignored.'),
+        })
         .strict(),
-      handler: ({episodeId, ...adoption}, c) =>
-        production.takes.adopt(
-          episodeId,
-          adoption,
-          c.owner || !c.principal ? {kind: 'owner'} : {kind: 'agent', id: c.principal.id, label: c.principal.label},
-        ),
+      handler: async ({episodeId, lineId, takeId, expectedTakeId, adoptions, requestKey, expectedAudioRevision}, c) => {
+        const by: Adopter =
+          c.owner || !c.principal ? {kind: 'owner'} : {kind: 'agent', id: c.principal.id, label: c.principal.label};
+        const list =
+          adoptions ??
+          (lineId !== undefined && takeId !== undefined
+            ? [{lineId, takeId, ...(expectedTakeId ? {expectedTakeId} : {})}]
+            : null);
+        if (!list || (adoptions && (lineId !== undefined || takeId !== undefined)))
+          throw new Invalid('Pass lineId and takeId, or adoptions (not both).', {code: 'invalid_arguments'});
+        if (!production.takes.liveAdopt)
+          return production.takes.adopt(
+            episodeId,
+            {lineId: list[0].lineId, takeId: list[0].takeId, expectedAudioRevision: expectedAudioRevision ?? 0},
+            by,
+          );
+        if (c.principal && c.principal.autoApply === false)
+          throw new Forbidden(
+            'This connection may not change the live episode: the owner turned off “Apply edits automatically” for it. Ask the owner to turn it on.',
+            {code: 'connection_not_live_writer'},
+          );
+        const landed = await production.takes.liveAdopt(episodeId, list, requestKey, by);
+        return adoptions ? landed : {...production.takes.list(episodeId, list[0].lineId, 0), ...landed};
+      },
     }),
     defineTool({
       name: 'list_shows',
@@ -1475,14 +1534,14 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
               code: 'invalid_cursor',
             });
           const rest = all.slice(start).filter(e => v.archived === 'include' || (v.archived === 'only') === e.archived),
-            items = rest.slice(0, v.limit);
+            items = rest.slice(0, v.limit).map(e => ({...e, ...d.live?.(e.id)}));
           return {
             items,
             nextCursor: rest.length > v.limit ? encodeCursor('list_episodes', items.at(-1)!.id) : null,
           };
         }
         const rows = production.list({limit: v.limit + 1, before, archived: v.archived}),
-          items = rows.slice(0, v.limit);
+          items = rows.slice(0, v.limit).map(e => ({...e, ...d.live?.(e.id)}));
         return {items, nextCursor: rows.length > v.limit ? encodeCursor('list_episodes', items.at(-1)!.id) : null};
       },
     }),
@@ -1575,6 +1634,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         audioRevision: z.number().int(),
         ...archiveOut(),
         ...heldOut(),
+        ...liveOut(),
         markupFindings,
         markupSummary,
         acceptMarkup: storedAcceptMarkup,
@@ -1833,6 +1893,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           ...withMarkup(episode, lintEpisode(markup, episode)),
           musicReuse: production.musicReuse(v.episodeId),
           loudnessPending: measured.pending,
+          ...d.live?.(v.episodeId),
         };
       },
     }),

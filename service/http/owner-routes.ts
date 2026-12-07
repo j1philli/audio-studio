@@ -283,6 +283,8 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       json({
         // DEV-43: apps show archive controls only when the service says it can archive.
         archiving: true,
+        // DEV-44: every edit lands on one live version per episode (GET /v1/sync/episodes/:id/live, /restore).
+        liveEditing: true,
         shows: production.shows(),
         episodes: production
           .list()
@@ -420,9 +422,24 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       kick();
       return json(result, 202);
     }),
-    route('owner', 'POST', pattern(`/v1/episodes/${ID}/adopt`), async ({req, params: [id]}) =>
-      json(production.takes.adopt(id, await readJson(req))),
-    ),
+    // DEV-44: with a live episode, the app's adoption lands on live like any other (its timeline is shared, and
+    // live decides each line's take); the per-line guard still applies when the app sends its counter.
+    route('owner', 'POST', pattern(`/v1/episodes/${ID}/adopt`), async ({req, params: [id]}) => {
+      const body = await readJson(req),
+        v = z
+          .object({
+            lineId: z.string().min(1).max(40),
+            takeId: z.string().uuid(),
+            expectedAudioRevision: z.number().int().nonnegative().optional(),
+          })
+          .strict()
+          .parse(body);
+      if (!d.sync.versions.head(id)) return json(production.takes.adopt(id, v));
+      if (v.expectedAudioRevision !== undefined)
+        production.takes.assertLineUnchanged(id, v.lineId, v.expectedAudioRevision);
+      await d.sync.adoptOnLive(id, [{lineId: v.lineId, takeId: v.takeId}], undefined, {kind: 'owner'});
+      return json(production.takes.list(id, v.lineId, 0));
+    }),
     // Provider tasks, Fish voices and transcriptions.
     route('owner', 'GET', '/v1/provider-tasks', ({url}) => json(tasks.listOwner(before(url)))),
     route('owner', 'POST', '/v1/provider-tasks', async ({req}) => json(tasks.queue(await readJson(req)), 202)),

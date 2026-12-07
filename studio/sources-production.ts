@@ -173,6 +173,7 @@ export const productionSources = {
         ...l,
         // DEV-43: set on every refresh, so a service rolled back to one without archiving clears it.
         archiving: remote.archiving === true,
+        liveEditing: remote.liveEditing === true,
         cloudShows: remote.shows,
         episodes: remote.episodes.map((e: any) => ({
           ...e,

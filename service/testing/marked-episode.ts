@@ -68,7 +68,7 @@ export async function markedFixture(cleanups: (() => Promise<void> | void)[]) {
   const project = (version: string) => currentProject(openDocument(app.sync.versions.get(version).snapshot.document));
   const head = () => app.sync.versions.head(ep.id)!;
   const propose = (base: string, requestKey: string, operations: unknown[]) =>
-    app.sync.proposeEdits({baseVersion: base, requestKey, label: requestKey, operations}, principal()) as any;
+    app.sync.proposeEdits({baseVersion: base, requestKey, label: requestKey, operations}, principal()) as Promise<any>;
   const call = async (name: string, args: Record<string, unknown>) =>
     (await app.registry.call(name, args, {owner: false, principal: principal(), requestId: 'ads'})) as any;
   const http = async (method: string, path: string, body?: unknown) => {

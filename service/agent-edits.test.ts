@@ -1,7 +1,8 @@
 /**
- * Agent edits land like a collaborator's (docs/implementation-reviews/agent-edits/resolution.md): MCP edits
- * apply as they arrive (fast-forward or a clean server merge), overlaps wait for the owner, restarts replace,
- * and every change can be reverted. Fixtures only: no provider, no network beyond 127.0.0.1.
+ * DEV-44, one live episode (docs/podbot-feedback-2026-11-19/dev-44/PLAN.md): every agent edit lands on the live
+ * version at once, replayed on live (the newer edit wins on the same item, and overwrote says so); nothing
+ * waits; a connection with automatic apply off is refused; restore and revert move live forward. Legacy
+ * waiting edits still apply through the owner's route. Fixtures only: no provider, no network beyond 127.0.0.1.
  */
 import {afterEach, expect, test} from 'bun:test';
 import {copyFileSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -92,7 +93,7 @@ async function fixture(script = 'Maya: Hello.') {
     requestKey: string,
     operations: unknown[],
     label = requestKey,
-  ) => app.sync.proposeEdits({baseVersion: base, requestKey, label, operations}, who.principal()) as any;
+  ) => app.sync.proposeEdits({baseVersion: base, requestKey, label, operations}, who.principal()) as Promise<any>;
   /** The owner's device edits the head (or `base`) and publishes it, like automatic sync does. */
   const ownerEdit = (requestKey: string, change: (p: Project) => Project, base = head()) => {
     const v = app.sync.versions.get(base),
@@ -111,7 +112,28 @@ async function fixture(script = 'Maya: Hello.') {
   };
   const history = async () => (await http('GET', `/v1/sync/episodes/${ep.id}/history`)).body;
   const stateOf = async (version: string) => (await history()).items.find((i: any) => i.version === version);
-  return {app, dir, ep, ownerDevice, http, agent, project, gains, head, propose, ownerEdit, history, stateOf};
+  /** DEV-44: the live history route (GET /live). */
+  const live = async () => (await http('GET', `/v1/sync/episodes/${ep.id}/live`)).body;
+  /** The owner restores a version (POST /restore). */
+  const restore = (body: Record<string, unknown>) =>
+    http('POST', `/v1/sync/episodes/${ep.id}/restore`, {device: ownerDevice, ...body});
+  return {
+    app,
+    dir,
+    ep,
+    ownerDevice,
+    http,
+    agent,
+    project,
+    gains,
+    head,
+    propose,
+    ownerEdit,
+    history,
+    stateOf,
+    live,
+    restore,
+  };
 }
 
 /** A published head from the bundled four-clip project (clips 1–4, gain 1). */
@@ -143,142 +165,135 @@ const setGain = (clip: string, gain: number) => (p: Project) => ({
   segments: p.segments.map(s => (s.id === clip ? {...s, gain} : s)),
 });
 
-test('an agent edit built on the head applies at once; one built before an owner edit merges over it', async () => {
+test('an agent edit lands on live at once; one built on an older base is replayed on live, never waits', async () => {
   const f = await seeded(),
     grok = f.agent('Grokbot');
-  const first = f.propose(grok, f.seed, 'quieter-1', [{kind: 'gain', clip: '1', gain: 0.5}], 'Quieter Maya');
-  expect(first).toMatchObject({state: 'applied', appliedAs: first.version, published: true, conflict: false});
+  const first = await f.propose(grok, f.seed, 'quieter-1', [{kind: 'gain', clip: '1', gain: 0.5}], 'Quieter Maya');
+  expect(first).toMatchObject({
+    state: 'applied',
+    appliedAs: first.version,
+    published: true,
+    conflict: false,
+    liveVersion: first.version,
+    overwrote: [],
+  });
   expect(first.message).toContain('Applied');
   expect(f.head()).toBe(first.version);
 
-  // The owner edits clip 3 after the agent read the head; the agent's next edit (clip 2) is still on its old base.
+  // The owner edits clip 3 after the agent read live; the agent's next edit (clip 2) is still on its old base.
   const owner = f.ownerEdit('owner-3', setGain('3', 0.3));
   expect(owner.published).toBe(true);
-  const second = f.propose(grok, first.version, 'quieter-2', [{kind: 'gain', clip: '2', gain: 0.7}], 'Quieter Eli');
-  expect(second.state).toBe('applied');
-  expect(second.appliedAs).not.toBe(second.version);
-  expect(f.head()).toBe(second.appliedAs);
-  const merged = f.app.sync.versions.get(second.appliedAs);
-  expect(merged.parents.sort()).toEqual([owner.version, second.version].sort());
-  expect(merged.label).toBe('Quieter Eli');
+  const second = await f.propose(
+    grok,
+    first.version,
+    'quieter-2',
+    [{kind: 'gain', clip: '2', gain: 0.7}],
+    'Quieter Eli',
+  );
+  // Replayed on live: one new live version on top of the owner's, no side branch and no merge commit.
+  expect(second).toMatchObject({
+    state: 'applied',
+    appliedAs: second.version,
+    liveVersion: second.version,
+    rebased: true,
+  });
+  expect(second.overwrote).toEqual([]);
+  expect(f.head()).toBe(second.version);
+  expect(f.app.sync.versions.get(second.version).parents).toEqual([owner.version]);
   expect(f.gains(f.head())).toEqual([0.5, 0.7, 0.3, 1]);
 
-  // History names the author and state; no client needs a device id to say who did what.
+  // /history keeps the shape installed apps parse; it names the author and state.
   const h = await f.history();
-  expect(h.head).toBe(second.appliedAs);
+  expect(h.head).toBe(second.version);
   const byVersion = new Map(h.items.map((i: any) => [i.version, i]));
-  expect(byVersion.get(second.appliedAs)).toMatchObject({
+  expect(byVersion.get(second.version)).toMatchObject({
     author: {kind: 'agent', name: 'Grokbot'},
     state: 'applied',
-    applies: second.version,
     inHead: true,
   });
-  expect(byVersion.get(second.version)).toMatchObject({state: 'applied', appliedAs: second.appliedAs, inHead: true});
   expect(byVersion.get(owner.version)).toMatchObject({author: {kind: 'owner'}, state: 'applied'});
   expect((await f.http('GET', `/v1/sync/episodes/${f.ep.id}/pending`)).body).toEqual({
-    head: second.appliedAs,
+    head: second.version,
     count: 0,
     groups: [],
   });
-  // The plain list keeps the shape installed apps parse.
   expect(Object.keys((await f.http('GET', `/v1/sync/episodes/${f.ep.id}`)).body.items[0]).sort()).toEqual(
     ['base', 'created', 'device', 'label', 'parents', 'published', 'version'].sort(),
   );
+  // DEV-44: /live lists every change that became live, newest first, with how and by whom.
+  const live = await f.live();
+  expect(live).toMatchObject({episodeId: f.ep.id, liveVersion: second.version, liveEditing: true, aside: []});
+  expect(live.items.map((i: any) => [i.version, i.kind, i.author.kind])).toEqual([
+    [second.version, 'edit', 'agent'],
+    [owner.version, 'edit', 'owner'],
+    [first.version, 'edit', 'agent'],
+    [f.seed, 'edit', 'owner'],
+  ]);
+  expect(live.items[0]).toMatchObject({previous: owner.version, isLive: true, label: 'Quieter Eli'});
   expect(f.app.store.used()).toBe(0);
 }, 30000);
 
-test('an overlap stays waiting with the head unchanged; the owner applies it once it is clean', async () => {
+test('the same item changed on both sides: the arriving edit wins, overwrote says so, and restore brings the other back', async () => {
   const f = await seeded(),
     grok = f.agent('Grokbot');
   const owner = f.ownerEdit('owner-1', setGain('1', 0.4));
-  const overlap = f.propose(grok, f.seed, 'louder-1', [{kind: 'gain', clip: '1', gain: 0.9}], 'Louder Maya');
-  expect(overlap.state).toBe('waiting');
-  expect(overlap.conflict).toBe(true);
-  expect(overlap.overlaps).toEqual([{clip: '1', what: 'volume', label: 'Maya · 0:00 · Volume'}]);
-  expect(overlap.message).toContain('overlaps');
-  expect(f.head()).toBe(owner.version);
-  const pending = (await f.http('GET', `/v1/sync/episodes/${f.ep.id}/pending`)).body;
-  expect(pending).toMatchObject({head: owner.version, count: 1});
-  expect(pending.groups).toEqual([
-    {
-      author: {kind: 'agent', name: 'Grokbot'},
-      earlierAttempts: 0,
-      items: [
-        {
-          version: overlap.version,
-          label: 'Louder Maya',
-          created: expect.any(Number),
-          summary: '1 clip quieter',
-          applies: 'conflict',
-          reason: 'overlap',
-          conflicts: [{clip: '1', what: 'volume', label: 'Maya · 0:00 · Volume'}],
-        },
-      ],
-    },
-  ]);
-  // Apply all stops at the overlap and changes nothing.
-  const stopped = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, {
-    device: f.ownerDevice,
-    requestKey: 'apply-1',
-    expectedHead: owner.version,
+  const louder = await f.propose(grok, f.seed, 'louder-1', [{kind: 'gain', clip: '1', gain: 0.9}], 'Louder Maya');
+  expect(louder).toMatchObject({state: 'applied', conflict: false, liveVersion: louder.version});
+  expect(louder.overwrote).toEqual([{clip: '1', group: 'edited since your base'}]);
+  expect(f.gains(f.head())).toEqual([0.9, 1, 1, 1]);
+  expect((await f.live()).items[0]).toMatchObject({
+    version: louder.version,
+    overwrote: [{clip: '1', group: 'edited since your base'}],
   });
-  expect(stopped.status).toBe(200);
-  expect(stopped.body).toMatchObject({
-    head: owner.version,
-    applied: [],
-    stopped: {version: overlap.version, reason: 'overlap', author: {kind: 'agent', name: 'Grokbot'}},
-    remaining: [],
+  // The owner's value is one restore away; the restore is a new live version on top, so nothing is lost.
+  const request = {requestKey: 'restore-owner', version: owner.version, expectedLiveVersion: louder.version};
+  const stale = await f.restore({...request, requestKey: 'restore-stale', expectedLiveVersion: owner.version});
+  expect([stale.status, stale.body.code]).toEqual([409, 'stale_head']);
+  const back = await f.restore(request);
+  expect(back.status).toBe(200);
+  expect(back.body).toMatchObject({changed: true, liveVersion: f.head()});
+  expect(f.gains(f.head())).toEqual([0.4, 1, 1, 1]);
+  expect(f.app.sync.versions.get(f.head()).base).toBe(louder.version);
+  expect((await f.live()).items[0]).toMatchObject({
+    kind: 'restore',
+    label: 'Restore: ' + f.app.sync.versions.get(owner.version).label,
+    previous: louder.version,
   });
-  expect(f.head()).toBe(owner.version);
-  expect((await f.stateOf(overlap.version)).state).toBe('waiting');
-  // Dismissing it records the owner's decision; the agent sees it.
-  const dismissed = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/dismiss`, {
-    device: f.ownerDevice,
-    requestKey: 'dismiss-1',
-    versions: [overlap.version],
-  });
-  expect(dismissed.body).toMatchObject({dismissed: [overlap.version], replayed: false});
-  expect((await f.stateOf(overlap.version)).state).toBe('dismissed');
+  // Retry-safe: the same request returns the first reply; restoring what is already live changes nothing.
+  expect((await f.restore(request)).body).toMatchObject({...back.body, replayed: true});
+  expect((await f.restore({requestKey: 'again', version: f.head()})).body).toMatchObject({changed: false});
 }, 30000);
 
-test('a connection that does not apply automatically waits; apply is retry-safe and refuses a stale head', async () => {
+test('a connection with automatic apply off is refused, never left waiting; turned back on, its edits land', async () => {
   const f = await seeded(),
     careful = f.agent('Careful bot');
-  // Turned off through the owner route (on by default).
   const off = await f.http('POST', `/v1/agent-connections/${careful.id}/settings`, {autoApply: false});
   expect(off.body.connection).toMatchObject({id: careful.id, autoApply: false});
   expect((await f.http('GET', '/v1/agent-connections')).body.connections[0].autoApply).toBe(false);
-  const edit = f.propose(careful, f.seed, 'master', [{kind: 'master', gainDb: -6}], 'Master −6 dB');
-  expect(edit).toMatchObject({state: 'waiting', published: false, appliedAs: null});
-  expect(edit.message).toContain('does not apply edits automatically');
+  await expect(
+    f.propose(careful, f.seed, 'master', [{kind: 'master', gainDb: -6}], 'Master −6 dB'),
+  ).rejects.toMatchObject({code: 'connection_not_live_writer', status: 403});
   expect(f.head()).toBe(f.seed);
-  const pending = (await f.http('GET', `/v1/sync/episodes/${f.ep.id}/pending`)).body;
-  expect(pending.groups[0].items[0]).toMatchObject({applies: 'fast-forward', summary: 'Master −6 dB'});
-
-  const request = {device: f.ownerDevice, requestKey: 'apply-master', expectedHead: f.seed};
-  const stale = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, {...request, expectedHead: edit.version});
-  expect(stale.status).toBe(409);
-  expect(stale.body.code).toBe('stale_head');
-  const applied = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, request);
-  expect(applied.body).toMatchObject({
-    head: edit.version,
-    applied: [{version: edit.version, appliedAs: edit.version, how: 'fast-forward', label: 'Master −6 dB'}],
-    stopped: null,
-    replayed: false,
-  });
-  expect(f.project(f.head()).master?.gainDb).toBe(-6);
-  // A lost reply: the same request again returns the first answer, even after the head moved on.
-  f.ownerEdit('later', setGain('4', 0.5));
-  const replay = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, request);
-  expect(replay.status).toBe(200);
-  expect(replay.body).toMatchObject({...applied.body, replayed: true});
-  const reused = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, {...request, versions: [edit.version]});
-  expect(reused.status).toBe(409);
-  expect(reused.body.code).toBe('request_key_reused');
-  expect((await f.stateOf(edit.version)).state).toBe('applied');
-  // Turning it back on applies the next edit at once.
+  expect(f.app.sync.versions.list(f.ep.id).items).toHaveLength(1);
+  expect((await f.http('GET', `/v1/sync/episodes/${f.ep.id}/pending`)).body.count).toBe(0);
+  // Every tool that changes live refuses it the same way, before doing anything.
+  const as = {owner: false, principal: careful.principal(), requestId: 'auto-apply-off'};
+  for (const [name, args] of [
+    [
+      'propose_sync_edits',
+      {episodeId: f.ep.id, requestKey: 'p', label: 'L', operations: [{kind: 'gain', clip: '1', gain: 0.5}]},
+    ],
+    ['revert_sync_change', {episodeId: f.ep.id, requestKey: 'r', expectedHead: f.seed, version: f.seed}],
+    ['restore_episode_version', {episodeId: f.ep.id, requestKey: 's', version: f.seed, expectedLiveVersion: f.seed}],
+    ['match_music_levels', {episodeId: f.ep.id, requestKey: 'm'}],
+  ] as const) {
+    const result = (await f.app.registry.call(name, args, as)) as any;
+    expect([name, result.isError, result.structuredContent?.code]).toEqual([name, true, 'connection_not_live_writer']);
+  }
+  expect(f.head()).toBe(f.seed);
   await f.http('POST', `/v1/agent-connections/${careful.id}/settings`, {autoApply: true});
-  expect(f.propose(careful, f.head(), 'next', [{kind: 'gain', clip: '2', gain: 0.8}]).state).toBe('applied');
+  expect((await f.propose(careful, f.head(), 'next', [{kind: 'gain', clip: '2', gain: 0.8}])).state).toBe('applied');
+  expect(f.gains(f.head())).toEqual([1, 0.8, 1, 1]);
 }, 30000);
 
 test('an eight-step chain recorded before states existed waits as one change and applies as one', async () => {
@@ -318,49 +333,56 @@ test('an eight-step chain recorded before states existed waits as one change and
   });
   for (const step of chain.slice(0, 7)) expect((await f.stateOf(step)).state).toBe('replaced');
 
-  const applied = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, {
-    device: f.ownerDevice,
-    requestKey: 'apply-all',
-    expectedHead: f.seed,
-  });
+  const request = {device: f.ownerDevice, requestKey: 'apply-all', expectedHead: f.seed};
+  const stale = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, {...request, expectedHead: chain[0]});
+  expect([stale.status, stale.body.code]).toEqual([409, 'stale_head']);
+  const applied = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, request);
   expect(applied.body.applied).toEqual([
     expect.objectContaining({version: chain[7], appliedAs: chain[7], how: 'fast-forward'}),
   ]);
   expect(f.head()).toBe(chain[7]);
   expect(f.project(f.head()).master?.gainDb).toBe(-8);
   for (const step of chain) expect(await f.stateOf(step)).toMatchObject({state: 'applied', appliedAs: chain[7]});
+  // A lost reply: the same request again returns the first answer, even after live moved on.
+  f.ownerEdit('later', setGain('4', 0.5));
+  expect((await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, request)).body).toMatchObject({
+    ...applied.body,
+    replayed: true,
+  });
 }, 30000);
 
-test('two agents: each edit lands, an overlap between them waits, and one agent never replaces the other', async () => {
+test('two agents: each edit lands, the later one wins on a clip both changed, and neither replaces the other', async () => {
   const f = await seeded(),
     grok = f.agent('Grokbot'),
     claude = f.agent('Claude');
-  const a = f.propose(grok, f.seed, 'grok-1', [{kind: 'gain', clip: '1', gain: 0.5}]),
-    b = f.propose(claude, f.seed, 'claude-2', [{kind: 'gain', clip: '2', gain: 0.6}]);
+  const a = await f.propose(grok, f.seed, 'grok-1', [{kind: 'gain', clip: '1', gain: 0.5}]),
+    b = await f.propose(claude, f.seed, 'claude-2', [{kind: 'gain', clip: '2', gain: 0.6}]);
   expect([a.state, b.state]).toEqual(['applied', 'applied']);
   expect(f.gains(f.head())).toEqual([0.5, 0.6, 1, 1]);
-  // Both touch clip 3 from the same old base: the first lands, the second waits.
-  const c = f.propose(grok, f.seed, 'grok-3', [{kind: 'gain', clip: '3', gain: 0.2}]),
-    d = f.propose(claude, f.seed, 'claude-3', [{kind: 'gain', clip: '3', gain: 0.9}]);
-  expect([c.state, d.state]).toEqual(['applied', 'waiting']);
-  expect(f.gains(f.head())).toEqual([0.5, 0.6, 0.2, 1]);
-  // Grokbot's newer waiting attempt replaces only Grokbot's own.
-  const e = f.propose(grok, f.seed, 'grok-4', [
-    {kind: 'gain', clip: '4', gain: 0.9},
-    {kind: 'gain', clip: '3', gain: 1.5},
-  ]);
-  expect(e.state).toBe('waiting');
-  expect((await f.stateOf(d.version)).state).toBe('waiting');
-  const pending = (await f.http('GET', `/v1/sync/episodes/${f.ep.id}/pending`)).body;
-  expect(pending.groups.map((g: any) => g.author.name).sort()).toEqual(['Claude', 'Grokbot']);
+  // Both touch clip 3 from the same old base: both land, the later arrival wins.
+  const c = await f.propose(grok, f.seed, 'grok-3', [{kind: 'gain', clip: '3', gain: 0.2}]),
+    d = await f.propose(claude, f.seed, 'claude-3', [{kind: 'gain', clip: '3', gain: 0.9}]);
+  expect([c.state, d.state]).toEqual(['applied', 'applied']);
+  expect(d.overwrote).toEqual([{clip: '3', group: 'edited since your base'}]);
+  expect(f.gains(f.head())).toEqual([0.5, 0.6, 0.9, 1]);
+  // Every change stays in live history under its author.
+  const live = await f.live();
+  expect(live.items.slice(0, 4).map((i: any) => i.author.name)).toEqual(['Claude', 'Grokbot', 'Claude', 'Grokbot']);
+  for (const v of [a, b, c, d]) expect((await f.stateOf(v.version)).state).toBe('applied');
+  // An operation on a clip live no longer has is refused, not parked.
+  const gone = f.ownerEdit('remove-4', p => ({...p, segments: p.segments.filter(s => s.id !== '4')}));
+  await expect(f.propose(grok, d.version, 'grok-4', [{kind: 'gain', clip: '4', gain: 0.5}])).rejects.toMatchObject({
+    code: 'clip_not_in_live',
+  });
+  expect(f.head()).toBe(gone.version);
 }, 30000);
 
 test('revert undoes one change in the middle and keeps later ones; an overlap with later edits is returned', async () => {
   const f = await seeded(),
     grok = f.agent('Grokbot');
-  const a = f.propose(grok, f.seed, 'a', [{kind: 'gain', clip: '1', gain: 0.5}], 'Quieter Maya'),
-    b = f.propose(grok, a.version, 'b', [{kind: 'gain', clip: '2', gain: 0.6}], 'Quieter Eli'),
-    c = f.propose(grok, b.version, 'c', [{kind: 'master', gainDb: -3}], 'Master −3 dB');
+  const a = await f.propose(grok, f.seed, 'a', [{kind: 'gain', clip: '1', gain: 0.5}], 'Quieter Maya'),
+    b = await f.propose(grok, a.version, 'b', [{kind: 'gain', clip: '2', gain: 0.6}], 'Quieter Eli'),
+    c = await f.propose(grok, b.version, 'c', [{kind: 'master', gainDb: -3}], 'Master −3 dB');
   expect([a.state, b.state, c.state]).toEqual(['applied', 'applied', 'applied']);
   expect(f.head()).toBe(c.version);
   const request = {device: f.ownerDevice, requestKey: 'revert-b', expectedHead: c.version, version: b.version};
@@ -377,11 +399,12 @@ test('revert undoes one change in the middle and keeps later ones; an overlap wi
     applies: b.version,
     label: 'Revert: Quieter Eli',
   });
+  expect((await f.live()).items[0]).toMatchObject({version: reverted.body.version, kind: 'revert'});
   expect((await f.http('POST', `/v1/sync/episodes/${f.ep.id}/revert`, request)).body).toMatchObject({
     ...reverted.body,
     replayed: true,
   });
-  // The owner changes clip 1 again; reverting A now overlaps that and changes nothing.
+  // The owner changes clip 1 again; reverting A now overlaps that and changes nothing (restore is the forced path).
   const owner = f.ownerEdit('owner-1', setGain('1', 0.3));
   const blocked = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/revert`, {
     device: f.ownerDevice,
@@ -398,7 +421,7 @@ test('revert undoes one change in the middle and keeps later ones; an overlap wi
   expect((await f.stateOf(a.version)).state).toBe('applied');
 }, 30000);
 
-test('MCP: a lost reply is replayed without applying twice, and agents see state in list_sync_versions', async () => {
+test('MCP: edits by episodeId, a lost reply replayed once, and agents revert and restore under their own name', async () => {
   const f = await seeded(),
     grok = f.agent('Grokbot'),
     server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: r => f.app.fetch(r)}),
@@ -410,59 +433,69 @@ test('MCP: a lost reply is replayed without applying twice, and agents see state
       requestInit: {headers: {Authorization: 'Bearer ' + grok.token}},
     }),
   );
-  const tools = (await client.listTools()).tools;
-  const propose = tools.find(t => t.name === 'propose_sync_edits')!;
-  expect(propose.description).toContain('takes effect at once');
-  expect(propose.description).not.toContain('native apps are closed');
-  for (const name of ['apply_sync_edits', 'revert_sync_change', 'dismiss_sync_edits', 'list_pending_sync_edits'])
-    expect(tools.map(t => t.name)).not.toContain(name);
+  const tools = (await client.listTools()).tools,
+    names = tools.map(t => t.name);
+  expect(tools.find(t => t.name === 'propose_sync_edits')!.description).toContain(
+    'every edit lands on the version everyone plays',
+  );
+  for (const name of ['revert_sync_change', 'restore_episode_version', 'get_episode_history'])
+    expect(names).toContain(name);
+  for (const name of ['apply_sync_edits', 'dismiss_sync_edits', 'list_pending_sync_edits'])
+    expect(names).not.toContain(name);
+  const call = async (name: string, args: Record<string, unknown>) =>
+    (await client.callTool({name, arguments: args})) as any;
+  // No baseVersion: the edit lands on live.
   const args = {
-    baseVersion: f.seed,
+    episodeId: f.ep.id,
     requestKey: 'mcp-master',
     label: 'Master −6 dB',
     operations: [{kind: 'master', gainDb: -6}],
   };
-  const first = (await client.callTool({name: 'propose_sync_edits', arguments: args})) as any;
+  const first = await call('propose_sync_edits', args);
   expect(first.isError).not.toBe(true);
-  expect(first.structuredContent).toMatchObject({state: 'applied', appliedAs: first.structuredContent.version});
-  const headAfter = f.head(),
-    count = f.app.sync.versions.list(f.ep.id).items.length;
-  const again = (await client.callTool({name: 'propose_sync_edits', arguments: args})) as any;
-  expect(again.structuredContent).toMatchObject({
-    version: first.structuredContent.version,
-    state: 'applied',
-    appliedAs: first.structuredContent.appliedAs,
-  });
-  expect(f.head()).toBe(headAfter);
+  expect(first.structuredContent).toMatchObject({state: 'applied', liveVersion: first.structuredContent.version});
+  const count = f.app.sync.versions.list(f.ep.id).items.length;
+  const again = await call('propose_sync_edits', args);
+  expect(again.structuredContent).toMatchObject({version: first.structuredContent.version, state: 'applied'});
   expect(f.app.sync.versions.list(f.ep.id).items.length).toBe(count);
   expect(f.project(f.head()).master?.gainDb).toBe(-6);
-  const listed = (await client.callTool({name: 'list_sync_versions', arguments: {episodeId: f.ep.id}})) as any;
-  expect(listed.isError).not.toBe(true);
+  // A request key is one request: other arguments under it are refused.
+  expect((await call('propose_sync_edits', {...args, label: 'Other'})).structuredContent.code).toBe(
+    'request_key_reused',
+  );
+  const listed = await call('list_sync_versions', {episodeId: f.ep.id});
+  expect(listed.structuredContent).toMatchObject({liveVersion: f.head()});
   expect(listed.structuredContent.items[0]).toMatchObject({
     version: first.structuredContent.version,
     author: {kind: 'agent', name: 'Grokbot'},
     state: 'applied',
     inHead: true,
   });
-  // The owner's tools: revert over MCP.
-  const owner = {owner: true, principal: null, requestId: 'agent-edits'};
-  const undone = (await f.app.registry.call(
-    'revert_sync_change',
-    {
-      episodeId: f.ep.id,
-      device: f.ownerDevice,
-      requestKey: 'undo-master',
-      expectedHead: f.head(),
-      version: first.structuredContent.version,
-    },
-    owner,
-  )) as any;
+  // The agent reverts its own change; the revert is recorded under the agent, not the owner.
+  const undone = await call('revert_sync_change', {
+    episodeId: f.ep.id,
+    requestKey: 'undo-master',
+    expectedHead: f.head(),
+    version: first.structuredContent.version,
+  });
   expect(undone.structuredContent).toMatchObject({reverted: true});
   expect(f.project(f.head()).master?.gainDb ?? 0).toBe(0);
-  const seen = (await client.callTool({name: 'list_sync_versions', arguments: {episodeId: f.ep.id}})) as any;
-  expect(seen.structuredContent.items.find((i: any) => i.version === first.structuredContent.version).state).toBe(
-    'reverted',
-  );
+  const history = (await call('get_episode_history', {episodeId: f.ep.id})).structuredContent;
+  expect(history.items[0]).toMatchObject({kind: 'revert', author: {kind: 'agent', name: 'Grokbot'}});
+  // Restore needs the live version the agent saw.
+  const restoreArgs = {episodeId: f.ep.id, requestKey: 'redo', version: first.structuredContent.version};
+  expect((await call('restore_episode_version', restoreArgs)).structuredContent.code).toBe('expected_live_required');
+  const redone = await call('restore_episode_version', {
+    ...restoreArgs,
+    requestKey: 'redo-2',
+    expectedLiveVersion: f.head(),
+  });
+  expect(redone.structuredContent).toMatchObject({changed: true, liveVersion: f.head()});
+  expect(f.project(f.head()).master?.gainDb).toBe(-6);
+  expect((await call('get_episode_history', {episodeId: f.ep.id})).structuredContent.items[0]).toMatchObject({
+    kind: 'restore',
+    author: {kind: 'agent', name: 'Grokbot'},
+  });
 }, 30000);
 
 // ---- generations ---------------------------------------------------------------------------------------
@@ -491,74 +524,64 @@ async function generated() {
   const generation = async (owner: boolean) => {
     const prepared = await f.app.sync.prepare(ep.id, owner);
     if (!('version' in prepared)) throw new Error('The episode is not ready.');
-    return prepared;
+    return prepared as typeof prepared & {generation: string; seed: string; liveVersion: string};
   };
   return {...f, ep, retake, head, generation};
 }
 
-test('generations build on the newest earlier one, so v8a/b/c restarts on retakes leave only v8c applied', async () => {
+test('generations stay aside: prepare gives live to build on, the generation as seed, and restore brings retakes in', async () => {
   const f = await generated(),
-    grok = f.agent('Grokbot', false);
+    grok = f.agent('Grokbot');
   const g1 = await f.generation(true);
-  expect(g1.published).toBe(true);
+  expect(g1).toMatchObject({published: true, version: g1.generation, seed: g1.generation, liveVersion: g1.generation});
   expect(f.head()).toBe(g1.version);
-  const v8a = f.propose(grok, g1.version, 'v8a', [{kind: 'master', gainDb: -6}], 'J2 v8a: master −6 dB');
-  f.retake(0, 13);
-  const g14 = await f.generation(false);
-  // Linked to generation 1 although revisions 1–12 never existed.
-  expect(f.app.sync.versions.get(g14.version)).toMatchObject({base: g1.version, label: 'Generated performances 14'});
-  expect(g14.published).toBe(false);
-  const v8b = f.propose(grok, g14.version, 'v8b', [{kind: 'master', gainDb: -6}], 'J2 v8b: names');
-  f.retake(1, 20);
-  const g21 = await f.generation(false);
-  f.retake(1, 26);
-  const g27 = await f.generation(false);
-  expect(f.app.sync.versions.get(g27.version).base).toBe(g21.version);
-  // The owner moved to generation 14 earlier and edited on it.
-  f.app.sync.choose({
-    episode: f.ep.id,
-    device: f.ownerDevice,
+  const v8a = await f.propose(grok, g1.version, 'v8a', [{kind: 'master', gainDb: -6}], 'J2 v8a: master −6 dB');
+  expect(f.head()).toBe(v8a.version);
+  // A retake adopted outside live (revision 13): its generation is recorded, linked to generation 1, and never
+  // becomes live by itself — even for the owner.
+  const job = f.retake(0, 13);
+  const g14 = await f.generation(true);
+  expect(f.app.sync.versions.get(g14.generation)).toMatchObject({base: g1.version, label: 'Generated performances 14'});
+  expect(g14).toMatchObject({version: v8a.version, liveVersion: v8a.version, seed: g14.generation});
+  expect(f.head()).toBe(v8a.version);
+  // An agent's next edit lands on live: −6 then −3 is −3, never stacked.
+  const v8b = await f.propose(grok, g14.version, 'v8b', [{kind: 'master', gainDb: -3}], 'J2 v8b');
+  expect(f.head()).toBe(v8b.version);
+  expect(f.project(f.head()!).master?.gainDb).toBe(-3);
+  // Generations are not listed as set aside.
+  expect((await f.live()).aside).toEqual([]);
+  // Restore merge brings the retake onto live and keeps the agent's edit.
+  const merged = await f.restore({
     requestKey: 'take-14',
-    wanted: g14.version,
-    expectedHead: g1.version,
+    version: g14.generation,
+    mode: 'merge',
+    expectedLiveVersion: v8b.version,
   });
-  const owner = f.ownerEdit('owner-gain', setGain(f.project(g14.version).segments[0].id, 0.5), g14.version);
-  expect(owner.published).toBe(true);
-  const v8c = f.propose(
-    grok,
-    g27.version,
-    'v8c',
-    [{kind: 'master', gainDb: -6}],
-    'J2 v8c names: master −6 dB, name retakes',
-  );
-  expect(v8c.state).toBe('waiting');
-  expect((await f.stateOf(v8b.version)).state).toBe('replaced');
-  expect(await f.stateOf(v8a.version)).toMatchObject({state: 'replaced', replacedBy: v8b.version});
-
-  const pending = (await f.http('GET', `/v1/sync/episodes/${f.ep.id}/pending`)).body;
-  expect(pending.groups).toHaveLength(1);
-  expect(pending.groups[0]).toMatchObject({earlierAttempts: 2});
-  expect(pending.groups[0].items).toEqual([
-    expect.objectContaining({version: v8c.version, applies: 'clean', summary: 'Master −6 dB · 1 line re-recorded'}),
-  ]);
-  const applied = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/apply`, {
-    device: f.ownerDevice,
-    requestKey: 'apply-all',
-    expectedHead: owner.version,
-  });
-  expect(applied.body.applied).toEqual([expect.objectContaining({version: v8c.version, how: 'merged'})]);
-  const result = f.project(f.head()!),
-    retaken = f.project(g27.version);
-  // v8c's values once (−6, not −18), its retakes, and the owner's gain.
-  expect(result.master?.gainDb).toBe(-6);
-  expect(result.segments.map(s => s.assetId)).toEqual(retaken.segments.map(s => s.assetId));
-  expect(result.segments[0].gain).toBe(0.5);
-  expect(f.app.sync.versions.get(f.head()!).parents.sort()).toEqual([owner.version, v8c.version].sort());
-  expect((await f.stateOf(v8a.version)).state).toBe('replaced');
-  expect((await f.stateOf(v8b.version)).state).toBe('replaced');
-  expect((await f.stateOf(v8c.version)).state).toBe('applied');
-  expect((await f.stateOf(g27.version)).author).toEqual({kind: 'server', name: 'Audio Studio'});
+  expect(merged.body).toMatchObject({changed: true});
+  const result = f.project(f.head()!);
+  expect(result.master?.gainDb).toBe(-3);
+  expect(result.segments.map(s => s.assetId)).toEqual(f.project(g14.generation).segments.map(s => s.assetId));
+  expect(result.assets.find(a => a.id === result.segments[0].assetId)?.src).toBe(`app:/data/${job}.wav`);
+  expect((await f.live()).items[0]).toMatchObject({kind: 'restore', author: {kind: 'owner'}});
+  // The deprecated choose is a restore too: the chosen timeline goes on top of live, never a jump back.
+  const before = f.head()!,
+    chosen = f.app.sync.choose({
+      episode: f.ep.id,
+      device: f.ownerDevice,
+      requestKey: 'take-1',
+      wanted: g1.version,
+      expectedHead: before,
+    }) as any;
+  expect(chosen.version).toBe(f.head());
+  expect(f.head()).not.toBe(g1.version);
+  expect(f.app.sync.versions.get(f.head()!).base).toBe(before);
+  expect(f.project(f.head()!).segments).toEqual(f.project(g1.version).segments);
+  expect(f.project(f.head()!).master?.gainDb ?? 0).toBe(0);
+  expect((await f.stateOf(newestGeneration(f))).author).toEqual({kind: 'server', name: 'Audio Studio'});
 }, 60000);
+/** The newest generation recorded for the fixture's episode. */
+const newestGeneration = (f: Awaited<ReturnType<typeof generated>>) =>
+  f.app.sync.versions.generations(f.ep.id).at(-1)!.version;
 
 test('generations recorded before the ancestry fix still share a base with later ones', async () => {
   const f = await seeded(),
@@ -604,13 +627,12 @@ function silentWav(path: string, seconds: number) {
   writeFileSync(path, wav);
 }
 
-test('an agent revising its own applied edit after a retake builds on the head, so it applies without asking', async () => {
-  // Jace 3, 2026-11-30: Grokbot's v5 moved a clip; a retake of an earlier line came out longer; Grokbot's v5b,
-  // built on that generation, moved the same clip again and waited as an overlap with v5.
+test('Jace 3: a longer retake merged onto live carries an agent’s move by the retake’s ripple; later edits land as said', async () => {
+  // 2026-11-30: Grokbot's v5 moved a clip; a retake of an earlier line came out longer; Grokbot's v5b moved the
+  // same clip again. Under DEV-44 nothing waits: the shifts add on the merge, and each edit sets what it says.
   const f = await generated(),
     grok = f.agent('Grokbot', true);
   const g1 = await f.generation(true);
-  expect(f.head()).toBe(g1.version);
   const second = () => f.project(f.head()!).segments[1];
   const move = (version: string, by: number) => {
     const line = f.project(version).segments[1];
@@ -622,11 +644,11 @@ test('an agent revising its own applied edit after a retake builds on the head, 
       sourceEnd: line.sourceEnd,
     };
   };
-  const v5 = f.propose(grok, g1.version, 'v5', [{kind: 'master', gainDb: -6}, move(g1.version, 0.5)], 'J3 v5');
+  const v5 = await f.propose(grok, g1.version, 'v5', [{kind: 'master', gainDb: -6}, move(g1.version, 0.5)], 'J3 v5');
   expect(v5.state).toBe('applied');
   const afterV5 = second().start;
 
-  // Line 1 re-recorded one second longer, adopted as audio revision 13.
+  // Line 1 re-recorded one second longer, adopted as audio revision 13 outside live.
   const line = f.app.production.episode(f.ep.id).lines[0],
     longer = f.project(g1.version).segments[0].end - f.project(g1.version).segments[0].start + 1,
     job = f.app.store.enqueue({text: 'Retake', voice_id: 'synthetic'}, 'retake-longer');
@@ -636,33 +658,39 @@ test('an agent revising its own applied edit after a retake builds on the head, 
   f.app.store.db.query('INSERT OR REPLACE INTO episode_audio_revisions VALUES (?,?)').run(f.ep.id, 13);
 
   const prepared = (await f.generation(false)) as any;
-  // The generation is still recorded on the previous one; the version to build on is the head with the retake.
   expect(f.app.sync.versions.get(prepared.generation).base).toBe(g1.version);
-  expect(f.app.sync.versions.get(prepared.version).base).toBe(f.head());
-  const rebased = f.project(prepared.version);
-  expect(rebased.master?.gainDb).toBe(-6);
-  expect(rebased.segments[0].assetId).toContain(job.id);
-  // v5's move kept, carried a second later by the longer line.
-  expect(rebased.segments[1].start).toBeCloseTo(afterV5 + 1, 3);
-  expect(f.head()).toBe(v5.appliedAs ?? v5.version);
+  expect(prepared.version).toBe(f.head());
+  expect(f.head()).toBe(v5.version);
+  const merged = f.app.sync.restore(
+    f.ep.id,
+    {
+      device: f.ownerDevice,
+      requestKey: 'retake-in',
+      version: prepared.generation,
+      mode: 'merge',
+      expectedLiveVersion: v5.version,
+    },
+    {kind: 'owner', id: f.ownerDevice, name: null},
+  ) as any;
+  expect(merged).toMatchObject({changed: true, liveVersion: f.head()});
+  const onLive = f.project(f.head()!);
+  expect(onLive.master?.gainDb).toBe(-6);
+  expect(onLive.segments[0].assetId).toContain(job.id);
+  // v5's +0.5 s and the retake's +1 s ripple add.
+  expect(second().start).toBeCloseTo(afterV5 + 1, 3);
 
-  // On the bare generation the same revision overlaps v5 (the card the owner saw)…
-  const onGeneration = f.propose(
-    grok,
-    prepared.generation,
-    'v5b-old-path',
-    [move(prepared.generation, 0.25)],
-    'J3 v5b',
-  );
-  expect(onGeneration.state).toBe('waiting');
-  // …and on the version prepare now gives, it applies at once: Grokbot's newer intent wins over its own older one.
-  const v5b = f.propose(grok, prepared.version, 'v5b', [move(prepared.version, -0.25)], 'J3 v5b');
-  expect(v5b.state).toBe('applied');
+  // v5b built on live: applies as said.
+  const v5b = await f.propose(grok, f.head()!, 'v5b', [move(f.head()!, -0.25)], 'J3 v5b');
+  expect(v5b).toMatchObject({state: 'applied', overwrote: []});
   expect(second().start).toBeCloseTo(afterV5 + 1 - 0.25, 3);
   expect(f.project(f.head()!).segments[0].assetId).toContain(job.id);
-  // Asked again, prepare gives the same version for the same head (a lost reply is safe to retry).
+  // Built on the stale generation, it still lands (the newer edit wins on that clip) and says what it replaced.
+  const stale = await f.propose(grok, prepared.generation, 'v5c', [move(prepared.generation, 0.6)], 'J3 v5c');
+  expect(stale).toMatchObject({state: 'applied', rebased: true});
+  expect(stale.overwrote).toEqual([{clip: second().id, group: 'edited since your base'}]);
+  expect(second().start).toBeCloseTo(f.project(prepared.generation).segments[1].start + 0.6, 3);
+  // Asked again, prepare gives the same generation and live (a lost reply is safe to retry).
   const again = (await f.generation(false)) as any;
   expect(again.generation).toBe(prepared.generation);
-  // The head holds the retake now: the next edit builds on the head itself.
   expect(again.version).toBe(f.head());
 }, 60000);

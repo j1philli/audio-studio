@@ -189,7 +189,10 @@ for (const altered of [true, false])
                 }))
               : table === 'agent_connections'
                 ? before[table].map(r => ({...(r as object), resources: null, auto_apply: 1}))
-                : before[table];
+                : table === 'take_adoptions'
+                  ? // v15 stamps each older adoption with its episode's audio revision (0 when none).
+                    before[table].map(r => ({...(r as object), revision: 0}))
+                  : before[table];
           expect(after[table], table).toEqual(expected);
         }
         expect(store.get('job.provider-receipt:x')).toEqual({a: 1});

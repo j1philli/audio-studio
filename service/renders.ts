@@ -916,6 +916,15 @@ export class Renders {
       plan: payload.plan,
     };
   }
+  private liveness(row: Row) {
+    let liveVersion: string | null = null;
+    try {
+      liveVersion = this.deps.sync.versions.head(row.episode);
+    } catch {
+      liveVersion = null;
+    }
+    return {liveVersion, isLive: row.version ? row.version === liveVersion : null};
+  }
   private view(row: Row, options: {cached?: boolean; ttlSeconds?: number} = {}) {
     const payload = JSON.parse(row.payload) as Payload,
       result = row.result ? (JSON.parse(row.result) as Result) : null,
@@ -958,6 +967,9 @@ export class Renders {
       episodeId: row.episode,
       versionId: row.version,
       source: row.source,
+      // DEV-44: whether this render is of the live episode (what every device plays) as of this read. A render of
+      // generated audio (no live version then) is null: it is not a version of the timeline.
+      ...this.liveness(row),
       format: row.format,
       mimeType: ext === 'mp3' ? 'audio/mpeg' : 'audio/wav',
       filename: `${slug(payload.tags.show)}-${slug(payload.tags.title)}.${ext}`,
@@ -1945,7 +1957,7 @@ export function renderTools(renders: Renders): ToolDefinition[] {
         return targets;
       },
       description:
-        'Render an episode’s finished mix to a downloadable MP3 (CBR, ID3 title/show/episode tags and chapter markers from [CHAPTER] cues) or 16-bit WAV, exactly as the app mixes it: clip placement, trims, gain (up to +12 dB), mute, fades, gain automation (swells/dips) and music ducking with phrase hold, and the master gain (the mix’s master edit plus masterGainDb), through a master soft-clip guard (identity below −1 dBFS) so boosts cannot clip. Ad breaks are returned separately as adBreaks [{at, label}] (points, for mid-roll timestamps); adBreakChapters: true also writes them as chapters. Source: versionId (a cloud branch), else the episode’s published head, else its completed generated audio. Rendering uses no provider and spends no credits. Returns a render task; poll get_render for status and a download link. Identical requests return the same cached render. normalize applies podcast loudness: −16 LUFS integrated with a −1.5 dBTP true-peak ceiling by default, or {lufs, truePeak}; get_render reports loudness.input and loudness.output (integrated LUFS, true peak dBTP, LRA) of the delivered file, measured after MP3 encoding and compensated to within 0.1 LU of target when the ceiling allows (off by default). Assets in the same render (each a file in get_render.artifacts with its own signed link, still free and cached by content): stems (one WAV per lane — voice, music, effects, or per speaker — aligned to 0 with the mix’s gain, automation, ducking and master gain, summing to the mix before the master guard and loudness), labels (an Audacity label track of chapters, ad breaks, gaps, line starts with speaker and first words, optional review notes, plus markers.json), captions (SRT and WebVTT from the clean line text: tags and [directions] removed, cues of at most two 42-character lines and 7 s, timed by local line-check words when checked, else proportionally), clips (audio excerpts of the delivered mix with short fades) and video (an MP4 for YouTube or Shorts: artwork or a colour title card, optional waveform and burned captions, chapter metadata; H.264 High yuv420p, AAC 192k, faststart).',
+        'Render an episode’s finished mix to a downloadable MP3 (CBR, ID3 title/show/episode tags and chapter markers from [CHAPTER] cues) or 16-bit WAV, exactly as the app mixes it: clip placement, trims, gain (up to +12 dB), mute, fades, gain automation (swells/dips) and music ducking with phrase hold, and the master gain (the mix’s master edit plus masterGainDb), through a master soft-clip guard (identity below −1 dBFS) so boosts cannot clip. Ad breaks are returned separately as adBreaks [{at, label}] (points, for mid-roll timestamps); adBreakChapters: true also writes them as chapters. Source: versionId (any version in get_episode_history, to hear the past), else the live episode (what every device plays; DEV-44), else its completed generated audio. liveVersion and isLive (false once live has moved on; null for generated audio) say whether the render is of the live episode, checked each time you read it. Rendering uses no provider and spends no credits. Returns a render task; poll get_render for status and a download link. Identical requests return the same cached render. normalize applies podcast loudness: −16 LUFS integrated with a −1.5 dBTP true-peak ceiling by default, or {lufs, truePeak}; get_render reports loudness.input and loudness.output (integrated LUFS, true peak dBTP, LRA) of the delivered file, measured after MP3 encoding and compensated to within 0.1 LU of target when the ceiling allows (off by default). Assets in the same render (each a file in get_render.artifacts with its own signed link, still free and cached by content): stems (one WAV per lane — voice, music, effects, or per speaker — aligned to 0 with the mix’s gain, automation, ducking and master gain, summing to the mix before the master guard and loudness), labels (an Audacity label track of chapters, ad breaks, gaps, line starts with speaker and first words, optional review notes, plus markers.json), captions (SRT and WebVTT from the clean line text: tags and [directions] removed, cues of at most two 42-character lines and 7 s, timed by local line-check words when checked, else proportionally), clips (audio excerpts of the delivered mix with short fades) and video (an MP4 for YouTube or Shorts: artwork or a colour title card, optional waveform and burned captions, chapter metadata; H.264 High yuv420p, AAC 192k, faststart).',
       annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true},
       input: zv4
         .object({

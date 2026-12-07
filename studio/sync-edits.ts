@@ -9,6 +9,9 @@
  * (404) leaves everything as it was: no banner, the plain version list.
  *
  * Nothing here shows a hash or a device id: people and agents are named from the service's authors.
+ *
+ * DEV-44: a service with one live version per episode (GET …/live) also gives what each live change replaced
+ * (`overwrote`) and the copies not in live; Restore (POST …/restore) puts a version back on top of live.
  */
 import {z} from 'zod';
 import type {Storage} from './app.contract.d.ts';
@@ -39,7 +42,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/),
     ),
   }),
   request = z.object({
-    kind: z.enum(['apply', 'revert', 'dismiss']),
+    kind: z.enum(['apply', 'revert', 'dismiss', 'restore']),
     /** What the person asked for (the versions, or "all"): a retry of the same ask resends this body. */
     intent: z.string(),
     body: z.record(z.string(), z.unknown()),
@@ -51,6 +54,20 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/),
     message: z.string(),
     conflicts: z.array(z.string()),
   }),
+  /** DEV-44: GET …/live (only what this device shows). */
+  liveReply = z.object({
+    liveVersion: hash.nullable(),
+    items: z.array(
+      z.object({
+        version: hash,
+        kind: z.string().nullable(),
+        previous: hash.nullable(),
+        isLive: z.boolean(),
+        overwrote: z.array(z.object({clip: z.string(), group: z.string()})).default([]),
+      }),
+    ),
+    aside: z.array(z.object({version: hash})).default([]),
+  }),
   cacheSchema = z.object({
     format: z.literal(1),
     service: z.string(),
@@ -59,7 +76,9 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/),
     pending: pendingReply.nullable(),
     request: request.nullable(),
     stopped: stopped.nullable(),
+    live: liveReply.nullable().default(null),
   });
+type LiveHistory = z.infer<typeof liveReply>;
 export type PendingEdits = z.infer<typeof pendingReply>;
 type EditsCache = z.infer<typeof cacheSchema>;
 type Stop = z.infer<typeof stopped>;
@@ -77,7 +96,7 @@ async function readCache(storage: Storage, service: string, source: string): Pro
     );
     if (v.service === service && v.source === source) return v;
   } catch {}
-  return {format: 1, service, source, supported: false, pending: null, request: null, stopped: null};
+  return {format: 1, service, source, supported: false, pending: null, request: null, stopped: null, live: null};
 }
 async function changeCache(
   storage: Storage,
@@ -189,7 +208,16 @@ export async function refreshPendingEdits(
     response = await http(`/v1/sync/episodes/${episode}/pending`);
   if (response.status === 404) {
     await response.text().catch(() => '');
-    return changeCache(storage, service, source, c => ({...c, supported: false, pending: null}));
+    return changeCache(storage, service, source, c => ({...c, supported: false, pending: null, live: null}));
+  }
+  // DEV-44: live history, where the service keeps it (an older service answers 404: nothing changes).
+  let live: LiveHistory | null = null;
+  try {
+    const r = await http(`/v1/sync/episodes/${episode}/live`);
+    if (r.status === 404) await r.text().catch(() => '');
+    else live = liveReply.parse(await answer(r));
+  } catch {
+    live = (await readCache(storage, service, source)).live;
   }
   let pending = pendingReply.parse(await answer(response));
   await nextTurn();
@@ -209,7 +237,12 @@ export async function refreshPendingEdits(
       // Left for the next cycle; the banner never counts them.
     }
   }
-  return changeCache(storage, service, source, c => ({...c, supported: true, pending}));
+  return changeCache(storage, service, source, c => ({...c, supported: true, pending, live}));
+}
+
+/** DEV-44: whether this service answered /live for the episode (it keeps one live version and merges onto it). */
+export async function keepsLive(storage: Storage, service: string, source: string) {
+  return (await readCache(storage, service, source)).live !== null;
 }
 
 /** Sends the saved request for `intent`, or saves a new one first; it is forgotten once the service answers. */
@@ -218,7 +251,7 @@ async function decide(
   service: string,
   source: string,
   http: SyncHttp,
-  kind: 'apply' | 'revert' | 'dismiss',
+  kind: 'apply' | 'revert' | 'dismiss' | 'restore',
   intent: string,
   fresh: () => Promise<Record<string, unknown>>,
 ) {
@@ -347,6 +380,44 @@ export async function revertChange(
   };
 }
 
+/**
+ * DEV-44: puts `version` back as the live episode, on top of live (nothing is lost: the version it replaces
+ * stays in history). Every device follows it like any change.
+ */
+export async function restoreVersion(
+  storage: Storage,
+  service: string,
+  source: string,
+  http: SyncHttp,
+  version: string,
+): Promise<EditOutcome & {restored: boolean}> {
+  const episode = source.slice(8),
+    device = (await readSync(storage, service, source)).device;
+  const once = () =>
+    decide(storage, service, source, http, 'restore', version, async () => ({
+      device,
+      requestKey: crypto.randomUUID(),
+      version,
+      mode: 'replace',
+      expectedLiveVersion: await headNow(http, episode),
+    }));
+  let result;
+  try {
+    result = await once();
+  } catch (e) {
+    if (!stale(e)) throw e;
+    result = await once();
+  }
+  return {
+    applied: 0,
+    stopped: null,
+    reverted: false,
+    restored: result.changed === true,
+    message: result.changed === true ? '' : 'This version is already what plays.',
+    review: '',
+  };
+}
+
 /** Declines waiting edits; they stay listed under Advanced. */
 export async function dismissEdits(
   storage: Storage,
@@ -432,6 +503,10 @@ export async function editsView(storage: Storage, service: string, source: strin
 
   // History: every applied change, newest first. A change merged into a service version shows once, as
   // that version (named by its author); without the history route, every version as listed.
+  // DEV-44: with live history, any earlier live version can be restored, and copies not in live say so.
+  const live = cache.live,
+    inLive = new Map((live?.items ?? []).map(i => [i.version, i])),
+    aside = new Set((live?.aside ?? []).map(i => i.version));
   const supported = state.items.some(i => i.author !== undefined),
     visible = (i: SyncEntry) =>
       !supported || ((i.state === 'applied' || i.state === 'reverted') && (i.appliedAs ?? i.version) === i.version),
@@ -445,6 +520,7 @@ export async function editsView(storage: Storage, service: string, source: strin
       canRevert: supported && i.state === 'applied' && i.inHead === true && (i.base !== null || i.parents.length > 0),
       before: i.base ?? i.parents[0] ?? '',
       agent: i.author?.kind === 'agent',
+      canRestore: !!live && i.version !== state.head && (inLive.has(i.version) || i.inHead === true),
     })),
     others = supported
       ? state.items
@@ -455,17 +531,19 @@ export async function editsView(storage: Storage, service: string, source: strin
             title: whatChanged(i),
             when: when(i.created, offset),
             status:
-              i.state === 'waiting'
-                ? 'Waiting'
-                : i.state === 'replaced'
-                  ? 'Replaced by a newer attempt'
-                  : i.state === 'dismissed'
-                    ? 'Dismissed'
-                    : (i.appliedAs ?? i.version) !== i.version && i.state === 'applied'
-                      ? 'Included in a later version'
-                      : i.author?.kind === 'server'
-                        ? 'Recordings not in use'
-                        : 'Not in the current version',
+              aside.has(i.version) && i.state !== 'dismissed' && i.state !== 'replaced'
+                ? 'Not in live'
+                : i.state === 'waiting'
+                  ? 'Waiting'
+                  : i.state === 'replaced'
+                    ? 'Replaced by a newer attempt'
+                    : i.state === 'dismissed'
+                      ? 'Dismissed'
+                      : (i.appliedAs ?? i.version) !== i.version && i.state === 'applied'
+                        ? 'Included in a later version'
+                        : i.author?.kind === 'server'
+                          ? 'Recordings not in use'
+                          : 'Not in the current version',
           }))
       : [];
   return {
@@ -505,6 +583,21 @@ export async function editsView(storage: Storage, service: string, source: strin
     deviceState,
     history: rows,
     others,
+    liveEditing: !!live,
+    ...overwroteNotice(live, state.head, head ? whoMade(head, state.device) : ''),
+  };
+}
+/**
+ * DEV-44: when the live change was made on an older version and replaced newer edits to the same items (the
+ * newer edit wins), say so and offer the version before it.
+ */
+function overwroteNotice(live: LiveHistory | null, head: string | null, who: string) {
+  const entry = live?.items.find(i => i.version === head);
+  if (!entry || !entry.overwrote.length || !entry.previous) return {overwroteNote: '', overwroteBefore: ''};
+  const clips = new Set(entry.overwrote.map(o => o.clip)).size;
+  return {
+    overwroteNote: `${who || 'This change'} replaced newer edits to ${plural(clips, 'clip')}. Restore the version before it to get them back.`,
+    overwroteBefore: entry.previous,
   };
 }
 export type EditsView = Awaited<ReturnType<typeof editsView>>;
@@ -533,4 +626,7 @@ export const emptyEditsView = (source: string): EditsView => ({
   deviceState: 'not-shared',
   history: [],
   others: [],
+  liveEditing: false,
+  overwroteNote: '',
+  overwroteBefore: '',
 });

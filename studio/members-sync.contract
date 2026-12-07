@@ -73,6 +73,7 @@ members Studio
   derive syncEditMessage = match syncEditDone { case some(r) => (r.source == project.src and r.ok ? r.message : ""), case none => "" }
   derive syncEditReview = match syncEditDone { case some(r) => (r.source == project.src and r.ok ? r.review : ""), case none => "" }
   derive syncEditReverted = match syncEditDone { case some(r) => r.source == project.src and r.ok and r.kind == "revert" and r.reverted, case none => false }
+  derive syncEditRestored = match syncEditDone { case some(r) => r.source == project.src and r.ok and r.kind == "restore" and r.restored, case none => false }
   // The notice lasts until the next edit, undo or redo (the timeline's revision moves).
   derive arrivalShown = syncEdits.arrivalName != "" and syncEdits.arrivalRevision == project.revision
   derive versionsDeviceText = syncEdits.deviceState == "up-to-date" ? "This device is up to date" : syncEdits.deviceState == "sharing" ? "Sharing your edits…" : syncEdits.deviceState == "downloading" ? (autoSyncNotice != "" ? `Couldn’t load the newer version · ${autoSyncNotice}` : (incomingAgent != "" ? `${incomingAgent}’s changes load when you pause` : "Getting the newer version…")) : syncEdits.deviceState == "review" ? "Changed here and on another device · choose what to keep" : "Not shared yet"
@@ -81,6 +82,9 @@ members Studio
     send syncEditDone = syncEditAction(project.src, endpoint, token, "apply", versions, "", not paused or auditionActive)
   action revertSyncChange(version: string, before: string)
     send syncEditDone = syncEditAction(project.src, endpoint, token, "revert", version, before, not paused or auditionActive)
+  // DEV-44: a version back on top of the live episode (every device follows).
+  action restoreSyncVersion(version: string)
+    send syncEditDone = syncEditAction(project.src, endpoint, token, "restore", version, "", not paused or auditionActive)
   action dismissAgentEdits(versions: string)
     send syncEditDone = syncEditAction(project.src, endpoint, token, "dismiss", versions, "", not paused or auditionActive)
   action reviewSyncEdit(version: string)

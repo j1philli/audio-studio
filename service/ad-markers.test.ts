@@ -16,7 +16,7 @@ afterEach(async () => {
 test('marker operations move, add and remove ad breaks and chapters, and revert like any edit', async () => {
   const f = await markedFixture(cleanups);
   // Move the break after line 3 (the middle of its pause), add a chapter at 0, remove the old chapter.
-  const moved = f.propose(f.seed, 'move-ad-1', [
+  const moved = await f.propose(f.seed, 'move-ad-1', [
     {kind: 'marker', id: 'ad-1', afterLine: 3},
     {kind: 'add_marker', type: 'chapter', label: 'Cold open', at: 0},
     {kind: 'remove_marker', id: 'chapter-1'},
@@ -53,14 +53,14 @@ test('marker operations move, add and remove ad breaks and chapters, and revert 
     operations: [{kind: 'marker', id: 'ad-1', at: 3, afterLine: 2}],
   });
   expect(both.isError).toBe(true);
-  f.propose(f.head(), 'drop-ad-2', [{kind: 'remove_marker', id: 'ad-2'}]);
+  await f.propose(f.head(), 'drop-ad-2', [{kind: 'remove_marker', id: 'ad-2'}]);
   // A markers-only edit is a change; moving a break to where it is is not.
-  const only = f.propose(f.head(), 'nudge', [{kind: 'marker', id: 'ad-1', at: 17.5}]);
+  const only = await f.propose(f.head(), 'nudge', [{kind: 'marker', id: 'ad-1', at: 17.5}]);
   expect(only.state).toBe('applied');
   expect(f.project(f.head()).markers!.find(m => m.id === 'ad-1')!.at).toBe(17.5);
-  expect(() => f.propose(f.head(), 'again', [{kind: 'marker', id: 'ad-1', at: 17.5}])).toThrow('no change');
-  expect(() => f.propose(f.head(), 'missing', [{kind: 'marker', id: 'ad-9', at: 3}])).toThrow('no marker ad-9');
-  expect(() => f.propose(f.head(), 'last', [{kind: 'marker', id: 'ad-1', afterLine: 4}])).toThrow('afterLine');
+  await expect(f.propose(f.head(), 'again', [{kind: 'marker', id: 'ad-1', at: 17.5}])).rejects.toThrow('no change');
+  await expect(f.propose(f.head(), 'missing', [{kind: 'marker', id: 'ad-9', at: 3}])).rejects.toThrow('no marker ad-9');
+  await expect(f.propose(f.head(), 'last', [{kind: 'marker', id: 'ad-1', afterLine: 4}])).rejects.toThrow('afterLine');
   // Revert the first edit: its marker changes undo (the later nudge of ad-1 overlaps, so it is reported).
   const nudge = f.head(),
     revertNudge = await f.http('POST', `/v1/sync/episodes/${f.ep.id}/revert`, {
@@ -101,7 +101,7 @@ test('get_sync_version returns the markers and ad spacing measured on that versi
 
 test('a device that dropped a markers-only change does not undo it on its next publication', async () => {
   const f = await markedFixture(cleanups);
-  const moved = f.propose(f.seed, 'move', [{kind: 'marker', id: 'ad-1', afterLine: 1}]);
+  const moved = await f.propose(f.seed, 'move', [{kind: 'marker', id: 'ad-1', afterLine: 1}]);
   expect(moved.state).toBe('applied');
   const movedHead = f.head();
   // An app build before round 6 kept its own markers (the seed's) and edits a clip on top of the moved head.

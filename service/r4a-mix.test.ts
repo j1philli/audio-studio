@@ -113,10 +113,21 @@ async function rendered(args: Record<string, unknown>) {
 }
 const value = (samples: Int16Array, t: number) => samples[Math.round(t * RATE) * 2] / 32768;
 async function branch(baseVersion: string, requestKey: string, operations: unknown[]) {
+  // DEV-44: an edit lands on live, so each branch starts by restoring its base as live (a no-op when it is).
+  const episodeId = app.sync.versions.episodeOf(baseVersion),
+    device = crypto.randomUUID(),
+    restored = await call('restore_episode_version', {
+      episodeId,
+      device,
+      requestKey: 'base-' + requestKey,
+      version: baseVersion,
+      expectedLiveVersion: app.sync.versions.head(episodeId),
+    });
+  expect(restored.structuredContent?.error).toBeUndefined();
   const made = await call('propose_sync_edits', {
     baseVersion,
     requestKey,
-    device: crypto.randomUUID(),
+    device,
     label: requestKey,
     operations,
   });

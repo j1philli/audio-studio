@@ -1218,6 +1218,8 @@ shape SyncHistoryRow
   canRevert: bool
   before: string
   agent: bool
+  // DEV-44: a version in live history that Restore can put back on top of live.
+  canRestore: bool
 
 shape SyncOtherRow
   id: string
@@ -1252,6 +1254,11 @@ shape SyncEdits
   deviceState: string
   history: SyncHistoryRow[]
   others: SyncOtherRow[]
+  // DEV-44: the service keeps one live version per episode (GET …/live): Restore is offered, nothing waits.
+  liveEditing: bool
+  // DEV-44: the live change replaced newer edits to the same items (said in words), and the version before it.
+  overwroteNote: string
+  overwroteBefore: string
 
 shape SyncEditReply
   source: string
@@ -1260,5 +1267,6 @@ shape SyncEditReply
   kind: string
   applied: number
   reverted: bool
+  restored: bool
   message: string
   review: string
