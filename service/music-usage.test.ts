@@ -528,7 +528,14 @@ test('performance: usage over about 100 long episodes stays well under the 100 m
       f();
       return performance.now() - start;
     };
-    const cold = time(() => usage.history({}));
+    // Cold: parsing every episode's cues from an empty cache. Like warm and lint, the best of several runs, so a
+    // moment of contention (parallel test shards on a busy machine) is not read as the code's cost.
+    const cold = Math.min(
+      ...Array.from({length: 3}, () => {
+        (usage as unknown as {cache: Map<string, unknown>}).cache.clear();
+        return time(() => usage.history({}));
+      }),
+    );
     const warm = Math.min(...Array.from({length: 5}, () => time(() => usage.history({}))));
     const script = body.join('\n') + `\n[MUSIC: ${LIGHT} | sting]`;
     const lint = Math.min(...Array.from({length: 5}, () => time(() => usage.reuse({showId: s.id, script}))));
