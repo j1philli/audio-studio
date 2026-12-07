@@ -1,5 +1,5 @@
 // The open episode's data: document, production, review delivery, import, export, takes, audition and mix resources and mutations.
-use clipMatches from "./format.contract"
+use clipMatches, lineMatches, lineQuery from "./format.contract"
 use Project, Workspace, Arrangement, CastSync, ModelControls, Production, Time, Viewport, QualityProgress, TakePanel, Waveform, RetakeQuote, AuditionPlan, WaveBundle, Mix, CastSyncReply, Reply, RouteOpen, FishConnection, DirectionSave, Export, LiveState from "./shapes.contract"
 
 members Studio
@@ -56,8 +56,8 @@ members Studio
   state importPath = ""
   state importName = ""
   state scoreQuery = ""
-  derive scoreRowsShown = scoreQuery.trim() == "" ? workspace.scoreRows : workspace.scoreRows.filter(r => r.kind != "passage" or workspace.clips.slice(r.clipIndex, r.clipIndex + 1).filter(c => clipMatches(c.speaker, c.text, scoreQuery)).length > 0)
-  derive scoreMatches = workspace.clips.filter(c => clipMatches(c.speaker, c.text, scoreQuery)).length
+  derive scoreRowsShown = scoreQuery.trim() == "" ? workspace.scoreRows : workspace.scoreRows.filter(r => r.kind != "passage" or workspace.clips.slice(r.clipIndex, r.clipIndex + 1).filter(c => (lineQuery(scoreQuery) ? lineMatches(c.line, c.id, scoreQuery) : clipMatches(c.speaker, c.text, scoreQuery))).length > 0)
+  derive scoreMatches = workspace.clips.filter(c => (lineQuery(scoreQuery) ? lineMatches(c.line, c.id, scoreQuery) : clipMatches(c.speaker, c.text, scoreQuery))).length
   state findRequest = 0
   state findFocusRequest = 0
   state historyContext = true

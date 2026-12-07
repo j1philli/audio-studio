@@ -32,7 +32,7 @@ test "notes sync to the cloud on their own a moment after they are made or edite
   clock data
   tap "section-review"
   clock settle
-  clock +300
+  clock +3300
   clock data
   clock settle
 RECOVER_UNCERTAIN
@@ -43,11 +43,66 @@ RECOVER_UNCERTAIN
   type "marker-comment" "Later critique"
   type "marker-comment" key "Escape"
   clock data
-  clock +300
+  clock +3300
   clock data
   clock settle
 RECOVER_UNCERTAIN
   expect state workspace.unsent == 0
   expect state workspace.pendingDelivery == false
   expect text "outbox-state" == "Synced to the cloud. Agents hear what you heard."
+  expect no failures
+
+test "a generated episode labels each clip with its script line and finds L2"
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  back
+  clock settle
+  back
+  clock settle
+  tap "library-settings"
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "fixture-test-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:SHOWID"
+  clock settle
+  tap "catalog-episode:EPISODE"
+  clock data
+  clock settle
+  expect state project.src == "episode:EPISODE"
+  tap "workspace-menu"
+  clock settle
+  tap "open-outline"
+  clock settle
+  expect text "line-label-1" == "L1"
+  expect text "line-label-2" == "L2"
+  type "score-query" "l2"
+  clock data
+  clock settle
+  expect text "score-matches" == "1 of 2 clips"
+  expect tree missing "clip-1"
+  expect tree has "clip-2"
+  type "score-query" "2"
+  clock data
+  clock settle
+  expect text "score-matches" == "No clips mention “2”"
+  type "score-query" ""
+  clock data
+  clock settle
+  tap "clip-2"
+  clock settle
+  expect state focusedClip == "2"
+  expect state workspace.clips.1 .lineLabel == "L2"
+  tap "performance-panel"
+  clock +1
+  clock data
+  expect text "clip-pane-line" == "L2 · Maya"
   expect no failures

@@ -9,6 +9,10 @@ fn markerNumber(id: string): number = match parseNumber(id) { case some(n) => n,
 fn stamp(t: number): string = `${floor(t / 60)}:${floor(t % 60) < 10 ? "0" : ""}${floor(t % 60)}`
 fn fraction(t: number): number = floor(t * 1000) % 1000
 fn clipMatches(speaker: string, words: string, query: string): bool = query.trim() == "" or `${speaker} ${words}`.toLowerCase().includes(query.trim().toLowerCase())
+// Find in script: "L26" (any case) names script line 26. A bare "26" stays a word search.
+fn lineQuery(query: string): bool = query.trim().length > 1 and query.trim().toLowerCase().startsWith("l") and (match parseNumber(query.trim().slice(1)) { case some(n) => n >= 1 and n.toString() == query.trim().slice(1), case none => false })
+// A clip an L-number query names: its script line, or its own clip id ("L12 · clip 134" answers L134 too).
+fn lineMatches(line: string, clipId: string, query: string): bool = line != "" and (query.trim().toLowerCase() == `l${line}` or query.trim().toLowerCase() == `l${clipId}`)
 fn tenths(t: number): string = `${floor(round(max(0,t) * 10) / 600)}:${round(max(0,t) * 10) % 600 < 100 ? "0" : ""}${(round(max(0,t) * 10) % 600 / 10).toFixed(1)}`
 // A clip's place for people: "0:05.4 – 0:11.3" (tenths; Timing shows milliseconds).
 fn clipSpan(start: number, end: number): string = `${tenths(start)} – ${tenths(end)}`

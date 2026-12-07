@@ -500,6 +500,10 @@ shape Clip
   peak: number
   peakLabel: string
   noteCount: number
+  // The script line a speech clip speaks ("12", the agents' lineId) and its label ("L12", or "L12 · clip 134"
+  // for a split piece or copy); both "" for music, the demo and recordings.
+  line: string
+  lineLabel: string
   takeAvailable: bool
   takeLabel: string
 

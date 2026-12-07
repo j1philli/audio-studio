@@ -13,6 +13,7 @@ import {
   type Review,
 } from './review';
 import {isDemoSource} from './demo';
+import {lineLabel, scriptLineOf} from './line-label';
 export {emptyReview, type Review, type Marker} from './review';
 /** A moment as the transport shows it: 0:11, or 1:02:05 past an hour. */
 export function clockLabel(seconds: number) {
@@ -119,14 +120,17 @@ function clipRow(
     geometry = {path, peak, peakLabel: peak > 0 ? `${(20 * Math.log10(peak)).toFixed(1)} dB` : 'Silence'};
     if (stable) geometryCache.set(s, {bins: asset.bins, value: geometry});
   }
+  // Music clips play a library track, never a script line.
+  const scriptLine = scriptLineOf(project, asset),
+    line = s.role === 'music' ? '' : scriptLine;
   const {mix, role, ...visible} = s;
   return {
     ...visible,
     waveIndex: 0,
     noteCount,
-    takeAvailable:
-      (isDemoSource(project.src) && s.id === '1') ||
-      (project.src.startsWith('episode:') && /^\d+(?:@[a-f0-9-]{36})?$/.test(asset.id)),
+    line,
+    lineLabel: lineLabel(line, s.id),
+    takeAvailable: (isDemoSource(project.src) && s.id === '1') || scriptLine !== '',
     takeLabel: asset.id.includes('@') && asset.id !== 'demo@original' ? 'Adopted performance' : 'Original performance',
     sourceDuration: asset.duration,
     path: geometry.path,
