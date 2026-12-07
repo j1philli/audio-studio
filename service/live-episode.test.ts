@@ -474,6 +474,46 @@ test('restore and choose replay their first reply; choose leaves a receipt /reso
       published: true,
     });
     expect(() => t.app.sync.choose({...choice, wanted: l0})).toThrow('different decision');
+    // A copy restored in merge mode brings its notes along with its timeline changes.
+    const tip = t.head()!,
+      noted = t.app.sync.publish(
+        {
+          episode: t.ep.id,
+          device,
+          requestKey: 'noted',
+          base: l1,
+          snapshot: {
+            ...v.snapshot,
+            review: {
+              ...v.snapshot.review,
+              markers: [
+                {
+                  id: '1',
+                  entityId: 'note-1',
+                  at: 1,
+                  end: 1,
+                  kind: 'fix',
+                  comment: 'Breath here',
+                  version: 1,
+                  deleted: false,
+                },
+              ],
+            },
+          },
+        },
+        false,
+      ) as any;
+    const merged = (
+      await t.call(agent, 'restore_episode_version', {
+        episodeId: t.ep.id,
+        requestKey: 'notes',
+        version: noted.version,
+        mode: 'merge',
+        expectedLiveVersion: tip,
+      })
+    ).structuredContent;
+    expect(merged).toMatchObject({changed: true});
+    expect(t.app.sync.versions.get(t.head()!).snapshot.review.markers.map(m => m.comment)).toEqual(['Breath here']);
   } finally {
     await t.close();
   }

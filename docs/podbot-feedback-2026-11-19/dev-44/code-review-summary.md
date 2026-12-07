@@ -10,7 +10,7 @@ All reviewers reviewed commit `1d38836` against the brief in `code-review-brief.
 | Astra | gpt-6.2-astra | Five blocking: a stale move undoes a retake and equal shifts; adoption success while live and production disagree; headless retry; seeding stale or archived; restore and choose retries. |
 | Grok | grok-4.7 | Blocking: markers keep pre-shift times after a merge. Should-fix: past 7200 s, splits not carried by ripple, `followLive` swallowed, merged tips in History, headless `expectedTakeId`, the console's restore author. |
 | Neon | gemini-4-neon (run as gemini-4-neon-high) | Blocking: anchored notes crash stale merges; fast-forward restore retry; `liveHistory` writes on read; shift composition; markers orphaned after a ripple. Should-fix: identical publishes report unpublished, seeding authority, headless adoption, activity, music-match retries, `/resolve` choose, `/retain` in aside. |
-| Argon | **not run**: out of Antigravity quota | Skipped as instructed, with no substitute. |
+| Argon | **not counted**: requested gemini-pro-orchestrator-argon; after the quota reset the provider ran gemini-flash-worker-agy | A substitute review, recorded but not counted. Its five findings overlap the others (merge bundling and ripple, note history, fast-forward restore, music-match retries, seed anchors and merge marker base). One new point was adopted: a merge-mode restore now merges the restored version's notes. |
 
 ## What changed (all adopted)
 
@@ -47,7 +47,7 @@ All reviewers reviewed commit `1d38836` against the brief in `code-review-brief.
 
 **Markers** (Grok, Neon, Sol): a merge settles markers against live, so markers live put by ripple follow their lines on the merged clips, and markers the arriving edit moved keep its times.
 
-**Notes** (Sol, Neon): a merge whose notes changed imports the arriving edit's heard history (`importBranchHistory`), so every anchored note names a revision the archive holds. One note edited on both sides is the arriving edit's, never two copies.
+**Notes** (Sol, Neon; Argon for restore): a merge whose notes changed imports the arriving edit's heard history (`importBranchHistory`), so every anchored note names a revision the archive holds. One note edited on both sides is the arriving edit's, never two copies. A restore in merge mode merges that version's notes too.
 
 **Legacy paths** (Sol):
 - `/apply` and `/pending` keep the strict pre-DEV-44 conflict rule.

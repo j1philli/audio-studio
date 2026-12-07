@@ -772,7 +772,9 @@ export class AgentEdits {
           });
         }
         overwrote = landed.overwrote;
-        snapshot = this.snapshotFor(h, landed.project, label, [h, wanted, b], h.project);
+        // That version's notes merge too (one note changed on both sides: the restored version's).
+        const review = landReview(b.snapshot.review, h.snapshot.review, wanted.snapshot.review);
+        snapshot = this.snapshotFor(h, landed.project, label, [h, wanted, b], h.project, review, wanted);
       }
       if (!snapshot) return {changed: false, liveVersion: head, version: null, overwrote: []};
       const published = this.versions.publish(
