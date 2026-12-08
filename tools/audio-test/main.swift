@@ -41,6 +41,8 @@ let clipped = try engine.render(loud)
 check(clipped["clipped"] as! Int > 0 && clipped["peak"] as! Double > 1,"clipping is detected before output is safely bounded")
 let exported = try engine.export(result["src"] as! String,format:"mp3")
 check(exported["bytes"] as! Int64 > 1000,"offline MP3 encoder writes a nonempty file")
+// DEV-48: app MP3 exports are 320 kbps CBR (1.5 s of audio is about 60 KB at 320 kbps, about 36 KB at 192).
+check(exported["bytes"] as! Int64 > 52_000,"app MP3 exports encode at 320 kbps")
 print("MP3 " + (try engine.resolve(exported["src"] as! String)).path)
 let wav = try engine.export(result["src"] as! String,format:"wav")
 check(try Data(contentsOf:engine.resolve(wav["src"] as! String)) == Data(contentsOf:engine.resolve(result["src"] as! String)),"WAV export is exactly the reviewed mix")

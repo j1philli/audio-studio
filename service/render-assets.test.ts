@@ -556,6 +556,11 @@ test(
     expect(mp3.streams[0].codec_name).toBe('mp3');
     expect(Math.abs(Number(mp3.format.duration) - 2.5)).toBeLessThan(0.06);
     expect(mp3.format.tags).toMatchObject({title: 'Pilot (clip 2)', album: 'Signal & Sound'});
+    // DEV-48: a WAV render's MP3 clip is encoded at the request's bitrate (default 320), which keys the render.
+    expect(Number(mp3.streams[0].bit_rate)).toBe(320000);
+    const lower = await render({format: 'wav', bitrate: 192, clips: [{start: 0.5, end: 3, format: 'mp3'}]});
+    expect(lower.renderId).not.toBe(view.renderId);
+    expect(Number((await probe(await save(lower, 'clip-1.mp3'))).streams[0].bit_rate)).toBe(192000);
     // Clips must lie inside the episode.
     const bad = await call('render_episode_mix', {episodeId: f.ep.id, format: 'wav', clips: [{start: 11, end: 13}]});
     expect(bad.structuredContent.code).toBe('invalid_clip');
@@ -576,6 +581,9 @@ test(
     expect(audio).toMatchObject({codec_name: 'aac', sample_rate: '48000', channels: 2});
     expect(Math.abs(Number(audio.bit_rate) - 192000)).toBeLessThan(20000);
     expect(Math.abs(Number(a.format.duration) - 12)).toBeLessThan(0.1);
+    // DEV-48: an MP3 render that names no bitrate is 320 kbps CBR.
+    const mix = (await probe(await save(still, 'mix.mp3'))).streams.find(s => s.codec_type === 'audio')!;
+    expect([mix.codec_name, Number(mix.bit_rate)]).toEqual(['mp3', 320000]);
     expect(a.chapters.map(c => c.tags.title)).toEqual(['Intro', 'Reply']);
     expect(a.format.tags).toMatchObject({title: 'Pilot', album: 'Signal & Sound'});
     // faststart: the moov atom precedes mdat.

@@ -368,7 +368,7 @@ final class StudioAudioEngine {
         var jsError: String?
         js.exceptionHandler = { _,error in jsError = error?.toString() }
         js.evaluateScript(try String(contentsOf: assets.appendingPathComponent("lame.min.js"), encoding:.utf8))
-        js.evaluateScript("var encoder = new lamejs.Mp3Encoder(2,44100,192); function encode(left,right){return Array.from(encoder.encodeBuffer(Int16Array.from(left),Int16Array.from(right)));} function finish(){return Array.from(encoder.flush());}")
+        js.evaluateScript("var encoder = new lamejs.Mp3Encoder(2,44100,320); function encode(left,right){return Array.from(encoder.encodeBuffer(Int16Array.from(left),Int16Array.from(right)));} function finish(){return Array.from(encoder.flush());}")
         if let error = jsError { throw fail("MP3 encoder: " + error) }
         let file = try AVAudioFile(forReading: source)
         let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity:1152)!
