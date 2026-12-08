@@ -49,26 +49,42 @@ final class StudioAudioEngine {
         }
         guard let converter = AVAudioConverter(from: source.processingFormat, to: format),
               let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else { throw fail("This recording cannot be converted.") }
+        // DEV-48: the best sample-rate converter (a 24 kHz voice line keeps its top octave up to 12 kHz instead
+        // of losing 8 dB at 11 kHz). Same-rate sources (44.1 kHz music) are not resampled and stay bit-exact.
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+        converter.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Mastering
         let temporary = output.deletingPathExtension().appendingPathExtension("partial.wav")
         defer { try? FileManager.default.removeItem(at: temporary) }
         do {
             let target = try AVAudioFile(forWriting: temporary, settings: [AVFormatIDKey:kAudioFormatLinearPCM, AVSampleRateKey:Self.rate, AVNumberOfChannelsKey:2, AVLinearPCMBitDepthKey:16, AVLinearPCMIsFloatKey:false, AVLinearPCMIsBigEndianKey:false])
-            var ended = false
+            // DEV-48: on iOS the mastering converter stops short of its filter's tail at the end of the stream (33
+            // frames from 24 kHz), so a clip to a line's end no longer fits its source. Silence fed past the end lets
+            // it finish, and the output is cut to the source's length at 44.1 kHz: byte-identical on iOS and macOS.
+            let expected = AVAudioFramePosition((Double(source.length) * Self.rate / source.processingFormat.sampleRate).rounded(.down)),
+                pad = AVAudioFrameCount(source.processingFormat.sampleRate / 10)
+            var ended = false, padded: AVAudioFrameCount = 0, written: AVAudioFramePosition = 0
             while !ended {
                 if cancelled() { throw fail("Audio preparation cancelled.") }
                 var conversionError: NSError?, readError: Error?
                 let status = converter.convert(to: converted, error: &conversionError) { frames, outStatus in
-                    if source.framePosition >= source.length { outStatus.pointee = .endOfStream; return nil }
+                    if source.framePosition >= source.length {
+                        guard padded < pad, let silence = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: min(frames, pad - padded)) else { outStatus.pointee = .endOfStream; return nil }
+                        silence.frameLength = silence.frameCapacity
+                        for buffer in UnsafeMutableAudioBufferListPointer(silence.mutableAudioBufferList) { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+                        padded += silence.frameLength; outStatus.pointee = .haveData; return silence
+                    }
                     guard let input = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: frames) else { outStatus.pointee = .noDataNow; return nil }
                     do { try source.read(into: input, frameCount: frames); outStatus.pointee = input.frameLength > 0 ? .haveData : .endOfStream; return input }
                     catch { readError = error; outStatus.pointee = .endOfStream; return nil }
                 }
                 if let error = readError ?? conversionError { throw error }
-                if converted.frameLength > 0 { try target.write(from: converted) }
+                converted.frameLength = AVAudioFrameCount(max(0, min(Int64(converted.frameLength), expected - written)))
+                if converted.frameLength > 0 { try target.write(from: converted); written += Int64(converted.frameLength) }
+                if written >= expected { break }
                 switch status {
                 case .endOfStream: ended = true
                 case .error: throw fail("Audio conversion failed.")
-                case .inputRanDry: if source.framePosition >= source.length { ended = true }
+                case .inputRanDry: if source.framePosition >= source.length && padded >= pad { ended = true }
                 default: break
                 }
             }
@@ -76,6 +92,12 @@ final class StudioAudioEngine {
         if FileManager.default.fileExists(atPath: output.path) { try FileManager.default.removeItem(at: output) }
         try FileManager.default.moveItem(at: temporary, to: output)
     }
+    /// Which conversion a `normalized/` file holds. Bump it when `normalize` changes its output: older files
+    /// are then never read again, are regenerated on first use, and the audio cache prunes them like any
+    /// unused entry. 2 (DEV-48): the mastering sample-rate converter; before it, the unversioned default.
+    static let normalizedVersion = 2
+    /// The `normalized/` file name for a source: 64 hex characters (the cache inventory's shape) and `.wav`.
+    func normalizedName(_ path: String) -> String { digest("normalized-v\(Self.normalizedVersion):" + path) + ".wav" }
     func normalized(_ path: String, cancelled:()->Bool = { false }) throws -> URL {
         // Live configuration and export run on independent worker queues. Publish
         // a complete cache file once; neither reader can see a partial conversion.
@@ -84,7 +106,7 @@ final class StudioAudioEngine {
         normalizationLocks[path] = lock
         normalizationRegistry.unlock()
         while !lock.try() { if cancelled() { throw fail("Audio preparation cancelled.") }; Thread.sleep(forTimeInterval:0.01) }; defer { lock.unlock() }
-        let url = try directory("normalized").appendingPathComponent(digest(path) + ".wav")
+        let url = try directory("normalized").appendingPathComponent(normalizedName(path))
         if !FileManager.default.fileExists(atPath: url.path) { try normalize(resolve(path), to: url, cancelled:cancelled) }
         return url
     }
@@ -308,7 +330,8 @@ final class StudioAudioEngine {
     }
     /// Bumped when the kernel renders the same spec differently, so cached mixes are not reused. 2: hold, automation, soft clip.
     /// 3: equal-power fade curves and loop-seam splices. 4: eased duck attack/release, no hold across a scene break.
-    static let kernelVersion = 4
+    /// 5 (DEV-48): sources are normalized with the mastering sample-rate converter (`normalizedVersion` 2).
+    static let kernelVersion = 5
     func mixKey(_ spec: [String: Any]) throws -> String {
         let encoded = try JSONSerialization.data(withJSONObject: spec, options: [.sortedKeys])
         return digest("kernel-\(Self.kernelVersion):" + String(decoding: encoded, as: UTF8.self))

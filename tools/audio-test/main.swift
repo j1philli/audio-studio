@@ -71,6 +71,38 @@ let fixture = try engine.normalized("assets/trial.wav")
 let original = try AVAudioFile(forReading:testAssets.appendingPathComponent("trial.wav"))
 let normalized = try AVAudioFile(forReading:fixture)
 check(abs(Double(normalized.length)/44100-Double(original.length)/original.processingFormat.sampleRate)<0.0001,"24 kHz mono imports retain their duration at 44.1 kHz stereo")
+// DEV-48: the mastering converter keeps a 24 kHz voice line's top octave (the default converter lost about
+// 8 dB at 11 kHz), and a 44.1 kHz PCM16 source is not resampled: every sample survives bit-exact.
+func pcm16(_ name:String,rate:Double,channels:AVAudioChannelCount,frames:Int,_ value:(Int,Int)->Float) throws -> String {
+ let settings:[String:Any] = [AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:rate,AVNumberOfChannelsKey:channels,AVLinearPCMBitDepthKey:16,AVLinearPCMIsFloatKey:false,AVLinearPCMIsBigEndianKey:false]
+ let file = try AVAudioFile(forWriting:scratch.appendingPathComponent(name),settings:settings,commonFormat:.pcmFormatInt16,interleaved:true)
+ let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(frames))!
+ buffer.frameLength = AVAudioFrameCount(frames)
+ for i in 0..<frames { for c in 0..<Int(channels) { buffer.int16ChannelData![0][i*Int(channels)+c] = Int16((value(i,c)*32767).rounded()) } }
+ try file.write(from:buffer)
+ return "app:/data/" + name
+}
+func samples(_ url:URL) throws -> [Float] {
+ let file = try AVAudioFile(forReading:url),buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(file.length))!
+ try file.read(into:buffer)
+ return (0..<Int(buffer.frameLength)).map { buffer.floatChannelData![0][$0] }
+}
+do {
+ let voice = try pcm16("voice-11k.wav",rate:24000,channels:1,frames:24000) { i,_ in 0.5*sin(2*Float.pi*11000*Float(i)/24000) }
+ let up = try samples(engine.normalized(voice)),middle = up[11025..<33075]
+ let rms = sqrt(middle.reduce(0) { $0+$1*$1 }/Float(middle.count)),level = 20*log10(rms/(0.5/sqrt(2)))
+ check(abs(level)<0.1,"an 11 kHz tone in a 24 kHz voice line keeps its level through 44.1 kHz normalization (\(String(format:"%.2f",level)) dB)")
+ // The whole line arrives: iOS's mastering converter stopped 33 frames short of the end unless fed past it.
+ let odd = try pcm16("voice-odd.wav",rate:24000,channels:1,frames:109_894) { i,_ in 0.5*sin(2*Float.pi*440*Float(i)/24000) }
+ let oddLength = try AVAudioFile(forReading:engine.normalized(odd)).length
+ check(up.count == 44100 && oddLength == 201_930,"a 24 kHz line normalizes to its full length at 44.1 kHz (\(up.count) of 44100, \(oddLength) of 201930 frames)")
+ let music = try pcm16("music-44k.wav",rate:44100,channels:2,frames:44100) { i,c in Float((i*7919+c*104729)%65535-32767)/32767*0.9 }
+ let sourceBuffer = AVAudioPCMBuffer(pcmFormat:AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:44100,channels:2,interleaved:true)!,frameCapacity:44100)!
+ let converted = try AVAudioFile(forReading:engine.normalized(music),commonFormat:.pcmFormatInt16,interleaved:true),convertedBuffer = AVAudioPCMBuffer(pcmFormat:converted.processingFormat,frameCapacity:44100)!
+ let raw = try AVAudioFile(forReading:engine.resolve(music),commonFormat:.pcmFormatInt16,interleaved:true)
+ try raw.read(into:sourceBuffer);try converted.read(into:convertedBuffer)
+ check(sourceBuffer.frameLength == convertedBuffer.frameLength && (0..<Int(sourceBuffer.frameLength)*2).allSatisfy { sourceBuffer.int16ChannelData![0][$0] == convertedBuffer.int16ChannelData![0][$0] },"44.1 kHz stereo PCM16 music normalizes bit-exact")
+}
 let rampFormat = AVAudioFormat(standardFormatWithSampleRate:44100,channels:2)!
 do {
  let ramp = try AVAudioFile(forWriting:scratch.appendingPathComponent("steps.wav"),settings:rampFormat.settings)

@@ -12,7 +12,7 @@ final class StudioAudioCache {
             for clip in plan["clips"] as? [[String:Any]] ?? [] {
                 guard let src = clip["src"] as? String else { throw engine.fail("The active audio plan is incomplete.") }
                 _ = try engine.resolve(src)
-                protected.insert("normalized/" + engine.digest(src) + ".wav")
+                protected.insert("normalized/" + engine.normalizedName(src))
             }
         }
         for path in request["protect"] as? [String] ?? [] {
