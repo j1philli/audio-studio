@@ -4,14 +4,12 @@
  * so the app kernel, the native kernel and the service kernel render them identically.
  */
 import {
-  automationDb,
   automationList,
   editAutomation,
   masterConfig,
+  shiftAutomation,
   EQUAL_POWER,
-  MAX_AUTOMATION_POINTS,
   MAX_SPLICE,
-  type AutomationPoint,
   type ClipMix,
 } from './mix-controls';
 import {editTiming, type Project, type Segment} from './model';
@@ -53,20 +51,8 @@ function startClockAtClip(mix: ClipMix): ClipMix {
   if (!mix.clock || offset <= 0) return mix;
   const next: ClipMix = {...mix, clock: {offset: 0, span: ROUND(mix.clock.span - offset)}};
   if (mix.automation?.length) {
-    const before = mix.automation.filter(p => p.at < offset),
-      after = mix.automation.filter(p => p.at >= offset).map(p => ({...p, at: ROUND(p.at - offset)})),
-      last = before.at(-1),
-      level = automationDb(before, offset),
-      lead: AutomationPoint[] = [];
-    if (last && last.ramp > 0 && offset < last.at + last.ramp)
-      lead.push(
-        {at: 0, gainDb: level, ramp: 0},
-        {at: 0, gainDb: last.gainDb, ramp: ROUND(last.at + last.ramp - offset)},
-      );
-    else if (Math.abs(level) > 1e-9) lead.push({at: 0, gainDb: level, ramp: 0});
-    const automation = [...lead, ...after];
-    if (automation.length > MAX_AUTOMATION_POINTS)
-      throw new Error('This clip has too many volume moves to crossfade. Clear some moves first.');
+    const automation = shiftAutomation(mix.automation, offset);
+    if (!automation) throw new Error('This clip has too many volume moves to crossfade. Clear some moves first.');
     if (automation.length) next.automation = automation;
     else delete next.automation;
   }
