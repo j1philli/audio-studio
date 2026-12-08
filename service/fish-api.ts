@@ -3,7 +3,8 @@
  * Fish MCP connection. Read from docs.fish.audio on Dec 4 2026:
  * - Bearer authentication; the model is a request header named `model` (an unknown or missing value
  *   falls back to Fish's own default, s3-pro, so this service always sends one it validated).
- * - JSON body: `text`, `reference_id`, `format` (mp3 default), `latency` (low|normal|balanced),
+ * - JSON body: `text`, `reference_id`, `format` (mp3 default; this service sends FISH_API_AUDIO from voice-format.ts,
+ *   explicitly, never relying on the default), `sample_rate`, `latency` (low|normal|balanced),
  *   `normalize`, `chunk_length` (100–300), `temperature`/`top_p` (0–1), `prosody`, `language`,
  *   `pronunciation_dictionary` (reference form `[{id, version}]`, at most 3).
  * - A 200 answers with the audio itself (chunked). 401/402/403 are documented refusals with a JSON
@@ -16,6 +17,7 @@
  * take-reuse key and cached quotes); MCP arguments never have it. It is never sent to Fish.
  */
 import {z} from 'zod';
+import {FISH_API_AUDIO} from './voice-format';
 
 export const FISH_TTS_URL = 'https://api.fish.audio/v1/tts';
 /** The documented `model` header values. */
@@ -125,7 +127,7 @@ export function fishApiRequest(args: Record<string, unknown>): {model: string; b
   const unknown = Object.keys(rest).filter(key => !BODY_FIELDS.has(key));
   if (unknown.length) throw new Error(`The Fish API cannot send ${unknown.join(', ')}.`);
   if (typeof rest.text !== 'string' || !rest.text) throw new Error('A Fish API job needs text.');
-  return {model, body: {...rest, reference_id: voice_id, format: 'mp3'}};
+  return {model, body: {...rest, reference_id: voice_id, ...FISH_API_AUDIO}};
 }
 
 /**

@@ -8,7 +8,10 @@ export function recordingId(id: unknown): string {
   if (typeof id !== 'string' || !UUID.test(id)) throw new Error('The service returned an invalid recording identity.');
   return id;
 }
-const LIMIT = 400 * 1024 * 1024,
+// The largest recording: a two-hour line (the service's limit) as mono PCM16 at up to 48 kHz is 659 MiB
+// (DEV-48: lines are stored at 44.1 kHz now; 400 MiB fit only 24 kHz). Downloads.swift allows the same.
+export const RECORDING_LIMIT = 700 * 1024 * 1024;
+const LIMIT = RECORDING_LIMIT,
   FALLBACK = 8 * 1024 * 1024;
 type FileResponse = Response & {exactBodyTo?: {path: string; bytes: number}};
 /** Exact streams into a staging file outside the JS heap. Standard Fetch adapters
@@ -112,7 +115,7 @@ export async function downloadRecordings(
     queue = recordings.map(r => ({
       recording: r,
       file: {path: '/v1/audio/' + r.id, to: 'app:/data/download-' + crypto.randomUUID() + '.part.wav', max: LIMIT},
-      // A line is 24 kHz mono PCM16 (open-progress.ts speechBytes): its likely size fills the batch.
+      // A line's likely size (open-progress.ts speechBytes, a 24 kHz estimate) fills the batch.
       size: Math.round(r.duration * 48000) + 44,
     }));
   let next = 0;

@@ -1,6 +1,8 @@
 import {open, rm, rename} from 'node:fs/promises';
+import {VOICE_RATE} from './voice-format';
 export const limits = {
-  bytes: 512 * 1024 * 1024,
+  // A generated line as fetched from the provider. DEV-48: a two-hour line as 44.1 kHz PCM16 WAV is 635 MB.
+  bytes: 768 * 1024 * 1024,
   seconds: 7200,
   downloadMs: 120000,
   processMs: 300000,
@@ -169,7 +171,8 @@ export async function processMedia(
         '-t',
         String(maxSeconds + 0.05),
         '-ar',
-        options.stereo ? '44100' : '24000',
+        // Music and pronunciation imports: 44.1 kHz stereo. Generated voice: mono at VOICE_RATE (voice-format.ts).
+        options.stereo ? '44100' : String(VOICE_RATE),
         '-ac',
         options.stereo ? '2' : '1',
         '-c:a',

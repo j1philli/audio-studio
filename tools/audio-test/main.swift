@@ -61,6 +61,12 @@ do {
  try? FileManager.default.removeItem(at:privateRoot)
 }
 
+// DEV-48: a downloaded voice line may be 24 kHz (older lines) or 44.1 kHz; other formats are refused.
+func voiceFormat(_ rate:Double,_ channels:AVAudioChannelCount,_ bits:Int = 16) -> AVAudioFormat {
+ AVAudioFormat(settings:[AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:rate,AVNumberOfChannelsKey:channels,AVLinearPCMBitDepthKey:bits,AVLinearPCMIsFloatKey:false,AVLinearPCMIsBigEndianKey:false])!
+}
+check(StudioAudioEngine.isVoiceLine(voiceFormat(24000,1)) && StudioAudioEngine.isVoiceLine(voiceFormat(44100,1)) && StudioAudioEngine.isVoiceLine(voiceFormat(48000,1)),"24, 44.1 and 48 kHz mono PCM16 voice lines are accepted downloads")
+check(!StudioAudioEngine.isVoiceLine(voiceFormat(44100,2)) && !StudioAudioEngine.isVoiceLine(voiceFormat(22050,1)) && !StudioAudioEngine.isVoiceLine(voiceFormat(44100,1,24)),"stereo, 22.05 kHz and 24-bit downloads are not voice lines")
 let fixture = try engine.normalized("assets/trial.wav")
 let original = try AVAudioFile(forReading:testAssets.appendingPathComponent("trial.wav"))
 let normalized = try AVAudioFile(forReading:fixture)

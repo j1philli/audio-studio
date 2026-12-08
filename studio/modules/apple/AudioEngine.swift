@@ -14,6 +14,15 @@ final class StudioAudioEngine {
     init(data: URL, assets: URL) { self.data = data; self.assets = assets }
     struct Failure: LocalizedError { let message: String; var errorDescription: String? { message } }
     func fail(_ message: String) -> Failure { Failure(message: message) }
+    /// The sample rates a generated voice line may be stored at (service/voice-format.ts): older lines are
+    /// 24 kHz, DEV-48 lines 44.1 kHz. One episode may hold both; normalization brings each to 44.1 kHz stereo.
+    static let voiceRates: Set<Double> = [24000, 44100, 48000]
+    /// Whether a downloaded file has a generated voice line's format: mono 16-bit linear PCM at a voice rate.
+    static func isVoiceLine(_ format: AVAudioFormat) -> Bool {
+        voiceRates.contains(format.sampleRate) && format.channelCount == 1 &&
+            format.streamDescription.pointee.mFormatID == kAudioFormatLinearPCM &&
+            format.streamDescription.pointee.mBitsPerChannel == 16
+    }
     func digest(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
     func resolve(_ path: String) throws -> URL {
         let root: URL, relative: String

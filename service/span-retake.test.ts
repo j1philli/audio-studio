@@ -1,10 +1,10 @@
 /** W11: span (sentence) retakes splice only the new span into the adopted take, at the same onset. */
 import {test, expect} from 'bun:test';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createService} from './server';
-import {encodePcm16, parsePcm16, spliceSpan} from './splice';
+import {encodePcm16, parsePcm16, spliceFiles, spliceSpan} from './splice';
 import {sentenceRanges} from './takes';
 
 const schema = {
@@ -174,4 +174,28 @@ test('a longer span pushes the tail later without overlapping it', () => {
   expect([...spliceSpan(base, {...span, samples: Int16Array.from([9])}, 0.2, 0.5).audio.samples]).toEqual([
     1, 2, 9, 0, 0, 6, 7, 8,
   ]);
+});
+
+test('DEV-48: a 44.1 kHz span patches an older 24 kHz take in the take’s own format', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'span-rate-')),
+    base = join(dir, 'base.wav'),
+    span = join(dir, 'span.wav');
+  try {
+    // A 2 s, 24 kHz take and a 0.5 s, 44.1 kHz span at a constant level.
+    writeFileSync(base, encodePcm16({rate: 24000, channels: 1, samples: new Int16Array(48000).fill(-500)}));
+    writeFileSync(span, encodePcm16({rate: 44100, channels: 1, samples: new Int16Array(22050).fill(1000)}));
+    const {metadata, layout} = await spliceFiles(base, span, 0.5, 1);
+    const out = parsePcm16(new Uint8Array(readFileSync(span)));
+    expect(out.rate).toBe(24000);
+    expect(out.channels).toBe(1);
+    expect(layout.rate).toBe(24000);
+    expect(layout.spanFrames).toBe(12000);
+    expect(metadata.duration).toBeCloseTo(2, 3);
+    // The span's level survives the conversion (away from the joins).
+    expect(out.samples[18000]).toBe(1000);
+    expect(out.samples[6000]).toBe(-500);
+    expect(out.samples[42000]).toBe(-500);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });

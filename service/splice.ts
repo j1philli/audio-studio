@@ -1,9 +1,12 @@
 /**
  * Sample-exact PCM16 WAV splicing for span (sentence) retakes (W11). The new span starts at the
  * replaced span's onset; when it is shorter, the rest of the replaced time is digital silence, never
- * copied audio. When it is longer, the tail moves later. Nothing is resampled or time-stretched.
+ * copied audio. When it is longer, the tail moves later. Nothing is time-stretched. A span generated at
+ * another rate or channel count than the take it patches (a 44.1 kHz span over an older 24 kHz take,
+ * DEV-48) is first converted to the take's format, so the patched take keeps one format throughout.
  */
 import {readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {runMedia} from './media';
 
 export type Pcm16 = {rate: number; channels: number; samples: Int16Array};
 
@@ -103,7 +106,7 @@ export function pcmMetadata({rate, channels, samples}: Pcm16) {
 /** Splices the span WAV at `spanPath` into `basePath`, replacing `spanPath` atomically. */
 export async function spliceFiles(basePath: string, spanPath: string, sourceStart: number, sourceEnd: number) {
   const base = parsePcm16(new Uint8Array(await readFile(basePath))),
-    span = parsePcm16(new Uint8Array(await readFile(spanPath))),
+    span = await matchFormat(parsePcm16(new Uint8Array(await readFile(spanPath))), spanPath, base),
     {audio, layout} = spliceSpan(base, span, sourceStart, sourceEnd),
     metadata = pcmMetadata(audio);
   if (metadata.duration > 7200) throw new Error('The spliced take exceeds two hours.');
@@ -115,4 +118,35 @@ export async function spliceFiles(basePath: string, spanPath: string, sourceStar
     await rm(temp, {force: true});
   }
   return {metadata, layout};
+}
+/** `span` in `base`'s rate and channel count: as it is when they already match, else converted by ffmpeg. */
+async function matchFormat(span: Pcm16, spanPath: string, base: Pcm16): Promise<Pcm16> {
+  if (span.rate === base.rate && span.channels === base.channels) return span;
+  const converted = `${spanPath}.format-${crypto.randomUUID()}.wav`;
+  try {
+    await runMedia([
+      'ffmpeg',
+      '-v',
+      'error',
+      '-nostdin',
+      '-y',
+      '-i',
+      spanPath,
+      '-ar',
+      String(base.rate),
+      '-ac',
+      String(base.channels),
+      '-c:a',
+      'pcm_s16le',
+      '-f',
+      'wav',
+      converted,
+    ]);
+    const result = parsePcm16(new Uint8Array(await readFile(converted)));
+    if (result.rate !== base.rate || result.channels !== base.channels)
+      throw new Error('The span could not be converted to the format of the take it patches.');
+    return result;
+  } finally {
+    await rm(converted, {force: true});
+  }
 }

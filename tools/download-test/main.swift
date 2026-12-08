@@ -31,7 +31,8 @@ func part(_ n:Int, sha256:String? = nil, bytes:Int? = nil, max:Int = 4*1024*1024
 let body = { (n:Int) in Data(repeating:UInt8(n % 251),count:1000+n) }
 // Twelve good parts, verified, at most `concurrency` at once; a line recording without a digest.
 var files = (0..<6).map { part($0,sha256:sha(body($0)),bytes:1000+$0) } + (14..<20).map { part($0,sha256:sha(body($0))) }
-files.append(["path":"/v1/audio/11111111-1111-4111-8111-111111111111","to":"app:/data/download-22222222-2222-4222-8222-222222222222.part.wav","max":400*1024*1024])
+// DEV-48: the bound for a line recording is 700 MiB (a two-hour 44.1 kHz line is 635 MB; recording-download.ts).
+files.append(["path":"/v1/audio/11111111-1111-4111-8111-111111111111","to":"app:/data/download-22222222-2222-4222-8222-222222222222.part.wav","max":700*1024*1024])
 let started = Date(), good = try run(files,concurrency:4).get()["files"] as! [[String:Any]], took = Date().timeIntervalSince(started)
 check(good.allSatisfy { $0["ok"] as? Bool == true }, "good batch failed: \(good)")
 check(try Data(contentsOf:root.appendingPathComponent("sync-transfers/download/\(digest)/3.part")) == body(3), "part bytes differ")
@@ -50,10 +51,11 @@ check(mixed[2]["status"] as? Int == 500 && mixed[3]["status"] as? Int == 302, "s
 check(try Data(contentsOf:root.appendingPathComponent("sync-transfers/download/\(digest)/0.part")) == body(0), "a failed download replaced a good part")
 let leftovers = try FileManager.default.contentsOfDirectory(atPath:stagingFolder.path).filter { $0.hasPrefix(".") }
 check(leftovers.isEmpty, "staging left behind: \(leftovers)")
-// Requests outside the audio routes and app paths are refused whole.
+// Requests outside the audio routes and app paths, or over the 700 MiB bound, are refused whole.
 for bad in [["path":"/v1/library","to":"app:/data/download-22222222-2222-4222-8222-222222222222.part.wav","max":10],
             ["path":"/v1/audio/11111111-1111-4111-8111-111111111111","to":"app:/data/../x.part.wav","max":10],
-            ["path":"/v1/audio/11111111-1111-4111-8111-111111111111","to":"app:/data/production.json","max":10]] as [[String:Any]] {
+            ["path":"/v1/audio/11111111-1111-4111-8111-111111111111","to":"app:/data/production.json","max":10],
+            ["path":"/v1/audio/11111111-1111-4111-8111-111111111111","to":"app:/data/download-22222222-2222-4222-8222-222222222222.part.wav","max":700*1024*1024+1]] as [[String:Any]] {
     if case .success = run([bad]) { fatalError("accepted \(bad)") }
 }
 // A slow file that keeps moving finishes (5 s stall limit, 7 s in all); one that stalls fails.
