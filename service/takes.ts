@@ -13,6 +13,7 @@ import {
 } from '../studio/model-capabilities';
 import {normalizeCastModel} from '../studio/script';
 import {spliceFiles} from './splice';
+import {LEGACY_LINE_RECORD} from './worker';
 import {join, resolve} from 'node:path';
 import {peakBins, type Project} from '../studio/model';
 import {addLiveColumns} from './migrations';
@@ -457,7 +458,9 @@ export class Takes {
     if (!splice) return {metadata};
     const base = resolve(this.production.store.dir, `${splice.base}.wav`);
     if (!existsSync(base)) throw new Error('The take this span patches is no longer retained.');
-    const result = await spliceFiles(base, wav, splice.sourceStart, splice.sourceEnd);
+    // DEV-48: a retake spliced before DEV-48 and repaired now keeps its hard joins, so it comes back as stored.
+    const legacy = this.production.store.get<boolean>(LEGACY_LINE_RECORD + job.id) === true,
+      result = await spliceFiles(base, wav, splice.sourceStart, splice.sourceEnd, legacy ? 'hard' : 'faded');
     return {metadata: result.metadata, text: this.current(job.id)?.text, layout: result.layout};
   }
   /**
