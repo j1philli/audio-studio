@@ -1,0 +1,78 @@
+// A cloud episode's row swipes to Archive, and Delete… stays in its long-press menu (DEV-43 follow-up). The
+// stand-in service studio/tools/long-open-fixture.ts runs with ARCHIVE=1, so its library says it archives and it
+// answers archive and unarchive. Contract tests have no service, so this is not in the default suite.
+// Run: ARCHIVE=1 sh tools/long-open-repro.sh <manifest.json> ios archive-swipe   (or macos)
+
+test "an episode row swipes to Archive; long press still offers Archive and Delete…"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "long-open-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  expect state navigation.archiving == true
+  expect tree has "episode-row-40000000-0000-4000-8000-000000000001"
+  expect tree missing "episode-row-40000000-0000-4000-8000-000000000001-delete"
+  // Long press: Archive and Delete…; Delete… still asks first.
+  tap "episode-row-40000000-0000-4000-8000-000000000001" contextmenu
+  clock settle
+  expect tree has "episode-menu-archive"
+  tap "episode-menu-delete"
+  clock settle
+  expect state deleteEpisodeTitle == "Jace Beleren, Part 2: Keep Watch"
+  tap "delete-episode-cancel"
+  clock data
+  clock settle
+  expect tree has "episode-row-40000000-0000-4000-8000-000000000001"
+  // The swipe archives at once (reversible, so no confirmation): the row moves to Archived.
+  tap "episode-row-40000000-0000-4000-8000-000000000001-archive"
+  clock data
+  clock settle
+  expect tree missing "episode-row-40000000-0000-4000-8000-000000000001"
+  expect tree has "show-all-archived"
+  tap "show-archived"
+  clock data
+  clock settle
+  expect tree has "archived-row-40000000-0000-4000-8000-000000000001"
+  back
+  clock data
+  clock settle
+  expect tree missing "archived-title"
+  expect tree has "show-all-archived"
+  tap "show-archived"
+  clock data
+  clock settle
+  expect tree has "archived-row-40000000-0000-4000-8000-000000000001"
+  tap "archived-row-40000000-0000-4000-8000-000000000001" contextmenu
+  clock settle
+  tap "archived-menu-unarchive"
+  clock data
+  clock settle
+  expect tree has "archived-empty"
+  expect state navigation.items.0.archived == false
+  // iOS (not macOS): the first Back after this menu's Unarchive, which removes the row the menu opened on, only
+  // closes the menu; the second pops Archived. Seen Dec 8 2026; Back before any menu action pops at once (above).
+  back
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  expect tree missing "archived-title"
+  expect tree has "show-title"
+  expect tree missing "show-all-archived"
+  expect tree has "episode-row-40000000-0000-4000-8000-000000000001"

@@ -1,6 +1,8 @@
 // DEV-43: archived episodes leave the show's Episodes and Drafts for its Archived list, and the app archives
 // and unarchives them on the service, then moves them in its cached library at once.
 import {expect, spyOn, test} from 'bun:test';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {answer} from '../app';
 import {makeProject} from '../model';
 import {archivedNote, navigationIndex} from '../navigation';
@@ -288,4 +290,31 @@ test('a library refresh that began before an archive keeps the archive, not its 
   } finally {
     network.mock.mockRestore();
   }
+});
+
+// Contract tests have no service to say it archives, so this reads the view: a show's cloud episodes and cloud
+// drafts swipe to Archive (when the service archives), and Delete… stays in their long-press menus.
+test('episode and cloud-draft rows swipe to Archive; Delete stays in the long-press menu', () => {
+  const view = readFileSync(join(import.meta.dir, '..', 'app.contract'), 'utf8');
+  const block = (from: string, to: string) => view.slice(view.indexOf(from), view.indexOf(to, view.indexOf(from)));
+  const episodes = block('if navigation.archiving\n', 'if episodeDeleteError'),
+    drafts = block('if navigation.archiving and item.episodeId != ""', 'if draftDeleteError');
+  for (const [rows, prefix] of [
+    [episodes, 'episode'],
+    [drafts, 'draft'],
+  ]) {
+    const [archiving, fallback] = rows.split(/\n\s+else\n/);
+    expect(archiving).toContain(`swipeTrailing="${prefix}-swipe-archive"`);
+    expect(archiving).toContain(`button id="${prefix}-swipe-archive" press=archiveEpisode(item.episodeId)`);
+    expect(archiving).not.toContain(' delete=');
+    expect(archiving).toContain('contextmenu=');
+    // A service that cannot archive (and a draft only on this device) keeps the swipe to Delete….
+    expect(fallback).toContain(' delete=askDelete');
+  }
+  const menu = block('"episode-row-menu") popover="auto"', 'DraftDeletion(');
+  expect(menu).toContain('press=archiveEpisode(deleteEpisodeAim)');
+  expect(menu).toContain('press=askDeleteEpisode(deleteEpisodeAim, deleteEpisodeTitle) destructive=true');
+  const draftMenu = readFileSync(join(import.meta.dir, '..', 'library-ui.contract'), 'utf8');
+  expect(draftMenu).toContain('"draft-menu-delete"');
+  expect(draftMenu).toContain('Archive episode');
 });

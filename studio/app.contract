@@ -531,9 +531,18 @@ component Studio
                   text "Episodes"
                 for item in navigation.items.filter(item => item.showId == e.params.show and item.kind != "draft" and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())) key=item.id
                   if item.episodeId != ""
-                    // A cloud episode: long press (right click) for Delete…, or swipe; both ask first.
-                    row delete=askDeleteEpisode(item.episodeId, item.title) contextmenu=aimEpisode(item.episodeId, item.title) contextPopover=routeControl(e.id, top(nav).id, "episode-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `episode-row-${item.episodeId}`)
-                      EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                    // A cloud episode: swipe to Archive (reversible, so no confirmation); long press (right click)
+                    // for Archive or Delete…, which asks first. A service that cannot archive keeps the swipe to Delete….
+                    if navigation.archiving
+                      scroll swipeContent="episode-swipe-row" swipeTrailing="episode-swipe-archive" display="flex" padding-right=0 overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory"
+                        row id="episode-swipe-row" contextmenu=aimEpisode(item.episodeId, item.title) contextPopover=routeControl(e.id, top(nav).id, "episode-row-menu") padding=0 width="100%" flex-shrink=0 scroll-snap-align="start" box-sizing="border-box" testId=routeControl(e.id, top(nav).id, `episode-row-${item.episodeId}`)
+                          EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                        button id="episode-swipe-archive" press=archiveEpisode(item.episodeId) disabled=pending(episodeArchived) accent-color="-exact-system-indigo" flex-shrink=0 scroll-snap-align="start" testId=routeControl(e.id, top(nav).id, `episode-row-${item.episodeId}-archive`)
+                          image "symbol:sf/archivebox"
+                          text "Archive"
+                    else
+                      row delete=askDeleteEpisode(item.episodeId, item.title) contextmenu=aimEpisode(item.episodeId, item.title) contextPopover=routeControl(e.id, top(nav).id, "episode-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `episode-row-${item.episodeId}`)
+                        EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
                   else
                     EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
                 if episodeDeleteError != ""
@@ -553,9 +562,18 @@ component Studio
                   header
                     text "Drafts"
                   for item in navigation.items.filter(item => item.showId == e.params.show and item.kind == "draft" and not item.archived and item.title.toLowerCase().includes(showQuery.toLowerCase())) key=item.id
-                    // A local draft: long press (right click) for Delete…, or swipe; both ask first.
-                    row delete=askDeleteDraft(item.showId, item.draftId, item.title, item.episodeId != "") contextmenu=aimDraftRow(item.showId, item.draftId, item.title, item.episodeId) contextPopover=routeControl(e.id, top(nav).id, "draft-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `draft-row-${item.draftId}`)
-                      EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                    // A draft saved to the cloud: swipe to Archive; long press (right click) for Archive or Delete…,
+                    // which asks first. A draft only on this device (or a service that cannot archive) swipes to Delete….
+                    if navigation.archiving and item.episodeId != ""
+                      scroll swipeContent="draft-swipe-row" swipeTrailing="draft-swipe-archive" display="flex" padding-right=0 overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory"
+                        row id="draft-swipe-row" contextmenu=aimDraftRow(item.showId, item.draftId, item.title, item.episodeId) contextPopover=routeControl(e.id, top(nav).id, "draft-row-menu") padding=0 width="100%" flex-shrink=0 scroll-snap-align="start" box-sizing="border-box" testId=routeControl(e.id, top(nav).id, `draft-row-${item.draftId}`)
+                          EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                        button id="draft-swipe-archive" press=archiveEpisode(item.episodeId) disabled=pending(episodeArchived) accent-color="-exact-system-indigo" flex-shrink=0 scroll-snap-align="start" testId=routeControl(e.id, top(nav).id, `draft-row-${item.draftId}-archive`)
+                          image "symbol:sf/archivebox"
+                          text "Archive"
+                    else
+                      row delete=askDeleteDraft(item.showId, item.draftId, item.title, item.episodeId != "") contextmenu=aimDraftRow(item.showId, item.draftId, item.title, item.episodeId) contextPopover=routeControl(e.id, top(nav).id, "draft-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `draft-row-${item.draftId}`)
+                        EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.status, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
                   if draftDeleteError != ""
                     text draftDeleteError role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "draft-delete-error")
               if production.shows.filter(show => show.id == e.params.show).length > 0

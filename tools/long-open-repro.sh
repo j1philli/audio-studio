@@ -2,9 +2,10 @@
 # Reproduces opening a long cloud episode on the native runtime (see studio/tools/long-open.repro.contract):
 # a stand-in service (studio/tools/long-open-fixture.ts) serves a real episode manifest, and the test asserts
 # the open finishes while the person stays on the show page. It is not in the default suite, which has no
-# stand-in service. Usage: sh tools/long-open-repro.sh <manifest.json> [macos|ios] [long-open|note-typing|versions]
+# stand-in service. Usage: sh tools/long-open-repro.sh <manifest.json> [macos|ios] [long-open|note-typing|versions|archive-swipe]
 #   note-typing (studio/tools/note-typing.repro.contract) types a note on the opened episode instead.
 #   versions (studio/tools/versions.repro.contract) needs SYNC=1 AGENT_SCRIPT=auto,wait: agent edits arrive.
+#   archive-swipe (studio/tools/archive-swipe.repro.contract) needs ARCHIVE=1: a row swipes to Archive.
 #   Manifests captured from the live service (GET /v1/episodes/{id}) are kept in .tools/long-open/.
 #   The fixture's knobs (PART_DELAY_MS, MUSIC_RATE, ...) pass through the environment; FIXTURE_LOG names a
 #   file to keep its log in (its last line says how long the audio took to serve: spanMs).

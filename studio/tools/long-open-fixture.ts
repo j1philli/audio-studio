@@ -11,6 +11,8 @@
  * MANIFEST (a real `GET /v1/episodes/{id}` reply to serve instead of the generated one), MUSIC_RATE and
  * MUSIC_CHANNELS (a MANIFEST's beds: 8000 Hz mono by default; 48000 and 2 serve them at their real size),
  * STREAM_MBPS (each reply's body is paced to this many MB/s per connection, 0 = unpaced).
+ * ARCHIVE=1 serves a service that archives (DEV-43): the library says so and carries archive fields, and
+ * `POST /v1/episodes/{id}/archive` and `/unarchive` answer as the service does (nothing held).
  * `GET /control/counts` and the log's last line say when the first and the last audio request were
  * answered (`spanMs`): the open's download time as the service saw it.
  *
@@ -53,6 +55,7 @@ const LINES = num('LINES', 68),
   MUSIC_RATE = num('MUSIC_RATE', 8000),
   MUSIC_CHANNELS = num('MUSIC_CHANNELS', 1),
   STREAM_MBPS = num('STREAM_MBPS', 0),
+  ARCHIVE = num('ARCHIVE', 0) === 1,
   LINE_SECONDS = 1;
 
 /** Mono PCM16 silence with one marked sample, so no two beds share a hash. */
@@ -161,8 +164,10 @@ const library = {
       completed: manifest.lines.length,
       reserved: 0,
       created: 1,
+      ...(ARCHIVE ? {archived: false, archivedAt: null as number | null, archivedBy: null as string | null} : {}),
     },
   ],
+  ...(ARCHIVE ? {archiving: true} : {}),
 };
 
 const counts = {lines: 0, meta: 0, parts: 0, manifest: 0, feedback: 0, other: 0, firstAudio: 0, lastAudio: 0, spanMs: 0};
@@ -389,6 +394,17 @@ const server = Bun.serve({
       // Each test connects first: its hold counts from its own first part.
       parts = 0;
       return Response.json(library);
+    }
+    const archive = ARCHIVE && req.method === 'POST' ? /^\/v1\/episodes\/([a-f0-9-]{36})\/(archive|unarchive)$/.exec(path) : null;
+    if (archive) {
+      const episode = library.episodes.find(e => e.id === archive[1]);
+      if (!episode) return Response.json({error: 'Episode not found', code: 'not_found'}, {status: 404});
+      const archived = archive[2] === 'archive',
+        changed = episode.archived !== archived;
+      if (changed) Object.assign(episode, archived ? {archived, archivedAt: Date.now(), archivedBy: 'Owner'} : {archived, archivedAt: null, archivedBy: null});
+      log(`${archive[2]} ${episode.id}${changed ? '' : ' (unchanged)'}`);
+      const {archivedAt, archivedBy} = episode;
+      return Response.json({episodeId: episode.id, archived, archivedAt, archivedBy, changed, heldCredits: 0, heldProviderMicroUSD: 0});
     }
     if (path === '/v1/status') return Response.json({connected: true, budget: 10000, reserved: 0});
     if (path === '/v1/providers') return Response.json({providers: []});
