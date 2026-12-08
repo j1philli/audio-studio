@@ -340,12 +340,14 @@ test('an API line sends exactly the documented request: Bearer key, model header
         'latency',
         'pronunciation_dictionary',
         'reference_id',
+        'sample_rate',
         'text',
       ]);
       expect(r.body.reference_id).toBe('6176f2a6031141c2a0764649b56ab644');
       expect(r.body.pronunciation_dictionary).toEqual([MTG]);
       expect(r.body.latency).toBe('balanced');
-      expect(r.body.format).toBe('mp3');
+      // DEV-48: lossless audio at the stored voice rate (before: mp3 at Fish's default rate).
+      expect([r.body.format, r.body.sample_rate]).toEqual(['wav', 44100]);
     }
     // Teferi is covered (sent as written, possessive included); Jace is not (its pick still respells it).
     expect(t.sent.map(r => r.body.text)).toEqual(['Teferi’s ship waits for Jayss.', 'The sea is calm.']);

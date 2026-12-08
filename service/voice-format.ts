@@ -10,11 +10,11 @@
  * no episode, version or take-reuse key depends on them.
  */
 
-/** Sample rate (Hz) of a stored generated voice line. */
-export const VOICE_RATE: number = 24000;
+/** Sample rate (Hz) of a stored generated voice line. DEV-48: 44.1 kHz (24 kHz before), the mix clock's rate. */
+export const VOICE_RATE: number = 44100;
 
 /**
  * What the Fish HTTP API path asks Fish for (`format`, plus `sample_rate` when set). The MCP path sends the
  * live tool schema's own defaults, so its arguments (and take-reuse keys) do not change with this.
  */
-export const FISH_API_AUDIO: {format: 'mp3' | 'wav'; sample_rate?: number} = {format: 'mp3'};
+export const FISH_API_AUDIO: {format: 'mp3' | 'wav'; sample_rate?: number} = {format: 'wav', sample_rate: VOICE_RATE};
