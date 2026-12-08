@@ -10,6 +10,8 @@ import {setLogSink} from './log';
 import type {FishAccount} from './fish-account';
 import {FISH_API_TTS_SCHEMA, FISH_TTS_URL, FishApi, fishApiKey, fishApiRequest} from './fish-api';
 import {speechArguments} from '../studio/script';
+import {VOICE_RATE} from './voice-format';
+import {LEGACY_LINE_RECORD, VOICE_RATE_RECORD} from './worker';
 
 const KEY = 'test-fish-api-key-0001';
 const MTG = {id: '5fc5fd398b0943cba3a0b9f7244dd666', version: '3edd6300ea474c89a765b7257e88b392'};
@@ -373,6 +375,8 @@ test('a successful API line stores the take and settles at the billed bytes', as
       expect(reserved[i]).toBeGreaterThanOrEqual(j.charged!);
       expect(existsSync(resolve(t.dir, `${j.id}.wav`))).toBe(true);
       expect(existsSync(resolve(t.dir, `${j.id}.download`))).toBe(false);
+      // DEV-48: Fish's own file is kept beside the line.
+      expect(existsSync(resolve(t.dir, `${j.id}.original`))).toBe(true);
     }
     const read = await t.ok('get_episode', {episodeId: ep.id});
     expect(read.lines.map((l: any) => l.fishProvider)).toEqual(['api', 'api']);
@@ -522,13 +526,38 @@ test('download repair on an API line reprocesses the retained file and never sen
     expect(job.status).toBe('needs_review');
     expect(job.charged).toBeNull();
     expect(existsSync(resolve(t.dir, `${job.id}.download`))).toBe(true);
-    t.app.worker.processAudio = async (raw, staged) => {
+    const rates: (number | undefined)[] = [];
+    t.app.worker.processAudio = async (raw, staged, rate) => {
+      rates.push(rate);
       await Bun.write(staged, Bun.file(raw));
       return {duration: 1, peaks: [0, 1]} as any;
     };
     expect(t.app.worker.repairDownload(job.id).status).toBe('downloading');
     await t.app.worker.tick();
     expect(t.jobs()[0].status).toBe('succeeded');
+    expect(t.sent).toHaveLength(1);
+    // DEV-48: the kept original repairs a lost line again, still without a request, at the line's own rate.
+    const wav = resolve(t.dir, `${job.id}.wav`),
+      record = VOICE_RATE_RECORD + job.id;
+    expect(existsSync(resolve(t.dir, `${job.id}.original`))).toBe(true);
+    expect(t.app.store.get(record)).toBe(VOICE_RATE);
+    expect(t.app.store.get(LEGACY_LINE_RECORD + job.id)).toBeUndefined();
+    t.app.store.set(record, 32000);
+    rmSync(wav);
+    expect(t.app.worker.repairDownload(job.id).status).toBe('downloading');
+    await t.app.worker.tick();
+    expect(t.jobs()[0].status).toBe('succeeded');
+    expect(existsSync(wav)).toBe(true);
+    expect(existsSync(resolve(t.dir, `${job.id}.original`))).toBe(true);
+    // A line stored before DEV-48 (no record) is repaired at 24 kHz, whatever VOICE_RATE is now.
+    t.app.store.remove(record);
+    rmSync(wav);
+    expect(t.app.worker.repairDownload(job.id).status).toBe('downloading');
+    await t.app.worker.tick();
+    expect(t.jobs()[0].status).toBe('succeeded');
+    expect(rates).toEqual([VOICE_RATE, 32000, 24000]);
+    expect(t.app.store.get(record)).toBe(24000);
+    expect(t.app.store.get(LEGACY_LINE_RECORD + job.id)).toBe(true);
     expect(t.sent).toHaveLength(1);
   } finally {
     await t.close();
@@ -1040,6 +1069,8 @@ test('an API take is stored and served like an MCP take: same store, audioUrl, a
       expect(take.status).toBe('succeeded');
       expect(existsSync(resolve(t.dir, `${take.id}.wav`))).toBe(true);
       expect(existsSync(resolve(t.dir, `${take.id}.download`))).toBe(false);
+      // DEV-48: on both paths the provider's own file is kept as <id>.original.
+      expect(existsSync(resolve(t.dir, `${take.id}.original`))).toBe(true);
       expect(take.audioPath).toBe(`/v1/audio/${take.id}`);
       expect(take.audioUrl).toBe(`http://127.0.0.1:4330/v1/audio/${take.id}`);
     }

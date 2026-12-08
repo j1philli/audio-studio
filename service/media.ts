@@ -121,7 +121,7 @@ export async function processMedia(
   raw: string,
   wav: string,
   analysisScript: string,
-  options: {seconds?: number; processMs?: number; stereo?: boolean} = {},
+  options: {seconds?: number; processMs?: number; stereo?: boolean; rate?: number} = {},
 ) {
   const maxSeconds = options.seconds ?? limits.seconds,
     timeout = options.processMs ?? limits.processMs;
@@ -171,8 +171,9 @@ export async function processMedia(
         '-t',
         String(maxSeconds + 0.05),
         '-ar',
-        // Music and pronunciation imports: 44.1 kHz stereo. Generated voice: mono at VOICE_RATE (voice-format.ts).
-        options.stereo ? '44100' : String(VOICE_RATE),
+        // Music and pronunciation imports: 44.1 kHz stereo. Generated voice: mono at `rate`, else VOICE_RATE
+        // (voice-format.ts); a repaired line passes the rate it was first stored at.
+        options.stereo ? '44100' : String(options.rate ?? VOICE_RATE),
         '-ac',
         options.stereo ? '2' : '1',
         '-c:a',
