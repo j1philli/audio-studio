@@ -16,6 +16,7 @@ import {navigationSources} from './sources-navigation';
 import {takeSources} from './sources-takes';
 import {productionSources} from './sources-production';
 import {reviewSources} from './sources-review';
+import {reviewQueueSources} from './sources-review-queue';
 import {auditionSources} from './sources-audition';
 import {editingSources} from './sources-editing';
 import {playbackSources} from './sources-playback';
@@ -41,6 +42,7 @@ const sources: Sources = {
   ...takeSources,
   ...productionSources,
   ...reviewSources,
+  ...reviewQueueSources,
   ...auditionSources,
   ...editingSources,
   ...playbackSources,
@@ -65,6 +67,7 @@ const parts = [
   takeSources,
   productionSources,
   reviewSources,
+  reviewQueueSources,
   auditionSources,
   editingSources,
   playbackSources,

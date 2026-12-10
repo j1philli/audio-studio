@@ -1,0 +1,91 @@
+// The review queue (docs/podbot-feedback-2026-11-19/review-queue/PLAN.md): what Pod Bot addressed, heard in place and judged Fixed or Needs work.
+use Reply from "./shapes.contract"
+use ReviewQueue, VerdictSend from "./review-queue.contract"
+
+members Studio
+  // Review states ride along with the notes pull (members-delivery.contract), which reports this device's review seq;
+  // the queue is read again when that seq, the episode or its notes change.
+  // The seq the last notes pull reported, kept here so a pull in flight never changes the queue's key.
+  state queueSeq = 0
+  derive pulledReviewSeq = match notesPulled { case some(r) => r.reviewSeq, case none => queueSeq }
+  task takeQueueSeq when pulledReviewSeq != queueSeq key=pulledReviewSeq
+    after(1, landQueueSeq)
+  action landQueueSeq
+    queueSeq = pulledReviewSeq
+  resource reviewQueue = reviewQueue(project.src, workspace.revision, queueSeq, noteChangesKey) when project.src.startsWith("episode:") and current(workspace) and workspace.source == project.src as shape ReviewQueue else empty()
+  derive queueReady = current(reviewQueue) and reviewQueue.source == project.src and reviewQueue.available
+  // The Review tab names how many notes wait for you to listen, on every screen of the episode.
+  derive reviewTabLabel = queueReady and reviewQueue.toCheck > 0 ? `Review · ${reviewQueue.toCheck}` : "Review"
+  derive reviewTabAria = queueReady and reviewQueue.toCheck > 0 ? `Review, ${reviewQueue.toCheck} to check` : "Review"
+  // Play: the line in place, from a moment before it to a moment after (or the line alone).
+  state queueContext = true persist
+  state queuePlaying = ""
+  action toggleQueueContext
+    queueContext = not queueContext
+  action hearQueueLine(clipId: string, start: number, end: number, contextStart: number, contextEnd: number)
+    queuePlaying = clipId
+    playPassage(clipId, queueContext ? contextStart : start, queueContext ? contextEnd : end)
+  action hearQueueBefore(id: string)
+    queuePlaying = ""
+    hearReference(id)
+  // A verdict shows at once and goes to the service in the background; the last one can be taken back (Undo),
+  // and Needs work can say why.
+  mutation verdictGiven as shape Reply queue refreshes reviewQueue then afterVerdict
+  mutation verdictsSent as shape VerdictSend queue refreshes reviewQueue
+  state verdictSource = ""
+  state verdictEntity = ""
+  state verdictKind = ""
+  state verdictPrevious = ""
+  // The reason a note sent back carried, so Undo back to Needs work keeps it.
+  state verdictPreviousReply = ""
+  state verdictRev = 0
+  state verdictNotice = ""
+  state verdictReplying = false
+  state verdictReply = ""
+  derive verdictError = pending(verdictGiven) ? "" : match verdictGiven { case some(r) => r.error, case none => "" }
+  // The last verdict's banner and Undo belong to its episode, and give way to a refusal of it.
+  derive showVerdictNotice = queueReady and verdictNotice != "" and verdictSource == project.src and reviewQueue.notice == "" and verdictError == ""
+  derive verdictSendError = pending(verdictsSent) ? "" : match verdictsSent { case some(r) => r.error, case none => "" }
+  action judgeNote(id: string, entityId: string, verdict: string, rev: number, previous: string, previousReply: string, label: string)
+    verdictSource = project.src
+    verdictEntity = entityId
+    verdictKind = verdict
+    verdictPrevious = previous
+    verdictPreviousReply = previous == "reopened" ? previousReply : ""
+    verdictRev = rev
+    verdictReplying = false
+    verdictReply = ""
+    verdictNotice = `${label != "" ? label : "Note"} ${verdict == "fixed" ? "marked fixed" : "sent back to Pod Bot"}`
+    queuePlaying = ""
+    send verdictGiven = giveNoteVerdict(project.src, endpoint, entityId, verdict, rev, "")
+  action undoVerdict
+    if verdictEntity != ""
+      send verdictGiven = giveNoteVerdict(verdictSource, endpoint, verdictEntity, verdictPrevious, verdictRev, verdictPreviousReply)
+      verdictEntity = ""
+      verdictNotice = ""
+      verdictReplying = false
+  action dismissVerdictNotice
+    verdictEntity = ""
+    verdictNotice = ""
+    verdictReplying = false
+  action openVerdictReply
+    verdictReplying = true
+  action editVerdictReply(v: string)
+    verdictReply = v
+  action sendVerdictReply
+    if verdictEntity != "" and verdictReply.trim() != ""
+      send verdictGiven = giveNoteVerdict(verdictSource, endpoint, verdictEntity, "reopened", verdictRev, verdictReply)
+      verdictReplying = false
+      verdictNotice = "Sent back to Pod Bot with your note"
+  action afterVerdict
+    sendQueuedVerdicts()
+  action sendQueuedVerdicts
+    if not pending(verdictsSent)
+      send verdictsSent = sendNoteVerdicts(token)
+  // Verdicts saved while the service was out of reach go every 15 s until it answers.
+  task retryVerdicts when queueReady and reviewQueue.unsent > 0
+    every(15000, sendQueuedVerdicts)
+  // Fixed notes stay one tap away.
+  state showFixedQueue = false
+  action toggleFixedQueue
+    showFixedQueue = not showFixedQueue

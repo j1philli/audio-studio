@@ -7,6 +7,7 @@ import type {TranscriptionGroups} from '../transcription-groups';
 import type {Kick, ProviderTasks, TrialJobs} from '../provider-tasks';
 import type {FishAccount} from '../fish-account';
 import type {ReviewNotes} from '../review-notes';
+import type {NoteReviewActor, NoteReviews} from '../note-reviews';
 import {fishCreditView} from '../fish-credits';
 import {READ_MEASURE_WAIT_MS} from '../loudness';
 import {quoteEpisode} from '../credit-plan';
@@ -32,6 +33,7 @@ import {
   uuid,
   withNextCursor,
   z,
+  type ToolContext,
   type ToolDefinition,
 } from './registry';
 
@@ -50,6 +52,8 @@ export type ServiceToolDeps = {
   fishAccount: Pick<FishAccount, 'read'>;
   /** W11: review notes written by agent connections. */
   reviewNotes: ReviewNotes;
+  /** The review queue: the owner's notes' review state, links and verdicts. */
+  noteReviews: NoteReviews;
   /** DEV-44: the live version of an episode and its last change, for get_episode and list_episodes. */
   live?: (episode: string) => {
     liveVersion: string | null;
@@ -926,7 +930,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'generate',
       archived: 'refused',
       scope: v => ({episode: v.episodeId}),
-      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes.`,
+      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes. It does not update the owner’s review notes: when the change answers one, call address_review_note with this take id (or the liveVersion an adoption returns).`,
       annotations: idempotent,
       input: z
         .object({
@@ -996,7 +1000,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       archived: 'refused',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Put a succeeded take on its line in the live episode (DEV-44: what every device plays, at once), without generating or spending anything. The take replaces the line’s clip in the live timeline and what follows moves with it, exactly as adopting a take in the app does; ad breaks and chapters follow their lines. Pass lineId and takeId for one line, or adoptions [{lineId, takeId, expectedTakeId?}] (up to 100) to adopt a batch as one live version and one history entry. The owner and agent credentials with the generate scope (within their shows) may call it; it is reversible: adopt the original or any other succeeded take, or revert it (revert_sync_change). Each adoption is recorded in get_agent_activity (kind take_adopted). Refusals change nothing: line_not_in_live (the line was removed from live), line_split (undo the split first), take_changed (expectedTakeId is not the take the line plays now). An episode with no live version yet (failed or held lines) adopts in production only (liveVersion null); then call resume_episode to continue held lines. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned). expectedAudioRevision is deprecated and ignored.',
+        'Put a succeeded take on its line in the live episode (DEV-44: what every device plays, at once), without generating or spending anything. The take replaces the line’s clip in the live timeline and what follows moves with it, exactly as adopting a take in the app does; ad breaks and chapters follow their lines. Pass lineId and takeId for one line, or adoptions [{lineId, takeId, expectedTakeId?}] (up to 100) to adopt a batch as one live version and one history entry. The owner and agent credentials with the generate scope (within their shows) may call it; it is reversible: adopt the original or any other succeeded take, or revert it (revert_sync_change). Each adoption is recorded in get_agent_activity (kind take_adopted). Refusals change nothing: line_not_in_live (the line was removed from live), line_split (undo the split first), take_changed (expectedTakeId is not the take the line plays now). An episode with no live version yet (failed or held lines) adopts in production only (liveVersion null); then call resume_episode to continue held lines. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned). expectedAudioRevision is deprecated and ignored. It does not update the owner’s review notes: when the adoption answers one, call address_review_note with the take id or the returned liveVersion.',
       annotations: idempotent,
       input: z
         .object({
@@ -2260,6 +2264,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       handler: (v, c) =>
         d.reviewNotes.add(v, c.owner || !c.principal ? {owner: true} : {owner: false, principal: c.principal}),
     }),
+    ...reviewQueueTools(d),
     defineTool({
       name: 'search_fish_voices',
       access: 'read',
@@ -2303,6 +2308,167 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         'Owner-only legacy tool: queue Fish speech with validated live arguments and a stable request key. Repeating a key returns the same job. Agents produce speech through prepare_episode and generate_episode.',
       input: z.object({requestKey: z.string().min(1).max(128), args: anyObject()}).strict(),
       handler: v => trial.queue(v.args, v.requestKey),
+    }),
+  ];
+}
+
+/** Review queue (docs/podbot-feedback-2026-11-19/review-queue/PLAN.md): the owner's notes as the agent's to-do list. */
+const reviewStates = z.enum(['open', 'addressed', 'fixed', 'reopened']);
+const reviewLink = z.discriminatedUnion('kind', [
+  z.object({kind: z.literal('take'), takeId: uuid().describe('A take id (list_line_takes) or a line jobId.')}).strict(),
+  z
+    .object({
+      kind: z.literal('edit'),
+      versionId: sha256().describe(
+        'The version your change landed: liveVersion from propose_sync_edits, adopt_line_take or restore_episode_version, or version from revert_sync_change.',
+      ),
+    })
+    .strict(),
+]);
+const reviewLinkOut = out({
+  kind: z.string(),
+  takeId: z.string().optional(),
+  versionId: z.string().optional(),
+  line: z.number().nullable(),
+  by: z.string(),
+  created: timestamp(),
+});
+const reviewOutcome = out({
+  entityId: z.string(),
+  state: z.string(),
+  rev: z.number().int(),
+  seq: z.number().int().describe('The note’s last change, as list_review_notes gives it.'),
+  changed: z.boolean().describe('False when the note already was in this state with this content.'),
+});
+const reviewActor = (c: ToolContext): NoteReviewActor =>
+  c.owner || !c.principal ? {kind: 'owner'} : {kind: 'agent', id: c.principal.id, label: c.principal.label};
+function reviewQueueTools(d: ServiceToolDeps) {
+  return [
+    defineTool({
+      name: 'list_review_notes',
+      access: 'read',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'The owner’s Fix notes and whether each is addressed (not notes from add_review_note), in script order, as your to-do list: each with entityId (stable across devices; use it in link_review_note and address_review_note), lines (script line numbers the note heard, as the owner’s “L6”), lineLabel, comment, kind (fix|keep), at/end seconds, speaker and heardText, and its review state: open (nothing done yet), addressed (you made a change; waiting for the owner to listen), fixed (the owner verified it), reopened (the owner says it needs another pass; ownerReply may say why). rev counts addresses; seq moves with every change to the note’s review, the owner’s verdicts included (pass it back as expectedSeqs to avoid acting on a note that moved); links are the takes and edits linked to it; history is its last 20 changes. counts totals the live notes by state. lineId is the script line id as get_episode lines[].id and request_line_retake use it ("6" for L6; clipIds are the clips heard). emptyClusters groups bare taps within 3 s on one line that are not fixed: one problem, one address_review_note call with all their entityIds. Filter with line (6) or lineId ("6"), and states. Praise (kind keep) is left out unless includePraise; withdrawn notes unless includeDeleted. Typical round: states ["open","reopened"] → change the audio → address_review_note.',
+      annotations: readOnly,
+      input: z
+        .object({
+          episodeId: uuid(),
+          line: z.number().int().min(1).optional().describe('Only notes on this script line (L6 → 6).'),
+          lineId: z.string().regex(/^\d+$/).optional().describe('The same as line, as a line id string ("6").'),
+          states: z.array(reviewStates).min(1).max(4).optional().describe('e.g. ["open","reopened"]: your to-do.'),
+          includeDeleted: z.boolean().default(false),
+          includePraise: z.boolean().default(false),
+        })
+        .strict(),
+      output: out({
+        episodeId: id(),
+        emptyClusters: z.array(
+          out({line: z.number(), at: z.number(), end: z.number(), count: z.number(), entityIds: z.array(z.string())}),
+        ),
+        reviewSeq: z.number().int().describe('Grows with every review change on this episode.'),
+        counts: out({open: z.number(), addressed: z.number(), fixed: z.number(), reopened: z.number()}),
+        notes: z.array(
+          out({
+            entityId: z.string(),
+            kind: z.string(),
+            comment: z.string(),
+            empty: z.boolean(),
+            at: z.number(),
+            end: z.number(),
+            lines: z.array(z.number()),
+            lineLabel: z.string(),
+            lineId: z.string(),
+            clipIds: z.array(z.string()),
+            speaker: z.string(),
+            heardText: z.string(),
+            deleted: z.boolean(),
+            state: reviewStates,
+            rev: z.number().int(),
+            seq: z.number().int(),
+            summary: z.string(),
+            ownerReply: z.string(),
+            updated: timestamp().nullable(),
+            links: z.array(reviewLinkOut),
+            history: z.array(out({})),
+          }),
+        ),
+      }),
+      handler: v =>
+        d.noteReviews.list(v.episodeId, {
+          line: v.line,
+          lineId: v.lineId,
+          states: v.states,
+          includeDeleted: v.includeDeleted,
+          includePraise: v.includePraise,
+        }),
+    }),
+    defineTool({
+      name: 'link_review_note',
+      access: 'propose',
+      archived: 'allowed',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Link takes or edits you made to one of the owner’s notes (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).',
+      annotations: idempotent,
+      input: z
+        .object({
+          episodeId: uuid(),
+          entityId: z.string().min(1).max(160),
+          links: z.array(reviewLink).min(1).max(20),
+          requestKey: z.string().min(1).max(160),
+        })
+        .strict(),
+      output: out({episodeId: id(), note: reviewOutcome, linksAdded: z.number().int(), replayed: z.boolean()}),
+      handler: (v, c) => d.noteReviews.link(v, reviewActor(c)),
+    }),
+    defineTool({
+      name: 'address_review_note',
+      access: 'propose',
+      archived: 'allowed',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Mark the owner’s notes addressed after you changed what they asked about, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. Works from any state: addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, praise (kind keep), or changed since its expectedSeqs, nothing changes (codes note_not_found, note_deleted, praise_note, note_review_changed with the current seq, state and ownerReply). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).',
+      annotations: idempotent,
+      input: z
+        .object({
+          episodeId: uuid(),
+          entityIds: z.array(z.string().min(1).max(160)).min(1).max(50),
+          summary: z.string().min(1).max(1000),
+          links: z.array(reviewLink).max(20).default([]),
+          requestKey: z.string().min(1).max(160),
+          expectedSeqs: z
+            .record(z.string(), z.number().int().min(0))
+            .optional()
+            .describe(
+              'Per entityId, the seq list_review_notes gave (0 for a note never reviewed); refused if the note changed since, including the owner’s verdict.',
+            ),
+        })
+        .strict(),
+      output: out({episodeId: id(), notes: z.array(reviewOutcome), replayed: z.boolean()}),
+      handler: (v, c) => d.noteReviews.address(v, reviewActor(c)),
+    }),
+    defineTool({
+      name: 'set_review_note_verdict',
+      access: 'owner',
+      description:
+        'Owner-only. The owner’s verdict on a note: fixed (verified; from any state), reopened (needs review again; from addressed or fixed, with an optional comment for the agent), or addressed (Undo of a verdict: back to the queue). expectedRev is the rev the owner listened to; a note the agent addressed again since is refused (note_review_changed). Persist requestKey before calling; a retry returns the first reply.',
+      annotations: idempotent,
+      input: z
+        .object({
+          episodeId: uuid(),
+          entityId: z.string().min(1).max(160),
+          verdict: z.enum(['fixed', 'reopened', 'addressed']),
+          expectedRev: z.number().int().min(0).optional(),
+          comment: z.string().max(1000).default(''),
+          requestKey: z.string().min(1).max(160),
+        })
+        .strict(),
+      output: out({episodeId: id(), note: reviewOutcome, replayed: z.boolean()}),
+      handler: (v, c) => {
+        if (!c.owner) throw new Forbidden('Only the owner can mark a note fixed or reopen it.');
+        return d.noteReviews.verdict(v, {kind: 'owner'});
+      },
     }),
   ];
 }

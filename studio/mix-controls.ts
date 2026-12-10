@@ -279,31 +279,83 @@ export function softClip(value: number) {
     shaped = SOFT_CLIP_THRESHOLD + room * Math.tanh((magnitude - SOFT_CLIP_THRESHOLD) / room);
   return value < 0 ? -shaped : shaped;
 }
+/**
+ * DEV-48: a loop seam moved `shift` seconds earlier on its clock, for a piece whose clock offset is dropped
+ * (its time then starts at 0). A fade-in that began before the piece keeps only its remaining part, which then
+ * rises from silence over that remainder (on the clock it was already part-way up): a piece split inside a
+ * seam's fade-in gets a slightly softer start, never silence. Undefined when no seam is left inside the piece.
+ */
+export function shiftSplice(splice: SpliceConfig, shift: number): SpliceConfig | undefined {
+  const round = (n: number) => Math.round(n * 1e6) / 1e6,
+    to = round(splice.to - shift),
+    early = Math.max(0, shift - splice.from),
+    from = round(Math.max(0, splice.from - shift)),
+    fadeIn = round(Math.max(0, splice.in - early)),
+    fadeOut = round(Math.min(splice.out, Math.max(0, to - from - fadeIn)));
+  if (to - from < 0.05 || (fadeIn <= 0 && fadeOut <= 0)) return undefined;
+  const moved = spliceConfig.safeParse({from, to, in: fadeIn, out: fadeOut});
+  return moved.success ? moved.data : undefined;
+}
+/**
+ * DEV-48: gain automation moved `shift` seconds earlier on its clock, for a piece whose clock offset is
+ * dropped. The envelope from the piece's start on is unchanged: points before `shift` become one point at 0
+ * holding the level they reach there (or two, when a ramp is still running: that level, then the rest of the
+ * ramp). This is the crossfade's own rule (`crossfadeClips`), shared. Undefined when that needs more points
+ * than a clip carries; an empty list when nothing is left to automate.
+ */
+export function shiftAutomation(points: readonly AutomationPoint[], shift: number): AutomationPoint[] | undefined {
+  const round = (n: number) => Math.round(n * 1e6) / 1e6,
+    before = points.filter(p => p.at < shift),
+    after = points.filter(p => p.at >= shift).map(p => ({...p, at: round(p.at - shift)})),
+    last = before.at(-1),
+    level = automationDb(before, shift),
+    lead: AutomationPoint[] = [];
+  if (last && last.ramp > 0 && shift < last.at + last.ramp)
+    lead.push({at: 0, gainDb: level, ramp: 0}, {at: 0, gainDb: last.gainDb, ramp: round(last.at + last.ramp - shift)});
+  else if (Math.abs(level) > 1e-9) lead.push({at: 0, gainDb: level, ramp: 0});
+  const moved = [...lead, ...after];
+  return moved.length <= MAX_AUTOMATION_POINTS ? moved : undefined;
+}
 export function editClipMix(project: Project, id: string, role: 'speech' | 'music' | 'sound', value: unknown): Project {
   if (!project.segments.some(c => c.id === id)) throw new Error('Select an audio passage.');
   const config = clipMix.parse(value);
   if (role !== 'music' && config.duck) throw new Error('Ducking belongs to a music bed.');
   return {
     ...project,
-    segments: project.segments.map(c =>
-      c.id === id
-        ? {
-            ...c,
-            role,
-            mix: {
-              ...config,
-              // Fade and duck edits keep the clip's gain automation, fade curves and loop seam unless the edit replaces them.
-              ...(config.automation === undefined && c.mix?.automation ? {automation: c.mix.automation} : {}),
-              ...(config.curveIn === undefined && c.mix?.curveIn ? {curveIn: c.mix.curveIn} : {}),
-              ...(config.curveOut === undefined && c.mix?.curveOut ? {curveOut: c.mix.curveOut} : {}),
-              ...(config.splice === undefined && c.mix?.splice ? {splice: c.mix.splice} : {}),
-              ...(!config.clock && c.mix?.clock && c.mix.fadeIn === config.fadeIn && c.mix.fadeOut === config.fadeOut
-                ? {clock: c.mix.clock}
-                : {}),
-            },
-          }
-        : c,
-    ),
+    segments: project.segments.map(c => {
+      if (c.id !== id) return c;
+      // Fade and duck edits keep the clip's gain automation, fade curves and loop seam unless the edit replaces them.
+      const automation = config.automation === undefined ? c.mix?.automation : undefined,
+        splice = config.splice === undefined ? c.mix?.splice : undefined,
+        clock = !config.clock ? c.mix?.clock : undefined,
+        // A clip clock (a split or loop piece's place on its bed) stays while the fades stay. Changed fades
+        // apply to this piece alone, so the clock is dropped, and the seam and automation, which are on that
+        // clock, move with it to the piece's own time (DEV-48: left behind, a later loop piece's seam lay
+        // before its start and silenced the whole piece).
+        keepsClock = !!clock && c.mix!.fadeIn === config.fadeIn && c.mix!.fadeOut === config.fadeOut,
+        shift = clock && !keepsClock ? clock.offset : 0,
+        // A piece an earlier build left silent (clock dropped, seam left on it: it starts after the piece's time
+        // 0 and ends past its end) gets its seam moved onto its own time by the next edit, as if the clock had
+        // been dropped now. Stored versions are not changed until such an edit.
+        stale = !clock && !!splice && splice.from > 0 && splice.to > c.sourceEnd - c.sourceStart + 1e-6,
+        movedSplice =
+          splice && shift > 0 ? shiftSplice(splice, shift) : stale ? shiftSplice(splice!, splice!.from) : splice,
+        movedAutomation = automation && shift > 0 ? shiftAutomation(automation, shift) : automation;
+      if (!movedAutomation && automation)
+        throw new Error('This clip has too many volume moves to change its fades. Clear some moves first.');
+      return {
+        ...c,
+        role,
+        mix: {
+          ...config,
+          ...(movedAutomation && (shift === 0 || movedAutomation.length) ? {automation: movedAutomation} : {}),
+          ...(config.curveIn === undefined && c.mix?.curveIn ? {curveIn: c.mix.curveIn} : {}),
+          ...(config.curveOut === undefined && c.mix?.curveOut ? {curveOut: c.mix.curveOut} : {}),
+          ...(movedSplice ? {splice: movedSplice} : {}),
+          ...(keepsClock ? {clock} : {}),
+        },
+      };
+    }),
   };
 }
 /**

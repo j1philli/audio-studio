@@ -389,7 +389,7 @@ test('a render says whether it is of the live episode', async () => {
 test('migration v15 is re-runnable after a rollback, changes no live version and deletes nothing', () => {
   const db = new Database(':memory:');
   try {
-    expect(migrate(db)).toBe(15);
+    expect(migrate(db)).toBe(16);
     const columns = (table: string) =>
       (db.query(`PRAGMA table_info(${table})`).all() as {name: string}[]).map(c => c.name);
     expect(columns('cloud_branch_state')).toEqual(
@@ -409,14 +409,14 @@ test('migration v15 is re-runnable after a rollback, changes no live version and
     // rollback.py --schema 14 (the 0.18 image ignores the new columns), then this build again.
     db.exec('PRAGMA user_version=14');
     expect(schemaVersion(db)).toBe(14);
-    expect(migrate(db)).toBe(15);
+    expect(migrate(db)).toBe(16);
     expect(snapshot()).toBe(before);
     // Older adoptions get the episode's revision; ones that have a revision keep it.
     expect(db.query('SELECT line,revision FROM take_adoptions ORDER BY line').all()).toEqual([
       {line: '1', revision: 7},
       {line: '2', revision: 3},
     ]);
-    expect(migrate(db)).toBe(15);
+    expect(migrate(db)).toBe(16);
   } finally {
     db.close();
   }

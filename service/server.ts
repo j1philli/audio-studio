@@ -34,6 +34,7 @@ import {ToolRegistry} from './mcp/registry';
 import {ResourceIndex} from './resource-scope';
 import {serviceTools} from './mcp/tools';
 import {ReviewNotes} from './review-notes';
+import {NoteReviews} from './note-reviews';
 import {createMcpEndpoint} from './mcp/endpoint';
 import {OwnerAuth, identifier} from './http/auth';
 import {eventRoutes} from './http/event-routes';
@@ -218,6 +219,7 @@ export function createService(options: ServiceOptions = {}) {
   production.takes.words = (episode, job) => transcriptions.recordingWords(episode, job);
   worker.finishAudio = (job, wav, metadata) => production.takes.finishAudio(job, wav, metadata);
   const reviewNotes = new ReviewNotes(store.db, production);
+  const noteReviews = new NoteReviews(store.db, production);
   // ARCH-5: one background engine. The provider journal's lease fences every lane, recovers all of them
   // on adoption, and is the only tick entry point (interval and post-mutation kicks alike).
   let lastSweep = Date.now();
@@ -287,6 +289,7 @@ export function createService(options: ServiceOptions = {}) {
         initialAgentContext,
         fishAccount,
         reviewNotes,
+        noteReviews,
       }),
     ],
     resources,
@@ -325,6 +328,7 @@ export function createService(options: ServiceOptions = {}) {
       kick,
       initialAgentContext,
       reviewNotes,
+      noteReviews,
     }),
   ];
   const http = createHttpHandler({origin, routes, identify, trustedProxies: env.trustProxy, live: store.live});
@@ -360,6 +364,7 @@ export function createService(options: ServiceOptions = {}) {
     transcriptions,
     voices,
     reviewNotes,
+    noteReviews,
     closeMcp: mcp.close,
     live: store.live,
   };

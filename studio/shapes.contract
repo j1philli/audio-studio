@@ -1177,6 +1177,8 @@ shape NotesPull
   ok: bool
   error: string
   changed: number
+  // The review queue's seq on this device after the pull (members-review-queue.contract keys the queue on it).
+  reviewSeq: number
 
 // The live feed (studio/live.ts, members-live.contract): `n` is a topic's change counter on this device; `resets`
 // counts "re-pull everything shown" (a first connection, a reset, another service). `status`: open, down,

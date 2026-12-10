@@ -261,11 +261,12 @@ test('an agent uploads a licensed track, cues it in a script and gets a cued epi
     expect(manifest.musicRefs).toEqual({'signal theme': track.id});
     const project = episodeProject(manifest),
       [first, second] = project.segments.filter(s => s.role === undefined);
+    // Marker times are kept to the microsecond (a 44.1 kHz line's end is not, DEV-48).
     expect(project.markers).toEqual([
-      {id: 'ad-1', kind: 'ad_break', at: first.end + 0.75, label: 'Sponsor', gap: 1.5},
-      {id: 'chapter-2', kind: 'chapter', at: first.end + 1.5, label: 'Part two'},
+      {id: 'ad-1', kind: 'ad_break', at: expect.closeTo(first.end + 0.75, 6), label: 'Sponsor', gap: 1.5},
+      {id: 'chapter-2', kind: 'chapter', at: expect.closeTo(first.end + 1.5, 6), label: 'Part two'},
     ]);
-    expect(second.start).toBe(first.end + 1.5);
+    expect(second.start).toBeCloseTo(first.end + 1.5, 6);
     const bed = project.segments.filter(s => s.role === 'music');
     expect(bed[0]).toMatchObject({assetId: track.id, start: 0, gain: 0.2, speaker: 'Music'});
     expect(bed.at(-1)?.end).toBeCloseTo(project.duration, 6);
