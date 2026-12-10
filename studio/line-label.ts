@@ -20,3 +20,16 @@ export function lineLabel(line: string, clipId: string): string {
   if (!line) return '';
   return clipId === line ? `L${line}` : `L${line} · clip ${clipId}`;
 }
+
+/** Script lines as people read them: "L6", "L6–L7" for a run, "L1–L2, L4" when a line in between is missing. */
+export function lineRuns(lines: number[]): string {
+  const sorted = [...new Set(lines)].sort((a, b) => a - b),
+    runs: string[] = [];
+  for (let i = 0; i < sorted.length; ) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    runs.push(i === j ? `L${sorted[i]}` : `L${sorted[i]}–L${sorted[j]}`);
+    i = j + 1;
+  }
+  return runs.join(', ');
+}

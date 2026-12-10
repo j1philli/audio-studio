@@ -578,6 +578,8 @@ shape Marker
   kind: string
   comment: string
   clipId: string
+  // "L6": the script line the note is on, as notes refer to lines ("L6–L7", "L1–L2, L4"); "" off a line, on music, in the demo.
+  lineLabel: string
   context: string
   anchorLabel: string
   quote: string
@@ -765,6 +767,8 @@ shape TakePanel
   error: string
   episodeId: string
   lineId: string
+  // "L6": the script line this clip speaks (a split piece's or copy's line too); "" for the demo.
+  lineLabel: string
   demo: bool
   currentId: string
   audioRevision: number

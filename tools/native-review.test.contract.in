@@ -40,6 +40,8 @@ RECOVER_UNCERTAIN
   expect state workspace.pendingDelivery == false
   expect state workspace.deliveryCount >= 1
   expect text "outbox-state" == "Synced to the cloud. Agents hear what you heard."
+  expect state workspace.markers.0 .lineLabel == "L1"
+  expect text "note-context-1" == "L1 · Maya · 0:00 · Sent"
   type "marker-comment" "Later critique"
   type "marker-comment" key "Escape"
   clock data
@@ -105,4 +107,12 @@ test "a generated episode labels each clip with its script line and finds L2"
   clock +1
   clock data
   expect text "clip-pane-line" == "L2 · Maya"
+  clock data
+  clock settle
+  expect state takePanel.lineLabel == "L2"
+  tap "compare-takes"
+  clock data
+  clock +1
+  clock data
+  expect text "take-count" == "L2 · 1 take"
   expect no failures
