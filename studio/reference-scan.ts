@@ -34,7 +34,7 @@ const hex = (c: number | undefined) =>
 const space = (c: number) => c === 32 || c === 9 || c === 10 || c === 13;
 
 /** Adds every app:/data/….wav string in the JSON `bytes` to `found`; throws a SyntaxError on malformed JSON. */
-export async function scanReferences(bytes: Uint8Array, found = new Set<string>(), step = 131072) {
+export async function scanReferences(bytes: Uint8Array, found = new Set<string>(), step = 65536) {
   const n = bytes.length,
     stack: number[] = [];
   let i = n >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0,
@@ -45,13 +45,19 @@ export async function scanReferences(bytes: Uint8Array, found = new Set<string>(
   const fail = (what: string): never => {
     throw new SyntaxError(`Malformed JSON at byte ${i}: ${what}`);
   };
+  // Every token, every run of white space and every long string or number checks the step: no shape of file
+  // scans more than `step` bytes in one turn.
+  const turn = async () => {
+    if (i >= next) {
+      await nextTurn();
+      next = i + step;
+    }
+  };
   for (;;) {
+    if (i >= next) await turn();
     while (i < n && space(bytes[i])) {
       i++;
-      if (i >= next) {
-        await nextTurn();
-        next = i + step;
-      }
+      if (i >= next) await turn();
     }
     if (mode === AFTER) {
       if (!stack.length) {
@@ -95,10 +101,7 @@ export async function scanReferences(bytes: Uint8Array, found = new Set<string>(
       const start = ++i;
       let escaped = false;
       for (;;) {
-        if (i >= next) {
-          await nextTurn();
-          next = i + step;
-        }
+        if (i >= next) await turn();
         if (i >= n) fail('unterminated string');
         const b = bytes[i];
         if (b === 34) break;
@@ -145,19 +148,24 @@ export async function scanReferences(bytes: Uint8Array, found = new Set<string>(
     if (c === 45 || (c >= 48 && c <= 57)) {
       if (bytes[i] === 45) i++;
       const digit = (k: number) => bytes[k] !== undefined && bytes[k] >= 48 && bytes[k] <= 57;
-      if (bytes[i] === 48) i++;
-      else if (digit(i)) while (digit(i)) i++;
-      else fail('bad number');
-      if (bytes[i] === 46) {
-        i++;
+      // Digits of the whole part, the fraction and the exponent; a run checks the step like a string does.
+      for (let part = 0; part < 3; part++) {
+        if (part === 1) {
+          if (bytes[i] !== 46) continue;
+          i++;
+        } else if (part === 2) {
+          if (bytes[i] !== 101 && bytes[i] !== 69) break;
+          i++;
+          if (bytes[i] === 43 || bytes[i] === 45) i++;
+        } else if (bytes[i] === 48) {
+          i++;
+          continue;
+        }
         if (!digit(i)) fail('bad number');
-        while (digit(i)) i++;
-      }
-      if (bytes[i] === 101 || bytes[i] === 69) {
-        i++;
-        if (bytes[i] === 43 || bytes[i] === 45) i++;
-        if (!digit(i)) fail('bad number');
-        while (digit(i)) i++;
+        while (digit(i)) {
+          i++;
+          if (i >= next) await turn();
+        }
       }
       mode = AFTER;
       continue;

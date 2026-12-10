@@ -12,7 +12,8 @@ members Studio
       addressedSyncAttempt = `${project.src}|${top(nav).params.version}`
       syncRun("compare",top(nav).params.version)
   // A Recompare that waits for a connection (sync-workbench.ts) is tried again every 30 s while Versions is open; the
-  // automatic sync does it elsewhere, and is off on the compare screen. It pauses nothing.
+  // automatic sync does it elsewhere, and is off on the compare screen. It pauses nothing, and yields to a newer
+  // compare (sources-sync.ts buildComparison).
   task retryRecompare when (top(nav).name == "sync" or top(nav).name == "syncCompare") and current(syncStatus) and syncStatus.recompareWaiting != "" key=project.src
     every(30000, retryRecompare)
   action retryRecompare
@@ -20,7 +21,7 @@ members Studio
       syncOperation = "recompare"
       syncRequestedVersion = syncStatus.recompareWaiting
       syncRequestSource = project.src
-      send syncChanged = syncAction(project.src, endpoint, token, "compare", syncStatus.recompareWaiting, syncStatus.fingerprint)
+      send syncChanged = syncAction(project.src, endpoint, token, "recompare", syncStatus.recompareWaiting, syncStatus.fingerprint)
   mutation syncChosen as shape SyncReply queue refreshes syncStatus
   derive syncError = match syncChanged { case some(r) => r.source == project.src ? r.error : "", case none => "" }
   task watchSync when pending(syncChanged) and top(nav).name == "sync"

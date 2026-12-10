@@ -373,6 +373,44 @@ test('cleanup keeps every older copy a kept one traces back to, however old, so 
   expect(result.removed).toContain(`sync-branch-${sibling}.json`);
 });
 
+test('a copy kept only for being recent keeps its old ancestors too', async () => {
+  const m = await phone(),
+    [root, recent] = ['4d', '5e'].map(c => c.repeat(32));
+  // Neither is named anywhere; recent is a day old (kept for a week), root is a year old.
+  m.put(branch(root), copy(root, {take: take(28)}), NOW - 365 * DAY);
+  m.put(branch(recent), copy(recent, {take: take(29)}, [root]), NOW - DAY);
+  const result = await pruneSyncFiles(m.storage, NOW);
+  expect(result.removed).not.toContain(`sync-branch-${root}.json`);
+  expect(m.files.has(branch(root))).toBe(true);
+  // A week on, neither is kept.
+  expect((await pruneSyncFiles(m.storage, NOW + 7 * DAY)).removed).toEqual(
+    expect.arrayContaining([`sync-branch-${root}.json`, `sync-branch-${recent}.json`]),
+  );
+});
+
+test('a flow reaching for a branch copy during the sweep stops branch removals until the next one', async () => {
+  const m = await phone(),
+    [root, tip] = ['6f', '7a'].map(c => c.repeat(32)),
+    lstat = m.storage.fs.lstat;
+  m.put(branch(root), copy(root, {take: take(30)}), 0);
+  m.put(branch(tip), copy(tip, {take: take(31)}, [root]), 0);
+  // Recompare opens the old tip after the sweep chose what to remove, then would walk to root.
+  let opened = false;
+  m.storage.fs.rm = (async (p: string) => {
+    if (!opened) {
+      opened = true;
+      touchSyncFile(m.storage, `sync-branch-${tip}.json`);
+    }
+    m.files.delete(p);
+    m.removed.push(p);
+  }) as typeof m.storage.fs.rm;
+  m.storage.fs.lstat = lstat;
+  const result = await pruneSyncFiles(m.storage, NOW + 365 * DAY);
+  expect(m.files.has(branch(tip))).toBe(true);
+  expect(m.files.has(branch(root))).toBe(true);
+  expect(result.removed.filter(n => n.startsWith('sync-branch-')).length).toBeLessThanOrEqual(1);
+});
+
 test('a kept copy whose parents cannot be read stops the sweep before anything is removed', async () => {
   const m = await phone();
   m.put(branch(hex('b')), JSON.stringify({snapshot: {}, version: hex('b'), parents: []}), 0);

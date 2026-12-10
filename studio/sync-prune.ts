@@ -77,6 +77,11 @@ export function touchSyncFile(storage: object, name: string) {
   map.set(name, ++touches);
   if (map.size > MAX_TOUCHED) map.delete(map.keys().next().value!);
 }
+/** Whether a flow marked any branch copy after touch number `since`. */
+function branchTouchedSince(storage: object, since: number) {
+  for (const [name, at] of touched.get(storage) ?? []) if (at > since && BRANCH.test(name)) return true;
+  return false;
+}
 /** Whether a flow marked the file after touch number `since` (-1: at any time this run). */
 const isTouched = (storage: object, name: string, since = -1) => (touched.get(storage)?.get(name) ?? -1) > since;
 
@@ -183,15 +188,11 @@ async function branchParents(storage: Storage, version: string) {
 
 /**
  * Adds every cached ancestor of a kept copy (rule 5): Recompare walks a comparison's versions back through their
- * parents on this device, so an older copy that a kept one traces back to stays, whatever its age.
+ * parents on this device, so an older copy that a kept one traces back to stays, whatever its age. `kept` is every
+ * copy the sweep keeps for any reason (named, in use, or young), so none is left without its ancestors.
  */
-async function withAncestors(storage: Storage, names: string[], refs: References) {
-  const cached = new Set<string>();
-  for (const name of names) {
-    const branch = BRANCH.exec(name);
-    if (branch) cached.add(branch[1]);
-  }
-  const queue = [...cached].filter(v => refs.versions.has(v) || isTouched(storage, `sync-branch-${v}.json`)),
+async function withAncestors(storage: Storage, cached: Set<string>, kept: string[], refs: References) {
+  const queue = [...kept],
     seen = new Set<string>();
   while (queue.length) {
     const version = queue.pop()!;
@@ -216,23 +217,43 @@ async function removeUntouched(storage: Storage, name: string, since = -1) {
  */
 export async function pruneSyncFiles(storage: Storage, now: number) {
   if (!Number.isFinite(now) || now <= 0) throw new Error('No file clock to judge sync file ages by.');
-  const names = await storage.fs.readdir('app:/data'),
+  const since = touches,
+    names = await storage.fs.readdir('app:/data'),
     refs = await syncReferences(storage, names),
-    removed: string[] = [];
-  await withAncestors(storage, names, refs);
-  let bytes = 0;
+    removed: string[] = [],
+    candidates: {name: string; size: number}[] = [],
+    cached = new Set<string>(),
+    kept: string[] = [];
+  // Which files the rule allows removing; every branch copy it keeps is a root for its ancestors (rule 5).
   for (const name of names) {
     const branch = BRANCH.exec(name),
       backup = branch ? null : BACKUP.exec(name);
     if (!branch && !backup) continue;
-    if (branch ? refs.versions.has(branch[1]) : refs.backups.has(backup![1])) continue;
-    if (isTouched(storage, name)) continue;
-    const stat = await storage.fs.lstat('app:/data/' + name).catch(gone);
-    if (!stat || !stat.isFile || stat.isSymbolicLink || !Number.isFinite(stat.modifiedMs)) continue;
-    if (stat.modifiedMs > now - (branch ? BRANCH_KEEP_MS : ORPHAN_BACKUP_MS)) continue;
+    if (branch) cached.add(branch[1]);
+    const keep = async () => {
+      if (branch ? refs.versions.has(branch[1]) : refs.backups.has(backup![1])) return null;
+      if (isTouched(storage, name)) return null;
+      const stat = await storage.fs.lstat('app:/data/' + name).catch(gone);
+      if (!stat || !stat.isFile || stat.isSymbolicLink || !Number.isFinite(stat.modifiedMs)) return null;
+      if (stat.modifiedMs > now - (branch ? BRANCH_KEEP_MS : ORPHAN_BACKUP_MS)) return null;
+      return stat.size;
+    };
+    const size = await keep();
+    if (size === null) {
+      if (branch) kept.push(branch[1]);
+    } else candidates.push({name, size});
+  }
+  await withAncestors(storage, cached, kept, refs);
+  let bytes = 0;
+  for (const {name, size} of candidates) {
+    const branch = BRANCH.exec(name);
+    if (branch ? refs.versions.has(branch[1]) : refs.backups.has(BACKUP.exec(name)![1])) continue;
+    // A flow that reached for a branch copy during the sweep may walk to any of them: branch copies wait for the
+    // next sweep.
+    if (branch && branchTouchedSince(storage, since)) continue;
     if (!(await removeUntouched(storage, name))) continue;
     removed.push(name);
-    bytes += stat.size;
+    bytes += size;
     await nextTurn();
   }
   return {removed, bytes};

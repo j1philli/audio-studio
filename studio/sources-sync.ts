@@ -82,11 +82,24 @@ function mergeAncestry(
     );
   return parents;
 }
+/** No answer from the service (no connection, a timeout, or a proxy's error page), as against a refusal. */
+const unreachableService = (e: unknown) => {
+  const error = e as {unreachable?: boolean; status?: number} | null;
+  return (
+    !!error?.unreachable ||
+    e instanceof SyntaxError ||
+    (typeof error?.status === 'number' && (error.status >= 500 || error.status === 408 || error.status === 429))
+  );
+};
+const comparisonLock = (storage: Storage, service: string, source: string) =>
+  gate(storage, syncStatePath(service, source) + '.compare.lock');
 /**
- * Builds (or rebuilds) the comparison with `version`. Offline, a version it needs may not be on this device: a copy
- * that was never fetched, or one tidied away (sync-prune.ts). Then nothing is guessed: the episode is marked as
- * waiting (the Versions screen says Recompare needs a connection) and 'waiting' is returned; the next online sync
- * builds it (recompareIfWaiting). Any comparison built clears the mark.
+ * Builds (or rebuilds) the comparison with `version`. A version it needs may not be on
+ * this device: a copy never fetched, or one tidied away (sync-prune.ts). Then the service is asked; when it cannot be
+ * reached (or `http` is null: Recompare's cached pass), nothing is guessed: the episode is marked as waiting (the
+ * Versions screen says Recompare needs a connection) and 'waiting' is returned, and the next online sync builds it
+ * (recompareIfWaiting). A refusal from the service is thrown as itself. Any comparison built clears the mark.
+ * `onlyFor`: build only while the mark still names this version (a background retry yields to a newer compare).
  */
 async function buildComparison(
   storage: Storage,
@@ -98,21 +111,41 @@ async function buildComparison(
   http: SyncHttp | null,
   native: import('./app.contract.d.ts').NativeModule | null | undefined,
   publicationBase: string | null,
-): Promise<'built' | 'waiting'> {
-  const missing = (e: unknown) => (e as {code?: string})?.code === 'ENOENT';
-  let branch;
-  try {
-    if (http) {
+  onlyFor?: string,
+): Promise<'built' | 'waiting' | 'skipped'> {
+  const current = async () => !onlyFor || (await readRecompareWaiting(storage, service, source))?.version === onlyFor;
+  if (!(await current())) return 'skipped';
+  const missing = (e: unknown) => (e as {code?: string})?.code === 'ENOENT',
+    wait = async () => {
+      const lock = await comparisonLock(storage, service, source);
       try {
-        branch = await fetchSyncBranch(storage, source, version, http);
-      } catch {
-        branch = await readCloudBranch(storage, version, source);
+        if (!(await current())) return 'skipped' as const;
+        await markRecompareWaiting(storage, service, source, version);
+        return 'waiting' as const;
+      } finally {
+        await lock.unlock();
       }
-    } else branch = await readCloudBranch(storage, version, source);
-  } catch (e) {
-    if (!missing(e)) throw e;
-    await markRecompareWaiting(storage, service, source, version);
-    return 'waiting';
+    };
+  let branch;
+  if (http) {
+    try {
+      branch = await fetchSyncBranch(storage, source, version, http);
+    } catch (fetchError) {
+      try {
+        branch = await readCloudBranch(storage, version, source);
+      } catch (e) {
+        if (!missing(e)) throw e;
+        if (!unreachableService(fetchError)) throw fetchError;
+        return await wait();
+      }
+    }
+  } else {
+    try {
+      branch = await readCloudBranch(storage, version, source);
+    } catch (e) {
+      if (!missing(e)) throw e;
+      return await wait();
+    }
   }
   const ancestry = [...new Set([...(state.base ? [state.base] : []), ...(state.mergeParents ?? [])])];
   let base: string | null | undefined = null;
@@ -120,33 +153,32 @@ async function buildComparison(
     if (http) {
       try {
         base = await findSyncAncestor(storage, source, ancestry, version, http);
-      } catch {
+      } catch (askError) {
         base = await cachedSyncAncestor(storage, source, ancestry, version);
+        if (base === undefined && !unreachableService(askError)) throw askError;
       }
     } else base = await cachedSyncAncestor(storage, source, ancestry, version);
   }
-  if (base === undefined) {
-    await markRecompareWaiting(storage, service, source, version);
-    return 'waiting';
-  }
+  if (base === undefined) return await wait();
   if (http) await downloadBranchAudio(storage, branch, http, native);
   await allowSyncAudition(storage, source, version, branch);
-  await writeComparison(storage, {
-    source,
-    service,
-    version,
-    base,
-    publicationBase,
-    fingerprint: await syncFingerprintAsync(pair.document, canonicalReview(pair.review, state.device)),
-    choices: {},
-  });
-  await clearRecompareWaiting(storage, service, source);
-  return 'built';
+  const fingerprint = await syncFingerprintAsync(pair.document, canonicalReview(pair.review, state.device));
+  // The check and the write are one step per episode (no request is made under a gate): a background retry that
+  // a newer compare overtook while it downloaded writes nothing.
+  const lock = await comparisonLock(storage, service, source);
+  try {
+    if (!(await current())) return 'skipped';
+    await writeComparison(storage, {source, service, version, base, publicationBase, fingerprint, choices: {}});
+    await clearRecompareWaiting(storage, service, source);
+    return 'built';
+  } finally {
+    await lock.unlock();
+  }
 }
 /**
- * After an online sync cycle: builds the comparison a Recompare left waiting for a connection. A comparison that
- * still cannot be built for another reason (the version belongs elsewhere, say) is dropped from waiting, and the
- * Versions screen shows the older comparison's error and its Recompare button again.
+ * Online again: builds the comparison a Recompare left waiting for a connection. Still unreachable, it stays
+ * waiting. Any other failure (the service refuses, a recording will not download) is kept as the mark's reason,
+ * shown on the Versions screen with the Recompare button, and not tried again by itself; it is returned too.
  */
 async function recompareIfWaiting(
   storage: Storage,
@@ -155,8 +187,8 @@ async function recompareIfWaiting(
   http: SyncHttp,
   native: import('./app.contract.d.ts').NativeModule | null | undefined,
 ) {
-  const version = await readRecompareWaiting(storage, service, source);
-  if (!version) return;
+  const waiting = await readRecompareWaiting(storage, service, source);
+  if (!waiting || waiting.error) return '';
   try {
     const pair = await syncPair(storage, source),
       state = await readSync(storage, service, source);
@@ -164,15 +196,22 @@ async function recompareIfWaiting(
       storage,
       source,
       service,
-      version,
+      waiting.version,
       pair,
       state,
       http,
       native,
-      state.head === version ? version : state.base,
+      state.head === waiting.version ? waiting.version : state.base,
+      waiting.version,
     );
-  } catch {
-    await clearRecompareWaiting(storage, service, source);
+    return '';
+  } catch (e) {
+    if (unreachableService(e)) return '';
+    const message = errorMessage(e);
+    // Unless a newer compare replaced the mark meanwhile.
+    if ((await readRecompareWaiting(storage, service, source))?.version === waiting.version)
+      await markRecompareWaiting(storage, service, source, waiting.version, message);
+    return message;
   }
 }
 export const syncSources = {
@@ -277,7 +316,8 @@ export const syncSources = {
     if (reply.ok && /^episode:[a-f0-9-]{36}$/i.test(source))
       try {
         const service = serviceBase(endpoint);
-        if (await readRecompareWaiting(storage, service, source))
+        const waiting = await readRecompareWaiting(storage, service, source);
+        if (waiting && !waiting.error)
           await recompareIfWaiting(storage, service, source, (await syncHttp(endpoint, token, store)).http, native);
       } catch {}
     return reply;
@@ -506,9 +546,27 @@ export const syncSources = {
             http = (await syncHttp(endpoint, token, store)).http;
           } catch {}
           if (http)
-            await buildComparison(storage, source, service, old.version, pair, state, http, native, publicationBase);
+            try {
+              await buildComparison(storage, source, service, old.version, pair, state, http, native, publicationBase);
+            } catch (e) {
+              // Refused rather than unreachable: said once, with its reason, and not retried by itself.
+              if (!unreachableService(e))
+                await markRecompareWaiting(storage, service, source, old.version, errorMessage(e));
+              throw e;
+            }
         }
         return {source, ok: true, error: ''};
+      }
+      if (kind === 'recompare') {
+        // The Versions screen's retry of a Recompare waiting for a connection.
+        const error = await recompareIfWaiting(
+          storage,
+          service,
+          source,
+          (await syncHttp(endpoint, token, store)).http,
+          native,
+        );
+        return {source, ok: !error, error};
       }
       const connection = await syncHttp(endpoint, token, store),
         pair = await syncPair(storage, source);

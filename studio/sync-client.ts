@@ -217,7 +217,10 @@ export async function amendSync(
 }
 async function reply(response: Response) {
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'The sync service could not complete this request.');
+  if (!response.ok)
+    throw Object.assign(new Error(data.error ?? 'The sync service could not complete this request.'), {
+      status: response.status,
+    });
   return data;
 }
 async function nativeCall(native: NativeModule | undefined | null, request: Record<string, unknown>) {

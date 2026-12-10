@@ -231,33 +231,34 @@ test('reference files totalling over 64 MB are all read, and a take named only i
   expect(removed.filter(p => p.endsWith('.wav'))).toEqual([]);
 });
 
-test('a reference file over 8 MB is scanned in steps and its take stays; one over 32 MB still stops cleanup', async () => {
+test('a reference file over 8 MB is scanned in steps and its take stays; one over what storage can read stops cleanup', async () => {
   const {files, removed, path, storage, store} = setup(),
     turns = {count: 0},
     previous = (globalThis as any).scheduler;
   files.set(
     'app:/data/session-big.json',
-    new TextEncoder().encode(JSON.stringify({pad: 'x'.repeat(12 * 1048576), heard: {[path(3)]: true}})),
+    new TextEncoder().encode(JSON.stringify({pad: 'x'.repeat(11 * 1048576), heard: {[path(3)]: true}})),
   );
   (globalThis as any).scheduler = {yield: async () => void turns.count++};
   try {
     const status = await answer('retentionStatus', [3, 172800000, 0], store, storage);
     expect(status.error).toBe('');
     expect(status.ok).toBe(true);
-    // path(3) is named only as a key at the end of the 12 MB file.
+    // path(3) is named only as a key at the end of the 11 MB file.
     expect(status.count).toBe(0);
-    // 12 MB in 128 KB steps: the scan ended its turn about a hundred times, never holding one for the whole file.
-    expect(turns.count).toBeGreaterThan(90);
+    // 11 MB in 64 KB steps: the scan ended its turn about 176 times, never holding one for the whole file.
+    expect(turns.count).toBeGreaterThan(170);
   } finally {
     (globalThis as any).scheduler = previous;
   }
   expect((await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage)).ok).toBe(true);
   expect(removed.filter(p => p.endsWith('.wav'))).toEqual([]);
-  files.set('app:/data/session-huge.json', new TextEncoder().encode(JSON.stringify({pad: 'x'.repeat(33 * 1048576)})));
+  // One storage read returns at most 12,582,900 bytes (Exact's 16 MiB result as base64); a larger file is refused.
+  files.set('app:/data/session-huge.json', new TextEncoder().encode(JSON.stringify({pad: 'x'.repeat(12_582_900)})));
   const status = await answer('retentionStatus', [3, 172800000, 0], store, storage);
   expect(status.ok).toBe(false);
   expect(status.error).toContain('session-huge.json');
-  expect(status.error).toContain('over the 32 MB');
+  expect(status.error).toContain('over the 12 MB');
   expect((await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage)).ok).toBe(false);
   expect(removed.filter(p => p.endsWith('.wav'))).toEqual([]);
 });
@@ -344,6 +345,50 @@ test('the step scanner finds what JSON.parse finds, escapes included, and refuse
   }
 });
 
+test('no shape of file scans more than one step per turn: long strings, numbers, literals and white space', async () => {
+  const {scanReferences} = await import('../reference-scan'),
+    previous = (globalThis as any).scheduler,
+    encoder = new TextEncoder();
+  let scanned = 0,
+    longest = 0,
+    at = 0;
+  for (const text of [
+    `[${Array(200000).fill('true').join(',')}]`,
+    `[${Array(100000).fill('-12345.5e+3').join(',')}]`,
+    '1'.repeat(1000000),
+    `[${' '.repeat(1000000)}]`,
+    JSON.stringify('x'.repeat(1000000)),
+  ]) {
+    const bytes = encoder.encode(text);
+    let last = 0;
+    (globalThis as any).scheduler = {
+      yield: async () => {
+        longest = Math.max(longest, at - last);
+        last = at;
+      },
+    };
+    // The scanner's position is read through a counting view of its input.
+    const view = new Proxy(bytes, {
+      get(target, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) at = Math.max(at, Number(key));
+        const value = Reflect.get(target, key);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    at = 0;
+    try {
+      await scanReferences(view as unknown as Uint8Array, new Set(), 65536);
+    } finally {
+      (globalThis as any).scheduler = previous;
+    }
+    longest = Math.max(longest, at - last);
+    scanned += bytes.length;
+  }
+  expect(scanned).toBeGreaterThan(4_000_000);
+  // A step, plus at most one token's tail (a literal or an escape).
+  expect(longest).toBeLessThanOrEqual(65536 + 8);
+});
+
 test('the database is read a page of rows at a time, and a recording in its last row of many stays', async () => {
   const {removed, path, storage, store} = setup(),
     {database} = await import('../db'),
@@ -370,7 +415,9 @@ test('the database is read a page of rows at a time, and a recording in its last
     db.query = query;
   }
   const reads = queries.filter(q => q.includes('FROM state_files'));
-  expect(reads.every(q => q.includes('LIMIT 32') && q.includes('rowid >'))).toBe(true);
+  expect(reads.every(q => q.includes('LIMIT 32'))).toBe(true);
+  // Each page after the first seeks from the last rowid read.
+  expect(reads.slice(1).every(q => q.includes('rowid > ?'))).toBe(true);
   // 300 rows in pages of 32: nine full pages and a last of twelve.
   expect(reads.length).toBe(10);
   expect((await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage)).ok).toBe(true);

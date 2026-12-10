@@ -7,10 +7,12 @@ import {isReference, scanReferences} from './reference-scan';
 const candidatePath = /^app:\/data\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.wav$/i;
 /**
  * Cleanup reads every saved reference file: at most this many, each at most this size. A file is read as bytes and
- * scanned a step at a time (reference-scan.ts), never parsed whole, so only its bytes are held.
+ * scanned a step at a time (reference-scan.ts), never parsed whole, so only its bytes are held. The size is the most
+ * one storage read returns (Exact's 16 MiB result, base64: READ_BYTES in ibex2's stdlib/fs.rs); the app cannot
+ * read a larger file at all, so none can name a recording it uses.
  */
 export const MAX_REFERENCE_FILES = 2048,
-  MAX_REFERENCE_BYTES = 32 * 1024 * 1024;
+  MAX_REFERENCE_BYTES = ((16 * 1024 * 1024 - 13) >> 2) * 3;
 const metadata = (name: string) =>
   name.endsWith('.json') && name !== 'takes.json' && name !== 'sync-recordings.json' && !name.startsWith('take-asset-');
 export function referencedAudio(value: unknown, found = new Set<string>()) {
@@ -114,11 +116,12 @@ async function databaseReferences(storage: Storage) {
     let after: number | null = null,
       read = 0;
     for (;;) {
+      // A page after the first starts at its rowid (a range seek, not a scan from the start).
       const {rows} = await db.query(
-        `SELECT rowid, body FROM ${table} WHERE (? IS NULL OR rowid > ?)${kind}` +
+        `SELECT rowid, body FROM ${table} WHERE ${after === null ? '1' : 'rowid > ?'}${kind}` +
           ` AND (instr(body, 'app:/data/') > 0 OR instr(body, '\\u') > 0 OR instr(body, '\\/') > 0)` +
           ` ORDER BY rowid LIMIT ${ROW_PAGE}`,
-        [after, after],
+        after === null ? [] : [after],
       );
       for (const row of rows) {
         after = Number(row[0]);
@@ -152,7 +155,7 @@ export async function retentionPlan(
   const refs = new Set(active),
     signatures: {path: string; size: number; modifiedMs: number}[] = [];
   // Each file is scanned and dropped before the next, so only the per-file size bounds memory; there is no limit
-  // on the total. The scan ends its turn every 128 KB, and after each file, to hold the data module's turn budget.
+  // on the total. The scan ends its turn every 64 KB, and after each file, to hold the data module's turn budget.
   for (const name of names) {
     if (name.includes('/') || name.includes('\\')) throw new Error('The data index returned an invalid file name.');
     const path = 'app:/data/' + name,
@@ -160,7 +163,7 @@ export async function retentionPlan(
     if (!stat.isFile) throw new Error(`The saved reference ${name} is not a regular file. No recordings were removed.`);
     if (stat.size > MAX_REFERENCE_BYTES)
       throw new Error(
-        `The saved reference ${name} is ${(stat.size / 1048576).toFixed(1)} MB, over the ${MAX_REFERENCE_BYTES / 1048576} MB cleanup can check. No recordings were removed.`,
+        `The saved reference ${name} is ${(stat.size / 1048576).toFixed(1)} MB, over the ${Math.round(MAX_REFERENCE_BYTES / 1048576)} MB cleanup can check. No recordings were removed.`,
       );
     try {
       await scanReferences(new Uint8Array(await storage.fs.readFile(path)), refs);

@@ -45,23 +45,29 @@ export async function writeComparison(storage: Storage, value: Comparison) {
   );
 }
 /**
- * A Recompare that could not run offline because a version it compares is not on this device. The screen says it
- * needs a connection, and the next online sync (sources-sync.ts recompareIfWaiting) or a retry on the Versions
- * screen builds it; any comparison built for the episode clears it.
+ * A Recompare that could not run because a version it compares is not on this device and the service could not be
+ * reached. The screen says it needs a connection, and the next online sync (sources-sync.ts recompareIfWaiting) or a
+ * retry on the Versions screen builds it; any comparison built for the episode clears it. A retry the service
+ * refuses keeps its reason here (`error`), shown with the Recompare button, and is not tried again by itself.
  */
 export const RECOMPARE_WAITING =
   'Recompare needs a connection to compare these versions. It will run by itself when this device is back online.';
 const waitingPath = (service: string, source: string) =>
   'app:/data/sync-recompare-' + sha256HexJSON([service, source]) + '.json';
 const waitingSchema = z
-  .object({source: z.string(), service: z.string(), version: z.string().regex(/^[a-f0-9]{64}$/)})
+  .object({
+    source: z.string(),
+    service: z.string(),
+    version: z.string().regex(/^[a-f0-9]{64}$/),
+    error: z.string().max(2000).default(''),
+  })
   .strict();
 export async function readRecompareWaiting(storage: Storage, service: string, source: string) {
   try {
     const value = waitingSchema.parse(
       JSON.parse(new TextDecoder().decode(await storage.fs.readFile(waitingPath(service, source)))),
     );
-    return value.source === source && value.service === service ? value.version : null;
+    return value.source === source && value.service === service ? {version: value.version, error: value.error} : null;
   } catch (e) {
     if ((e as {code?: string}).code === 'ENOENT') return null;
     // An unreadable mark is dropped rather than kept waiting for ever.
@@ -69,10 +75,18 @@ export async function readRecompareWaiting(storage: Storage, service: string, so
     return null;
   }
 }
-export async function markRecompareWaiting(storage: Storage, service: string, source: string, version: string) {
+export async function markRecompareWaiting(
+  storage: Storage,
+  service: string,
+  source: string,
+  version: string,
+  error = '',
+) {
   await storage.fs.atomicWriteFile(
     waitingPath(service, source),
-    new TextEncoder().encode(JSON.stringify(waitingSchema.parse({source, service, version}))),
+    new TextEncoder().encode(
+      JSON.stringify(waitingSchema.parse({source, service, version, error: error.slice(0, 2000)})),
+    ),
   );
 }
 export async function clearRecompareWaiting(storage: Storage, service: string, source: string) {
@@ -214,7 +228,8 @@ export function syncAudition(local: Project, remote: Project, merged: Project | 
 }
 export async function syncView(storage: Storage, service: string, source: string, document: Document, review: Review) {
   const state = await readSync(storage, service, source),
-    waiting = (await readRecompareWaiting(storage, service, source)) ?? '',
+    recompare = await readRecompareWaiting(storage, service, source),
+    waiting = recompare && !recompare.error ? recompare.version : '',
     blank = {
       recompareWaiting: waiting,
       backups: state.backups ?? [],
@@ -228,7 +243,7 @@ export async function syncView(storage: Storage, service: string, source: string
         (await syncFingerprintAsync(document, canonicalReview(review, state.device))) !== state.shared
           ? 'Newer local changes remain to share'
           : state.progress,
-      error: state.error,
+      error: state.error || (recompare?.error ? `Recompare couldn’t finish: ${recompare.error}` : ''),
       pending: !!state.pending,
       attempted: !!state.pending?.attempted,
       completed: state.completed,
@@ -290,6 +305,6 @@ export async function syncView(storage: Storage, service: string, source: string
     };
   } catch (e) {
     // While a Recompare waits for a connection, the older comparison it replaces is not an error to show.
-    return waiting ? blank : {...blank, error: (e as Error).message};
+    return waiting || blank.error ? blank : {...blank, error: (e as Error).message};
   }
 }

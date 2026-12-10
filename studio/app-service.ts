@@ -172,7 +172,8 @@ export async function syncHttp(endpoint: string, token: string, store: SecretSto
         return (idempotentMethod(init.method) ? withNetworkRetry(send, () => !!init.signal?.aborted) : send()).catch(
           (e: unknown) => {
             if (init.signal?.aborted) throw e;
-            throw new Error(unreachable(connection.base, e));
+            // Tagged so a flow can tell "no connection" from an answer (sources-sync.ts buildComparison).
+            throw Object.assign(new Error(unreachable(connection.base, e)), {unreachable: true});
           },
         );
       },

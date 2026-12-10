@@ -525,6 +525,94 @@ test.each(['the compared version', 'an older version it traces back to'])(
   20000,
 );
 test(
+  'a Recompare the service refuses says why, once, instead of waiting for a connection',
+  async () =>
+    fixture(async ({source, invoke, endpoint, m}: any) => {
+      const {markRecompareWaiting} = await import('../studio/sync-workbench'),
+        {serviceBase} = await import('../studio/service-url'),
+        action = (kind: string, version = '', fingerprint = '') =>
+          invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]);
+      await action('refresh');
+      const unknown = 'e'.repeat(64);
+      // Online, a version the service does not have is an error, not a wait.
+      const reply = await action('compare', unknown);
+      expect(reply.ok).toBe(false);
+      expect(reply.error).not.toBe('');
+      expect((await invoke('syncStatus', [source, endpoint])).recompareWaiting).toBe('');
+      // A wait left from offline that the service then refuses: the next online sync gives the reason and stops.
+      await markRecompareWaiting(m.storage, serviceBase(endpoint), source, unknown);
+      expect((await invoke('syncStatus', [source, endpoint])).recompareWaiting).toBe(unknown);
+      expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(true);
+      const view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.recompareWaiting).toBe('');
+      expect(view.error).toStartWith('Recompare couldn’t finish: ');
+      const requests: string[] = [],
+        original = globalThis.fetch;
+      globalThis.fetch = ((input: any, init?: any) => {
+        requests.push(String(input?.url ?? input));
+        return original(input, init);
+      }) as typeof fetch;
+      try {
+        await invoke('autoSync', [source, endpoint, '', false, false]);
+      } finally {
+        globalThis.fetch = original;
+      }
+      expect(requests.some(r => r.includes('/v1/sync/versions/' + unknown))).toBe(false);
+    }),
+  20000,
+);
+
+test(
+  'a background Recompare that a newer compare overtakes writes nothing over it',
+  async () =>
+    fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
+      const {markRecompareWaiting} = await import('../studio/sync-workbench'),
+        {serviceBase} = await import('../studio/service-url'),
+        action = (kind: string, version = '', fingerprint = '') =>
+          invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]);
+      await action('refresh');
+      await invoke('setGain', [source, '1', 0.4]);
+      await action('share');
+      const publish = (key: string, clip: string) =>
+          app.sync.publish(
+            {
+              episode: ep.id,
+              device: crypto.randomUUID(),
+              requestKey: key,
+              base: seed.version,
+              snapshot: snapshot(commit(doc, editGain(p, clip, 0.6), 'Agent ' + key)),
+            },
+            false,
+          ),
+        older = publish('older', '2'),
+        newer = publish('newer', '3');
+      // Recompare of `older` waited offline; once online it starts, and while it fetches, the person compares `newer`.
+      await markRecompareWaiting(m.storage, serviceBase(endpoint), source, older.version);
+      const original = globalThis.fetch;
+      let overtaken = false;
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const url = String(input?.url ?? input);
+        if (!overtaken && url.includes('/v1/sync/versions/' + older.version)) {
+          overtaken = true;
+          globalThis.fetch = original;
+          expect((await action('compare', newer.version)).ok).toBe(true);
+        }
+        return original(input, init);
+      }) as typeof fetch;
+      try {
+        expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(true);
+      } finally {
+        globalThis.fetch = original;
+      }
+      expect(overtaken).toBe(true);
+      const view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.version).toBe(newer.version);
+      expect(view.recompareWaiting).toBe('');
+      expect(view.error).toBe('');
+    }),
+  20000,
+);
+test(
   'oversized local preparation is refused before upload while a near-limit lost publication remains recoverable',
   async () =>
     fixture(async ({app, ep, source, doc, snapshot, invoke, endpoint, m}: any) => {
