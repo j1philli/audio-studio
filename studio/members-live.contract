@@ -1,5 +1,5 @@
 // Live sync (docs/LIVE-SYNC.md): the service says what changed, and the app pulls it in the background.
-use LiveFeed, NotesPull, Reply, AgentReply from "./shapes.contract"
+use LiveFeed, NotesPull, Reply, AgentReply, RequestedAgain from "./shapes.contract"
 use liveKey, liveEpisodeKey, liveLibraryKey from "./live-keys.contract"
 
 members Studio
@@ -14,8 +14,9 @@ members Studio
   // A closed gate keeps the last answer, and a re-ask shows the old one until the new one lands: only a current
   // answer behind an open gate counts.
   derive liveUp = liveGate and current(live) and live.status == "open"
-  // Said only when the link is broken; silence means current.
-  derive liveNotice = not page.onLine ? "Offline" : (serviceLinked and not page.frozen and live.status == "down") ? "Reconnecting…" : ""
+  // Said only when the link is broken; silence means current. "Reconnecting…" waits out the first two quick retries,
+  // so a blip (an app resume, a network handover) shows nothing.
+  derive liveNotice = not page.onLine ? "Offline" : (serviceLinked and not page.frozen and live.status == "down" and liveAttempt >= 2) ? "Reconnecting…" : ""
 
   // Exact never reopens a stream that ended: wait 1, 2, 5, 10, then 30 s between tries (never while a try is still
   // connecting), and start over once the stream has stayed open a while or the gate closed.
@@ -101,8 +102,8 @@ members Studio
       liveTakesDone = liveTakesWant
       send takesPulled = refreshTakes(project.src, focusedClip, endpoint, token, true)
 
-  // Agent proposals and assistant replies (which arrive as provider tasks). Off the Agents tab: read only. On it: the
-  // tab's own sync, which also approves automatically as the person's rules allow.
+  // Agent proposals and assistant replies (which arrive as provider tasks): read only, so a proposal the person is
+  // reading never leaves on its own. Approving automatically stays with the Agents tab's sync when it opens.
   mutation proposalsPulled as shape AgentReply queue refreshes agentInbox, assistantInbox
   state liveProposalsDone = ""
   derive liveProposalsWant = `${liveEpisodeKey(live, project.src, "proposals")}|${liveKey(live, "provider-tasks")}`
@@ -111,46 +112,52 @@ members Studio
   action pullLiveProposals
     if not pending(proposalsPulled) and not pending(agentSynced) and not pending(agentDecided)
       liveProposalsDone = liveProposalsWant
-      if top(nav).name == "agent"
-        send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp, false)
-      else
-        send proposalsPulled = syncAgentInbox(project.src, endpoint, token, clientStamp, true)
-  // The Agents tab syncs when it opens, and every 30 s while the stream is not open.
+      send proposalsPulled = syncAgentInbox(project.src, endpoint, token, clientStamp, true)
+  // The Agents tab syncs when it opens; while the stream is not open its proposals are read every 30 s.
   derive canSyncAgents = top(nav).name == "agent" and project.src.startsWith("episode:") and documentReady and serviceLinked
   task agentOnOpen when canSyncAgents key=project.src
     after(300, syncAgentOnOpen)
   task pollAgents when canSyncAgents and not liveUp
-    every(30000, syncAgentOnOpen)
+    every(30000, pullLiveProposals)
   action syncAgentOnOpen
     if top(nav).name == "agent" and not pending(agentSynced) and not pending(agentDecided)
       liveProposalsDone = liveProposalsWant
       syncAgent()
 
-  // A provider task's receipt, Background work and the provider and connection settings re-read on a change.
+  // A provider task's receipt, Background work and the provider and connection settings re-read on a change (every
+  // 30 s while the stream is not open). Their own mutations: a background read never spins a list or greys a button.
+  mutation liveTaskPulled as shape RequestedAgain queue refreshes providerTask, assistantInbox
+  mutation liveWorkPulled as shape Reply queue refreshes providerWork
+  mutation liveSettingsPulled as shape Reply queue refreshes providerSettings, agentConnections, production
   state liveTaskDone = ""
   derive liveTaskWant = `${taskSource}|${taskId}|${liveKey(live, `provider-task:${taskId}`)}`
   task liveTaskPull when taskId != "" and liveUp and liveTaskWant != liveTaskDone
     every(400, pullLiveTask)
   action pullLiveTask
-    if taskId != "" and not pending(providerTaskRefreshed) and not pending(providerRequestedAgain)
+    if taskId != "" and not pending(providerTaskRefreshed) and not pending(providerRequestedAgain) and not pending(liveTaskPulled)
       liveTaskDone = liveTaskWant
-      send providerTaskRefreshed = refreshProviderTask(taskSource, taskId, endpoint, token, "refresh")
+      send liveTaskPulled = refreshProviderTask(taskSource, taskId, endpoint, token, "refresh")
   state liveWorkDone = ""
   derive liveWorkWant = liveKey(live, "provider-tasks")
   task liveWorkPull when top(nav).name == "providerWork" and liveUp and liveWorkWant != liveWorkDone
     every(400, pullLiveWork)
+  task pollWork when top(nav).name == "providerWork" and serviceLinked and not liveUp
+    every(30000, pullLiveWork)
   action pullLiveWork
-    if top(nav).name == "providerWork" and not pending(providerWorkRefreshed)
+    if top(nav).name == "providerWork" and not pending(providerWorkRefreshed) and not pending(liveWorkPulled)
       liveWorkDone = liveWorkWant
-      send providerWorkRefreshed = refreshProviderWork(endpoint, token, false)
+      send liveWorkPulled = refreshProviderWork(endpoint, token, false)
   state liveSettingsDone = ""
   derive liveSettingsWant = liveKey(live, "settings")
-  task liveSettingsPull when (top(nav).name == "providers" or top(nav).name == "connections") and liveUp and liveSettingsWant != liveSettingsDone
+  derive settingsShown = top(nav).name == "providers" or top(nav).name == "connections"
+  task liveSettingsPull when settingsShown and liveUp and liveSettingsWant != liveSettingsDone
     every(400, pullLiveSettings)
+  task pollSettings when settingsShown and serviceLinked and not liveUp
+    every(30000, pullLiveSettings)
   action pullLiveSettings
-    if not pending(settingsRefreshed)
+    if not pending(settingsRefreshed) and not pending(liveSettingsPulled)
       liveSettingsDone = liveSettingsWant
-      send settingsRefreshed = refreshServiceSettings(endpoint, token)
+      send liveSettingsPulled = refreshServiceSettings(endpoint, token)
 
   // The library: shows, episodes and generation progress. Live, on every change; on an older service, once at launch
   // and every minute while the app is in front.
@@ -186,14 +193,19 @@ members Studio
           refresh episodeStatus
       case none
 
-  // The generation checklist (voice services connected, their limits) is read when its tab opens and again when the
-  // service's settings change, in place of "Check again". Its own mutation: `serviceConnected` is the Connect check,
-  // which `serviceLinked` reads.
+  // The generation checklist (voice services connected, their limits) is read each time its tab opens, again when the
+  // service's settings change, and every minute while the stream is not open, in place of "Check again". Its own
+  // mutation: `serviceConnected` is the Connect check, which `serviceLinked` reads.
   mutation generationChecked as shape Reply queue refreshes castSync, production, navigation
+  derive generationShown = top(nav).name == "production" and productionTab == "generate" and serviceLinked
   state liveGenerationDone = ""
-  derive liveGenerationWant = `${top(nav).id}|${liveKey(live, "settings")}`
-  task liveGenerationPull when top(nav).name == "production" and productionTab == "generate" and serviceLinked and liveGenerationWant != liveGenerationDone
+  derive liveGenerationWant = liveKey(live, "settings")
+  task generationOnOpen when generationShown
+    after(300, pullLiveGeneration)
+  task liveGenerationPull when generationShown and liveUp and liveGenerationWant != liveGenerationDone
     every(400, pullLiveGeneration)
+  task pollGeneration when generationShown and not liveUp
+    every(60000, pullLiveGeneration)
   action pullLiveGeneration
     if not pending(generationChecked) and not pending(productionAction) and not pending(serviceConnected)
       liveGenerationDone = liveGenerationWant
@@ -206,7 +218,10 @@ members Studio
   derive takesFailed = match takesPulled { case some(r) => not r.ok, case none => false }
   derive proposalsFailed = match proposalsPulled { case some(r) => r.source == project.src and not r.ok, case none => false } or agentSyncError != ""
   derive generationFailed = match generationChecked { case some(r) => not r.ok, case none => false }
-  derive livePullFailed = libraryFailed or notesFailed or takesFailed or proposalsFailed or generationFailed or taskError != "" or providerWorkError != "" or settingsError != ""
+  derive liveTaskFailed = match liveTaskPulled { case some(r) => not r.ok, case none => false }
+  derive liveWorkFailed = match liveWorkPulled { case some(r) => not r.ok, case none => false }
+  derive liveSettingsFailed = match liveSettingsPulled { case some(r) => not r.ok, case none => false }
+  derive livePullFailed = libraryFailed or notesFailed or takesFailed or proposalsFailed or generationFailed or liveTaskFailed or liveWorkFailed or liveSettingsFailed
   task liveRetryFailed when liveUp and livePullFailed
     every(30000, retryFailedPulls)
   action retryFailedPulls
@@ -220,9 +235,9 @@ members Studio
       liveProposalsDone = ""
     if generationFailed
       liveGenerationDone = ""
-    if taskError != ""
+    if liveTaskFailed
       liveTaskDone = ""
-    if providerWorkError != ""
+    if liveWorkFailed
       liveWorkDone = ""
-    if settingsError != ""
+    if liveSettingsFailed
       liveSettingsDone = ""

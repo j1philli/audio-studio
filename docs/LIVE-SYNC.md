@@ -92,16 +92,19 @@ background. **Conflict handling does not change.** Autosync keeps today's rebase
   - `…/listening` → `takeSpot` while paused. Self events are skipped. (Only these two skip self.)
   - `…/takes` → a quiet, GET-only take reload. Today's reload POSTs a retake resolve and says "Take list refreshed."
   - `…/proposals` → a quiet, GET-only proposal read. Today's `syncAgentInbox` POSTs the whole project and re-arms
-    auto-accept. On the Agents tab the tab's own sync runs instead (it approves automatically); the tab also syncs when
-    it opens.
+    auto-accept. The Agents tab runs its own sync (which approves automatically) when it opens; a live event only
+    reads, so a proposal the person is reading never leaves on its own.
   - `library`, `show:*`, `…/status` → a quiet library pull, `GET /v1/library` only.
     - Its own mutation: no "Up to date." notice, no scroll, no list spinner (Grok).
     - A show change never overwrites a draft being edited; the existing "The shared cast changed" card shows instead.
   - `provider-task:*`, `provider-tasks`, `settings` → re-read what is on screen.
 - **Reconnect or `reset`:** every topic counts as changed once. That is one catch-up pull of what is shown. Launch
   pulls the library once.
-- **Fallback:** while the stream is not open, today's polls run unchanged, plus an open takes panel every 15 s and the
-  Agents tab every 30 s (their buttons went). While it is open, the remote-discovery polls stop (5 s notes, 10 s
+- **Fallback:** while the stream is not open, today's polls run unchanged, plus an open takes panel every 15 s, the
+  Agents tab, Background work, Providers and Connections every 30 s, and Generate every minute (their buttons went).
+  On a Mac, which has no pull to refresh, the toolbar refresh and ⌘R come back on the Library, Show, Versions,
+  Background work, Providers and Connections while the stream is not open.
+- Background pulls use their own mutations: no list spinner, no greyed buttons. While it is open, the remote-discovery polls stop (5 s notes, 10 s
   listening, 30 s sync, 5 s assistant/provider). Outbox retries, edit debounce and pending publishes keep their timers.
 - **Failures:** a pull that fails while the stream is open is owed again every 30 s until one succeeds (nothing polls
   then); a failed sync cycle is retried every 30 s.
@@ -124,8 +127,8 @@ background. **Conflict handling does not change.** Autosync keeps today's rebase
 ### What the person sees (Grok)
 
 - **Silence means current.** No "Updated just now".
-- One quiet line where the Library refresh glyph was, and in the episode header: **"Offline"** (no network) or
-  **"Reconnecting…"** (the stream is down on a server that has it). It is hidden while frozen or on an old server.
+- One quiet line where the Library refresh glyph was, and on the episode screens: **"Offline"** (no network) or
+  **"Reconnecting…"** (the stream is down on a server that has it, after the first two quick retries failed). It is hidden while frozen or on an old server.
 - **Go** (with their ⌘R):
   - Library and Show refresh, Background work refresh.
   - "Refresh shared cast", "Check again", "Refresh progress", "Refresh versions".

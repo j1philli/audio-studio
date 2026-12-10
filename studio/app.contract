@@ -440,9 +440,13 @@ component Studio
               button press=menuConnection aria-label="Settings" testId=routeControl(e.id, top(nav).id, "library-settings")
                 image "symbol:settings"
               text "Library" role="heading" aria-level=1 testId=routeControl(e.id, top(nav).id, "library-title")
-              // Live sync keeps the library current (members-live.contract); this says so only when it can't.
+              // Live sync keeps the library current (members-live.contract); this says so only when it can't. A Mac has
+              // no pull to refresh, so while the feed is not open it gets the toolbar button and ⌘R back.
               if liveNotice != ""
                 text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "live-notice")
+              if viewport.width >= 700 and not liveUp
+                button press=pullLibraryNow disabled=libraryPulling aria-label="Refresh library" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-library")
+                  image "symbol:refresh"
               button press=openNewShow aria-label="New show" aria-keyshortcuts=(e.id == transportEntry ? "Meta+n" : "") testId=routeControl(e.id, top(nav).id, "library-new-show")
                 image "symbol:add"
               input type="search" value=libraryQuery input=editLibraryQuery placeholder="Shows and episodes" aria-label="Search library" testId=routeControl(e.id, top(nav).id, "library-search")
@@ -513,6 +517,9 @@ component Studio
               text navigation.shows.filter(show => show.id == e.params.show).map(show => show.name).join("") role="heading" aria-level=1 testId=routeControl(e.id, top(nav).id, "show-title")
               if liveNotice != ""
                 text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "live-notice")
+              if viewport.width >= 700 and not liveUp
+                button press=pullLibraryNow disabled=libraryPulling testId=routeControl(e.id, top(nav).id, "refresh-show") aria-label="Refresh show" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "")
+                  image "symbol:refresh"
               button press=newCatalogDraft(e.params.show) disabled=pending(catalogDraftCreated) testId=routeControl(e.id, top(nav).id, "show-prepare") aria-label="New episode" aria-keyshortcuts=(e.id == transportEntry ? "Meta+n" : "")
                 image "symbol:add"
               input type="search" value=showQuery input=editShowQuery placeholder="Episodes and drafts" aria-label="Search this show" testId=routeControl(e.id, top(nav).id, "show-search")
@@ -706,7 +713,7 @@ component Studio
                 text "Settings…"
             if not headerSections and episodeShellRoute(e.name, wide)
               EpisodeSections(controlsActive=(e.id == top(nav).id), selected=episodeSection, choose=chooseEpisodeSection, canUndo=workspace.canUndo, canRedo=workspace.canRedo, undo=undoEdit, redo=redoEdit, keys=(not textEditing and e.id == transportEntry))
-            if e.name == "home" and liveNotice != "" and project.src.startsWith("episode:")
+            if liveNotice != "" and project.src.startsWith("episode:") and episodeShellRoute(e.name, wide)
               row padding="4px 16px" testId=routeControl(e.id, top(nav).id, "episode-live-notice")
                 text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label"
             if e.name == "home" and autoCandidate.length > 0
@@ -1801,6 +1808,9 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, (e.name == "sync" ? "versions-content" : "compare-content")) position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text (e.name == "syncCompare" ? (syncStatus.otherName != "" ? `${syncStatus.otherName}’s change` : "Compare versions") : "Versions") role="heading" aria-level=2
+              if e.name == "sync" and viewport.width >= 700 and not liveUp
+                button press=syncRun("refresh","") disabled=pending(syncChanged) aria-label="Refresh versions" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "sync-refresh") color="studio.ink"
+                  image "symbol:refresh"
             if e.name == "sync"
               list id=routeControl(e.id, top(nav).id, "versions-content") testId=routeControl(e.id, top(nav).id, "versions-content") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshVersions refreshing=pending(syncChanged)
                 if not syncStatus.enabled
@@ -2678,6 +2688,9 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "provider-work-content") position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text (e.name == "providerWork" ? "Background work" : "Job details") role="heading" aria-level=2
+              if e.name == "providerWork" and viewport.width >= 700 and not liveUp
+                button press=refreshCatalogWork disabled=(pending(providerWorkRefreshed) or pending(productionAction)) aria-label="Refresh background work" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-provider-work")
+                  image "symbol:refresh"
             if e.name == "providerWork"
               list id=routeControl(e.id, top(nav).id, "provider-work-content") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshCatalogWork refreshing=pending(providerWorkRefreshed)
                 if settingsError != "" or providerWorkError != ""
@@ -2737,6 +2750,9 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "provider-content") position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text "Providers & limits" role="heading" aria-level=2
+              if viewport.width >= 700 and not liveUp
+                button press=refreshServiceSettings disabled=pending(settingsRefreshed) aria-label="Refresh providers" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-provider-settings")
+                  image "symbol:refresh"
             list id=routeControl(e.id, top(nav).id, "provider-content") testId=routeControl(e.id, top(nav).id, "provider-content") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshServiceSettings refreshing=pending(settingsRefreshed)
               if settingsError != "" or not providerSettings.ok
                 section class=(hostCards ? HostCard : GroupedCard)
@@ -2914,6 +2930,9 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "connections-content") position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text "Agent connections" role="heading" aria-level=2
+              if viewport.width >= 700 and not deviceUnpaired and not liveUp
+                button press=refreshServiceSettings disabled=pending(settingsRefreshed) aria-label="Refresh connections" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-agent-connections")
+                  image "symbol:refresh"
             if deviceUnpaired
               EmptyState(symbol="symbol:link", title="Pair this device first", message="Agent connections are made on your generation service, so this device needs to be paired with it.")
                 button press=openPairing class=PrimaryAction testId=routeControl(e.id, top(nav).id, "agent-connections-pair")
