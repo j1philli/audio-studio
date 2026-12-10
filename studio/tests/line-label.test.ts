@@ -5,7 +5,7 @@ import {makeProject, splitClip, duplicateClip, removeClip, appendAsset, type Pro
 import {buildWorkspace, emptyReview} from '../workspace';
 import {capture} from '../review';
 import {contextFor, panelFor} from '../takes';
-import {lineLabel, scriptLineOf} from '../line-label';
+import {lineLabel, lineRuns, scriptLineOf} from '../line-label';
 
 const uuid = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
   THEME = uuid(900);
@@ -181,6 +181,11 @@ test('a note names the lines of the audio it captured, not just the first clip i
     two = rows.find(c => c.line === '2')!;
   const range = {id: 'range', ...capture(project, one.start, one.start + 0.1, two.start + 0.1, 'fix', false, true)};
   expect(buildWorkspace(project, {...emptyReview(), markers: [range]}).markers[0].lineLabel).toBe('L1–L2');
+  // A range whose lines skip one (line 3 removed) does not name the missing line (Grok's review, Dec 9).
+  const gapped = removeClip(project, '3'),
+    four = clips(gapped).find(c => c.line === '4')!,
+    across = {id: 'across', ...capture(gapped, one.start, one.start + 0.1, four.start + 0.1, 'fix', false, true)};
+  expect(buildWorkspace(gapped, {...emptyReview(), markers: [across]}).markers[0].lineLabel).toBe('L1–L2, L4');
   // A note on an earlier take whose clip is gone still names its line.
   const earlier = {id: 'gone', ...capture(project, (three.start + three.end) / 2, 0, 0, 'fix', false, false)},
     removed = buildWorkspace(removeClip(project, '3'), {...emptyReview(), markers: [earlier]}).markers[0];
@@ -197,4 +202,12 @@ test('the takes panel names its script line; the demo names none', () => {
     piece = clips(split).filter(c => c.line === '3')[1];
   expect(panelFor(split, piece.id, 3, empty, '').lineLabel).toBe('L3');
   expect(panelFor(makeProject(), '1', 3, empty, '').lineLabel).toBe('');
+});
+
+test('line runs: one line, a run, and runs with gaps', () => {
+  expect(lineRuns([])).toBe('');
+  expect(lineRuns([6])).toBe('L6');
+  expect(lineRuns([6, 7])).toBe('L6–L7');
+  expect(lineRuns([4, 1, 2, 2])).toBe('L1–L2, L4');
+  expect(lineRuns([2, 5, 6, 7, 9])).toBe('L2, L5–L7, L9');
 });

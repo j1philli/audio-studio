@@ -13,7 +13,7 @@ import {
   type Review,
 } from './review';
 import {isDemoSource} from './demo';
-import {lineLabel, scriptLineOf} from './line-label';
+import {lineLabel, lineRuns, scriptLineOf} from './line-label';
 export {emptyReview, type Review, type Marker} from './review';
 /** A moment as the transport shows it: 0:11, or 1:02:05 past an hour. */
 export function clockLabel(seconds: number) {
@@ -205,18 +205,15 @@ export function buildWorkspace(project: Project, review: Review, include: (clip:
     ),
   );
   // A note names the script line it is on ("L6"), as notes and agents refer to lines: the lines of the audio it
-  // captured (a range over two lines reads "L6–L7"), so a music bed under the line, a split piece or copy, or an
-  // earlier take whose clip is gone still names its line. Older notes without captured audio fall back to the clip
-  // they land on. Music, the demo and recordings have no line.
+  // captured ("L6–L7" over two; "L1–L2, L4" with a line removed between), so a music bed under the line, a split
+  // piece or copy, or an earlier take whose clip is gone still names its line. Older notes without captured audio
+  // fall back to the clip they land on. Music, the demo and recordings have no line.
   const lineByClip = new Map<string, string>();
   const noteLine = (note: import('./review').Marker, clipId: string) => {
-    const captured = [
-      ...new Set(
-        (note.anchor?.references ?? []).map(r => Number(scriptLineOf(project, {id: r.assetId}))).filter(n => n > 0),
-      ),
-    ].sort((a, b) => a - b);
-    if (captured.length)
-      return captured.length === 1 ? `L${captured[0]}` : `L${captured[0]}–L${captured[captured.length - 1]}`;
+    const captured = (note.anchor?.references ?? [])
+      .map(r => Number(scriptLineOf(project, {id: r.assetId})))
+      .filter(n => n > 0);
+    if (captured.length) return lineRuns(captured);
     if (!clipId) return '';
     if (!lineByClip.size)
       for (const c of project.segments)
