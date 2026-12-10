@@ -578,7 +578,7 @@ shape Marker
   kind: string
   comment: string
   clipId: string
-  // "L6": the script line the note is on, as notes refer to lines; "" off a line, on music and in the demo.
+  // "L6": the script line the note is on, as notes refer to lines ("L6–L7" over two); "" off a line, on music, in the demo.
   lineLabel: string
   context: string
   anchorLabel: string

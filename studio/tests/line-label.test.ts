@@ -1,7 +1,7 @@
 import {test, expect} from 'bun:test';
 import {parseScript, planScript} from '../script';
 import {episodeProject} from '../episode-project';
-import {makeProject, splitClip, duplicateClip, appendAsset, type Project} from '../model';
+import {makeProject, splitClip, duplicateClip, removeClip, appendAsset, type Project} from '../model';
 import {buildWorkspace, emptyReview} from '../workspace';
 import {capture} from '../review';
 import {contextFor, panelFor} from '../takes';
@@ -158,6 +158,34 @@ test('review notes name the script line they are on; notes off a line, music and
   const demo = makeProject(),
     demoNote = {id: 'd', ...capture(demo, 1, 1, 1, 'fix', false, false)};
   expect(buildWorkspace(demo, {...emptyReview(), markers: [demoNote]}).markers[0].lineLabel).toBe('');
+});
+
+test('a note names the lines of the audio it captured, not just the first clip it lands on', () => {
+  const project = generated(),
+    rows = clips(project),
+    music = rows.find(c => c.speaker === 'Music')!,
+    three = project.segments.find(s => s.id === '3')!;
+  // L3 moved under the music bed, which comes first: the note still names L3 (Sol's review, Dec 9).
+  const underBed = {
+    ...project,
+    segments: [
+      ...project.segments.filter(s => s.id !== '3'),
+      {...three, start: music.start, end: music.start + (three.end - three.start)},
+    ],
+  };
+  const bedNote = {id: 'bed', ...capture(underBed, music.start + 0.1, 0, 0, 'fix', true, false)};
+  expect(bedNote.anchor!.references.map(r => r.speaker)).toEqual(['Music', 'Maya']);
+  expect(buildWorkspace(underBed, {...emptyReview(), markers: [bedNote]}).markers[0].lineLabel).toBe('L3');
+  // A range over two lines names both.
+  const one = rows.find(c => c.line === '1')!,
+    two = rows.find(c => c.line === '2')!;
+  const range = {id: 'range', ...capture(project, one.start, one.start + 0.1, two.start + 0.1, 'fix', false, true)};
+  expect(buildWorkspace(project, {...emptyReview(), markers: [range]}).markers[0].lineLabel).toBe('L1–L2');
+  // A note on an earlier take whose clip is gone still names its line.
+  const earlier = {id: 'gone', ...capture(project, (three.start + three.end) / 2, 0, 0, 'fix', false, false)},
+    removed = buildWorkspace(removeClip(project, '3'), {...emptyReview(), markers: [earlier]}).markers[0];
+  expect(removed.previous).toBe(true);
+  expect(removed.lineLabel).toBe('L3');
 });
 
 test('the takes panel names its script line; the demo names none', () => {
