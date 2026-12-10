@@ -713,9 +713,6 @@ component Studio
                 text "Settings…"
             if not headerSections and episodeShellRoute(e.name, wide)
               EpisodeSections(controlsActive=(e.id == top(nav).id), selected=episodeSection, choose=chooseEpisodeSection, canUndo=workspace.canUndo, canRedo=workspace.canRedo, undo=undoEdit, redo=redoEdit, keys=(not textEditing and e.id == transportEntry))
-            if liveNotice != "" and project.src.startsWith("episode:") and episodeShellRoute(e.name, wide)
-              row padding="4px 16px" testId=routeControl(e.id, top(nav).id, "episode-live-notice")
-                text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label"
             if e.name == "home" and autoCandidate.length > 0
               column padding=12 gap=6 background-color="studio.selection" testId=routeControl(e.id, top(nav).id, "approved-edit-banner")
                 text "Verified edit waiting" font="-exact-headline"
@@ -725,6 +722,9 @@ component Studio
                     text "Compare or decline"
                   button press=acceptVerifiedProposal disabled=(not paused or not mixReady or autoBusy or pending(saved) or pending(agentDecided)) min-height=44 color="studio.ink" testId=routeControl(e.id, top(nav).id, "apply-approved-edit")
                     text "Apply verified edit"
+            if liveNotice != "" and project.src.startsWith("episode:") and episodeShellRoute(e.name, wide)
+              row padding="4px 16px" testId=routeControl(e.id, top(nav).id, "episode-live-notice")
+                text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label"
             if e.name == "home" and incomingAgent != "" and not paused
               row padding="8px 16px" gap=8 align-items="center" background-color="studio.panel" testId=routeControl(e.id, top(nav).id, "arrival-waiting")
                 image "symbol:sf/clock" aria-hidden=true color="-exact-secondary-label" width=18
