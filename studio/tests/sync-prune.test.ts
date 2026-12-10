@@ -347,3 +347,10 @@ test('offline ancestry says when a copy is missing, so a comparison keeps the ba
   m.files.delete(branch(root));
   expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBeUndefined();
 });
+
+test('a stale pre-database state file that a database row replaced is never read, so it cannot stall the sweep', async () => {
+  const m = await phone();
+  // The row for episode one is keyed by this path; the app reads the row and never this file.
+  m.put('app:/data/sync-' + hex('0') + '.json', '{broken');
+  expect((await pruneSyncFiles(m.storage, NOW)).removed).toContain(`sync-branch-${hex('9')}.json`);
+});

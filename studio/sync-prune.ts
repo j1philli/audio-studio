@@ -10,7 +10,8 @@
  * of their versions fetches it when online and reads the copy only offline.
  *
  * The rule. A branch copy is removed only when all of these hold:
- *   1. no sync state (database row, or a file left by a build before the database) names its version as above;
+ *   1. no sync state (its database row, or the file a build before the database left while the episode has no
+ *      row) names its version as above;
  *   2. no other `sync-*` file or `sync-*` state row but the agent-edit lists mentions its version anywhere (a 64-hex
  *      match in the raw text; a file left by a build before the database is a sync state, read as in 1);
  *   3. this app run has not read or written it (`touchSyncFile`): a flow that holds a version it read before the
@@ -22,6 +23,10 @@
  * the agent-edit lists mentions it), this app run has not written it, and it is more than ORPHAN_BACKUP_MS old.
  * Restore offers only listed points, so an unlisted one is unreachable: it was written before an update, restore or
  * adopt that then failed, or dropped by a list that another service's state for the same episode shares.
+ *
+ * Every flow that writes a restore point and commits the list naming it (automatic update, restore, adopt) runs
+ * under the project gate (withSyncProject), as does removeDroppedRestorePoints, so none drops another's
+ * uncommitted point; the sweep never removes a point written this run.
  *
  * Rule 3 is checked again, synchronously, just before each removal is issued: a flow marks a file before it issues
  * its write, and storage runs calls in the order issued, so a rewrite of a content-addressed name lands after the
@@ -69,9 +74,12 @@ const isTouched = (storage: object, name: string, since = -1) => (touched.get(st
 
 type References = {versions: Set<string>; backups: Set<string>};
 
-function fromState(body: string, refs: References) {
-  const s = JSON.parse(body);
+/** The references a sync state's fields hold: `s` is the state, or just those fields (pending's as `pending`). */
+function fromState(s: unknown, refs: References) {
   if (!s || typeof s !== 'object') throw new Error('A sync state is not an object.');
+  return fromFields(s as Record<string, any>, refs);
+}
+function fromFields(s: Record<string, any>, refs: References) {
   const version = (v: unknown) => {
     if (typeof v === 'string' && HASH.test(v)) refs.versions.add(v);
   };
@@ -98,12 +106,29 @@ function mentioned(text: string, refs: References) {
 export async function syncReferences(storage: Storage, names: string[]): Promise<References> {
   const refs: References = {versions: new Set(), backups: new Set()},
     db = await database(storage);
-  // One row per query: a state with a pending package can be several megabytes.
-  for (const [path] of (await db.query('SELECT path FROM sync_state ORDER BY path')).rows) {
-    const row = (await db.query('SELECT body FROM sync_state WHERE path = ?', [path])).rows[0];
-    if (row) fromState(String(row[0]), refs);
-    await nextTurn();
+  // SQLite reads the fields: a state with a pending package can be megabytes, too much to parse in one turn. A
+  // body that is not JSON fails the query, which stops the sweep.
+  const states = new Set<string>(),
+    list = (v: unknown) => (v == null ? [] : JSON.parse(String(v)));
+  for (const [path, base, head, mergeParents, pendingBase, pendingParents, arrival, backups] of (
+    await db.query(
+      "SELECT path, json_extract(body, '$.base'), json_extract(body, '$.head'), json_extract(body, '$.mergeParents'), json_extract(body, '$.pending.base'), json_extract(body, '$.pending.parents'), json_extract(body, '$.arrival.version'), json_extract(body, '$.backups') FROM sync_state",
+    )
+  ).rows) {
+    states.add(String(path));
+    fromFields(
+      {
+        base,
+        head,
+        mergeParents: list(mergeParents),
+        pending: {base: pendingBase, parents: list(pendingParents)},
+        arrival: {version: arrival},
+        backups: list(backups),
+      },
+      refs,
+    );
   }
+  await nextTurn();
   for (const [path] of (await db.query("SELECT path FROM state_files WHERE path LIKE 'app:/data/sync-%'")).rows) {
     if (HISTORY.test(String(path).slice('app:/data/'.length))) continue;
     const row = (await db.query('SELECT body FROM state_files WHERE path = ?', [path])).rows[0];
@@ -113,12 +138,14 @@ export async function syncReferences(storage: Storage, names: string[]): Promise
   for (const name of names) {
     if (!name.startsWith('sync-') || !name.endsWith('.json') || BRANCH.test(name) || BACKUP.test(name)) continue;
     if (HISTORY.test(name)) continue;
+    // A state file a build before the database left is read only while its episode has no row (storedSync).
+    if (STATE.test(name) && states.has('app:/data/' + name)) continue;
     const path = 'app:/data/' + name,
       stat = await storage.fs.stat(path).catch(gone);
     if (!stat || !stat.isFile) continue;
     if (stat.size > MAX_SCAN_BYTES) throw new Error(`${name} is too large to check for sync references.`);
     const text = new TextDecoder().decode(await storage.fs.readFile(path));
-    if (STATE.test(name)) fromState(text, refs);
+    if (STATE.test(name)) fromState(JSON.parse(text), refs);
     else mentioned(text, refs);
     await nextTurn();
   }
