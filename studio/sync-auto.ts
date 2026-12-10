@@ -37,8 +37,9 @@ import {
 import {canonicalReview} from './sync-review';
 import {canonicalHistoryAsync} from './sync-origins';
 import {importBranchHistoryAsync} from './sync-history';
-import {removeSyncBackup, withRestorePoint, writeSyncBackup} from './sync-backup';
+import {withRestorePoint, writeSyncBackup} from './sync-backup';
 import {applySync} from './sync-apply';
+import {removeDroppedRestorePoints} from './sync-prune';
 import {syncPair} from './app-sync';
 import {syncHttp} from './app-service';
 import {readDocument, withSyncProject, installDocument, documentChanged} from './app-document';
@@ -338,7 +339,10 @@ async function fastForward(
         () => documentChanged(storage),
       );
       installDocument(storage, saved.document);
-      for (const dropped of backups.dropped) await removeSyncBackup(storage, dropped.id);
+      await removeDroppedRestorePoints(
+        storage,
+        backups.dropped.map(b => b.id),
+      );
     });
   } finally {
     await syncLock.unlock();

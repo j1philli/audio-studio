@@ -7,12 +7,14 @@ import {cloudReview} from './sync-format';
 import {syncValueHashAsync} from './sync-client';
 import type {Review} from './review';
 import {canonicalHistoryAsync} from './sync-origins';
+import {touchSyncFile} from './sync-prune';
 const hash = z.string().regex(/^[a-f0-9]{64}$/),
   path = (id: string) => 'app:/data/sync-backup-' + hash.parse(id) + '.json';
 export async function writeSyncBackup(storage: Storage, document: Document, review: Review, device: string) {
   review = await canonicalHistoryAsync(document, review, device);
   const id = await syncValueHashAsync([archiveForSync(document), review]),
     project = currentProject(document);
+  touchSyncFile(storage, `sync-backup-${id}.json`);
   await storage.fs.atomicWriteFile(
     path(id),
     new TextEncoder().encode(JSON.stringify({id, source: project.src, document: archiveForSync(document), review})),
@@ -36,14 +38,10 @@ export async function readSyncBackup(storage: Storage, id: string, source: strin
 export const KEPT_BACKUPS = 10;
 type RestorePoint = {id: string; label: string; revision: number};
 /**
- * The episode's restore points with `entry` first, at most KEPT_BACKUPS: `kept` goes into the sync state, and each
- * `dropped` file is removed (removeSyncBackup) once that state is committed.
+ * The episode's restore points with `entry` first, at most KEPT_BACKUPS: `kept` goes into the sync state, and the
+ * `dropped` files are removed (removeDroppedRestorePoints, sync-prune.ts) once that state is committed.
  */
 export function withRestorePoint(list: RestorePoint[] | undefined, entry: RestorePoint) {
   const all = [entry, ...(list ?? []).filter(b => b.id !== entry.id)];
   return {kept: all.slice(0, KEPT_BACKUPS), dropped: all.slice(KEPT_BACKUPS)};
-}
-/** Drops a restore point's file once no list names it. */
-export async function removeSyncBackup(storage: Storage, id: string) {
-  await storage.fs.rm(path(id)).catch(() => {});
 }

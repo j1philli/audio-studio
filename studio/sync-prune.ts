@@ -5,21 +5,27 @@
  * A branch copy is a cache of an immutable cloud version that the service keeps, so a missing one is fetched again
  * (`cachedBranch`, `fetchSyncBranch`). Readers that do not fetch are covered by the references below: an episode's
  * sync state (`base`, `head`, `mergeParents`, the pending publication's `base` and `parents`, the last arrival), an
- * open comparison or cloud audition (`sync-compare-*`, `sync-audition-*`), and every other `sync-*` file or state row.
+ * open comparison or cloud audition (`sync-compare-*`, `sync-audition-*`), and every other `sync-*` file or state row
+ * except the agent-edit lists (`sync-edits-*`). Those lists, like a sync state's `items`, are history: opening one
+ * of their versions fetches it when online and reads the copy only offline.
  *
  * The rule. A branch copy is removed only when all of these hold:
  *   1. no sync state (database row, or a file left by a build before the database) names its version as above;
- *   2. no other `sync-*` file or `sync-*` state row mentions its version anywhere (a 64-hex match in the raw text;
- *      a file left by a build before the database is a sync state, read as in 1);
- *   3. it is not one the caller is using (the copy just written and the in-memory branch cache);
+ *   2. no other `sync-*` file or `sync-*` state row but the agent-edit lists mentions its version anywhere (a 64-hex
+ *      match in the raw text; a file left by a build before the database is a sync state, read as in 1);
+ *   3. this app run has not read or written it (`touchSyncFile`): a flow that holds a version it read before the
+ *      sweep, and names it in a comparison or state after, keeps its copy;
  *   4. it was last written more than BRANCH_KEEP_MS before `now` (a file-clock time: the copy just written).
- * Rule 4 covers a flow that has just fetched a version it is about to read (an adopt, a comparison, an ancestor),
- * and keeps a week of history listenable offline.
+ * Rule 4 also keeps a week of history listenable offline.
  *
- * A restore point is removed only when no sync state lists it in `backups` (nor any other `sync-*` file or row
- * mentions it) and it is more than ORPHAN_BACKUP_MS old. Restore offers only listed points, so an unlisted one is
- * unreachable: it was written before an update, restore or adopt that then failed. The age covers one that is
- * being committed now.
+ * A restore point is removed only when no sync state lists it in `backups` (nor any other `sync-*` file or row but
+ * the agent-edit lists mentions it), this app run has not written it, and it is more than ORPHAN_BACKUP_MS old.
+ * Restore offers only listed points, so an unlisted one is unreachable: it was written before an update, restore or
+ * adopt that then failed, or dropped by a list that another service's state for the same episode shares.
+ *
+ * Rule 3 is checked again, synchronously, just before each removal is issued: a flow marks a file before it issues
+ * its write, and storage runs calls in the order issued, so a rewrite of a content-addressed name lands after the
+ * removal, never before it.
  *
  * Anything unreadable (a state that does not parse, an oversized file) stops the sweep before it removes anything.
  * Recordings are never touched: only these two file names are removed.
@@ -35,13 +41,31 @@ const HASH = /^[a-f0-9]{64}$/,
   BRANCH = /^sync-branch-([a-f0-9]{64})\.json$/,
   BACKUP = /^sync-backup-([a-f0-9]{64})\.json$/,
   STATE = /^sync-[a-f0-9]{64}\.json$/,
-  MAX_SCAN_BYTES = 8 * 1024 * 1024;
+  HISTORY = /^sync-edits-/,
+  MAX_SCAN_BYTES = 8 * 1024 * 1024,
+  MAX_TOUCHED = 4096;
 
 /** A file another flow removed meanwhile is skipped; any other failure stops the sweep. */
 const gone = (e: unknown) => {
   if ((e as {code?: string}).code === 'ENOENT') return null;
   throw e;
 };
+
+const touched = new WeakMap<object, Map<string, number>>();
+let touches = 0;
+/**
+ * Marks a branch copy or restore point (`sync-branch-…json`, `sync-backup-…json`) as in use for this app run.
+ * Call it before issuing the read or write. Kept for the run (bounded), so a removal never races a flow using it.
+ */
+export function touchSyncFile(storage: object, name: string) {
+  let map = touched.get(storage);
+  if (!map) touched.set(storage, (map = new Map()));
+  map.delete(name);
+  map.set(name, ++touches);
+  if (map.size > MAX_TOUCHED) map.delete(map.keys().next().value!);
+}
+/** Whether a flow marked the file after touch number `since` (-1: at any time this run). */
+const isTouched = (storage: object, name: string, since = -1) => (touched.get(storage)?.get(name) ?? -1) > since;
 
 type References = {versions: Set<string>; backups: Set<string>};
 
@@ -74,16 +98,24 @@ function mentioned(text: string, refs: References) {
 export async function syncReferences(storage: Storage, names: string[]): Promise<References> {
   const refs: References = {versions: new Set(), backups: new Set()},
     db = await database(storage);
-  for (const row of (await db.query('SELECT body FROM sync_state')).rows) fromState(String(row[0]), refs);
-  await nextTurn();
-  for (const row of (await db.query("SELECT body FROM state_files WHERE path LIKE 'app:/data/sync-%'")).rows)
-    mentioned(String(row[0]), refs);
-  await nextTurn();
+  // One row per query: a state with a pending package can be several megabytes.
+  for (const [path] of (await db.query('SELECT path FROM sync_state ORDER BY path')).rows) {
+    const row = (await db.query('SELECT body FROM sync_state WHERE path = ?', [path])).rows[0];
+    if (row) fromState(String(row[0]), refs);
+    await nextTurn();
+  }
+  for (const [path] of (await db.query("SELECT path FROM state_files WHERE path LIKE 'app:/data/sync-%'")).rows) {
+    if (HISTORY.test(String(path).slice('app:/data/'.length))) continue;
+    const row = (await db.query('SELECT body FROM state_files WHERE path = ?', [path])).rows[0];
+    if (row) mentioned(String(row[0]), refs);
+    await nextTurn();
+  }
   for (const name of names) {
     if (!name.startsWith('sync-') || !name.endsWith('.json') || BRANCH.test(name) || BACKUP.test(name)) continue;
+    if (HISTORY.test(name)) continue;
     const path = 'app:/data/' + name,
-      stat = await storage.fs.stat(path);
-    if (!stat.isFile) continue;
+      stat = await storage.fs.stat(path).catch(gone);
+    if (!stat || !stat.isFile) continue;
     if (stat.size > MAX_SCAN_BYTES) throw new Error(`${name} is too large to check for sync references.`);
     const text = new TextDecoder().decode(await storage.fs.readFile(path));
     if (STATE.test(name)) fromState(text, refs);
@@ -93,30 +125,52 @@ export async function syncReferences(storage: Storage, names: string[]): Promise
   return refs;
 }
 
+/** Issues the removal only if no flow has marked the file since `since`; the caller's checks precede it. */
+async function removeUntouched(storage: Storage, name: string, since = -1) {
+  if (isTouched(storage, name, since)) return false;
+  return (await storage.fs.rm('app:/data/' + name).then(() => true, gone)) === true;
+}
+
 /**
- * Removes branch copies and restore points the rule above allows, given `now` on the file clock and the versions
- * the caller still uses. Returns what it removed.
+ * Removes branch copies and restore points the rule above allows, given `now` on the file clock. Returns what it
+ * removed.
  */
-export async function pruneSyncFiles(storage: Storage, now: number, using: Iterable<string> = []) {
+export async function pruneSyncFiles(storage: Storage, now: number) {
   if (!Number.isFinite(now) || now <= 0) throw new Error('No file clock to judge sync file ages by.');
   const names = await storage.fs.readdir('app:/data'),
-    refs = await syncReferences(storage, names);
-  for (const v of using) refs.versions.add(v);
-  const removed: string[] = [];
+    refs = await syncReferences(storage, names),
+    removed: string[] = [];
   let bytes = 0;
   for (const name of names) {
     const branch = BRANCH.exec(name),
       backup = branch ? null : BACKUP.exec(name);
     if (!branch && !backup) continue;
     if (branch ? refs.versions.has(branch[1]) : refs.backups.has(backup![1])) continue;
-    const path = 'app:/data/' + name,
-      stat = await storage.fs.lstat(path).catch(gone);
+    if (isTouched(storage, name)) continue;
+    const stat = await storage.fs.lstat('app:/data/' + name).catch(gone);
     if (!stat || !stat.isFile || stat.isSymbolicLink || !Number.isFinite(stat.modifiedMs)) continue;
     if (stat.modifiedMs > now - (branch ? BRANCH_KEEP_MS : ORPHAN_BACKUP_MS)) continue;
-    if ((await storage.fs.rm(path).then(() => true, gone)) === null) continue;
+    if (!(await removeUntouched(storage, name))) continue;
     removed.push(name);
     bytes += stat.size;
     await nextTurn();
   }
   return {removed, bytes};
+}
+
+/**
+ * Removes restore points an episode's list just dropped (after that list is committed), unless another sync state
+ * still lists them (the same episode under another service address) or a flow writes them again meanwhile. It
+ * never fails its caller.
+ */
+export async function removeDroppedRestorePoints(storage: Storage, ids: string[]) {
+  if (!ids.length) return;
+  const since = touches;
+  try {
+    const refs = await syncReferences(storage, await storage.fs.readdir('app:/data'));
+    for (const id of ids)
+      if (HASH.test(id) && !refs.backups.has(id)) await removeUntouched(storage, `sync-backup-${id}.json`, since);
+  } catch {
+    // Upkeep after a committed change: a file left here is an orphan the next sweep removes.
+  }
 }

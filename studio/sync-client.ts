@@ -15,7 +15,7 @@ import {sha256Hex} from './hash';
 import {downloadBatch, downloadBatches, transferFailure, type BatchFile, type DirectSource} from './download-batch';
 import {gate, inOrder, withGate} from './gates';
 import {database, rows, sql} from './db';
-import {pruneSyncFiles} from './sync-prune';
+import {pruneSyncFiles, touchSyncFile} from './sync-prune';
 const digest = sha256Hex;
 const hash = z.string().regex(/^[a-f0-9]{64}$/),
   id = z.string().uuid(),
@@ -110,7 +110,8 @@ const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export const syncStatePath = (service: string, source: string) =>
   'app:/data/sync-' + digest(stableJSON([service, source])) + '.json';
-const branchPath = (version: string) => 'app:/data/sync-branch-' + hash.parse(version) + '.json';
+const branchName = (version: string) => 'sync-branch-' + hash.parse(version) + '.json',
+  branchPath = (version: string) => 'app:/data/' + branchName(version);
 export const syncValueHash = (value: unknown) => digest(stableJSON(value));
 export function syncFingerprint(document: Document, review: Review) {
   const packed = archiveForSync(document),
@@ -314,6 +315,7 @@ export async function cacheCloudBranch(storage: Storage, value: unknown, version
   await yieldArchive();
   const bytes = encoder.encode(JSON.stringify(metadata));
   await yieldArchive();
+  touchSyncFile(storage, branchName(version));
   await storage.fs.atomicWriteFile(branchPath(version), bytes);
   const remembered = rememberBranch(await bytesHashAsync(bytes), metadata);
   await tidySyncFiles(storage, version);
@@ -332,10 +334,11 @@ async function tidySyncFiles(storage: Storage, written: string) {
       last = tidied.get(storage);
     if (!Number.isFinite(now) || (last !== undefined && Math.abs(now - last) < TIDY_EVERY_MS)) return;
     tidied.set(storage, now);
-    await pruneSyncFiles(storage, now, [written, ...branchCache.keys()]);
+    await pruneSyncFiles(storage, now);
   } catch {}
 }
 export async function readCloudBranch(storage: Storage, version: string, source: string) {
+  touchSyncFile(storage, branchName(version));
   const bytes = new Uint8Array(await storage.fs.readFile(branchPath(version))),
     bodyHash = await bytesHashAsync(bytes),
     known = branchCache.get(version);
@@ -957,8 +960,16 @@ export async function syncAuditionAssets(storage: Storage, source: string) {
     throw e;
   }
 }
-/** Offline ancestry is usable only when the complete ancestor graph is already cached. */
-export async function cachedSyncAncestor(storage: Storage, source: string, a: string | string[], b: string) {
+/**
+ * Offline ancestry is usable only when the complete ancestor graph is already cached: `undefined` when a copy is
+ * missing (never fetched, or tidied away, sync-prune.ts), `null` when there is no single lowest common ancestor.
+ */
+export async function cachedSyncAncestor(
+  storage: Storage,
+  source: string,
+  a: string | string[],
+  b: string,
+): Promise<string | null | undefined> {
   const parents = new Map<string, string[]>();
   async function collect(root: string | string[]) {
     const seen = new Set<string>(),
@@ -986,7 +997,7 @@ export async function cachedSyncAncestor(storage: Storage, source: string, a: st
     const lowest = [...common].filter(id => !older.has(id));
     return lowest.length === 1 ? lowest[0] : null;
   } catch (error) {
-    if ((error as {code?: string}).code === 'ENOENT') return null;
+    if ((error as {code?: string}).code === 'ENOENT') return undefined;
     throw error;
   }
 }

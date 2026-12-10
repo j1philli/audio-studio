@@ -51,6 +51,11 @@ function memory() {
         rm: async (p: string) => {
           files.delete(p);
         },
+        readdir: async (dir: string) => [
+          ...new Set(
+            [...files.keys()].filter(p => p.startsWith(dir + '/')).map(p => p.slice(dir.length + 1).split('/')[0]),
+          ),
+        ],
         stat: async (p: string) => {
           if (!files.has(p)) throw Object.assign(new Error('Missing'), {code: 'ENOENT'});
           return {size: files.get(p)!.length};
@@ -268,6 +273,15 @@ test(
       view = await invoke('syncStatus', [source, endpoint]);
       expect(view.backups).toHaveLength(10);
       expect(new Set(view.backups.map((b: any) => b.id)).size).toBe(10);
+      expect(backupFiles().sort()).toEqual(
+        view.backups.map((b: any) => 'app:/data/sync-backup-' + b.id + '.json').sort(),
+      );
+      // Restoring the oldest point, the one the cap then drops, still works; only listed files remain.
+      const oldest = view.backups[9];
+      expect((await action('restore-local', oldest.id)).ok).toBe(true);
+      view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.backups).toHaveLength(10);
+      expect(view.backups.some((b: any) => b.id === oldest.id)).toBe(false);
       expect(backupFiles().sort()).toEqual(
         view.backups.map((b: any) => 'app:/data/sync-backup-' + b.id + '.json').sort(),
       );

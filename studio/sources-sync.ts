@@ -41,7 +41,8 @@ import {readReview, reviewDocument} from './app-review';
 import {archiveForSync, unpackDocumentForEditingAsync} from './document-codec';
 import {prepareDocumentSave} from './document-save';
 import {applySync} from './sync-apply';
-import {readSyncBackup, removeSyncBackup, withRestorePoint, writeSyncBackup} from './sync-backup';
+import {removeDroppedRestorePoints} from './sync-prune';
+import {readSyncBackup, withRestorePoint, writeSyncBackup} from './sync-backup';
 import {importBranchHistoryAsync} from './sync-history';
 import {adoptCastSync, castSyncChoice, castSyncStatus} from './cast-sync';
 import {serviceBase} from './service-url';
@@ -93,7 +94,7 @@ async function buildComparison(
     }
   } else branch = await readCloudBranch(storage, version, source);
   const ancestry = [...new Set([...(state.base ? [state.base] : []), ...(state.mergeParents ?? [])])];
-  let base: string | null = null;
+  let base: string | null | undefined = null;
   if (ancestry.length) {
     if (http) {
       try {
@@ -102,6 +103,11 @@ async function buildComparison(
         base = await cachedSyncAncestor(storage, source, ancestry, version);
       }
     } else base = await cachedSyncAncestor(storage, source, ancestry, version);
+    // Offline with an older ancestor's copy gone: keep the base this comparison already found, if it still applies.
+    if (base === undefined) {
+      const saved = await readComparison(storage, service, source);
+      base = saved?.version === version && saved.publicationBase === publicationBase ? saved.base : null;
+    }
   }
   if (http) await downloadBranchAudio(storage, branch, http, native);
   await allowSyncAudition(storage, source, version, branch);
@@ -344,7 +350,10 @@ export const syncSources = {
               documentChanged(storage),
             );
             installDocument(storage, saved.document);
-            for (const dropped of backups.dropped) await removeSyncBackup(storage, dropped.id);
+            await removeDroppedRestorePoints(
+              storage,
+              backups.dropped.map(b => b.id),
+            );
             return {source, ok: true, error: ''};
           });
         } finally {
@@ -406,7 +415,10 @@ export const syncSources = {
               documentChanged(storage),
             );
             installDocument(storage, saved.document);
-            for (const dropped of backups.dropped) await removeSyncBackup(storage, dropped.id);
+            await removeDroppedRestorePoints(
+              storage,
+              backups.dropped.map(b => b.id),
+            );
             return {source, ok: true, error: ''};
           });
         } finally {

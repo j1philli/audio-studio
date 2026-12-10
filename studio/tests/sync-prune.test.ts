@@ -1,7 +1,13 @@
 import {test, expect} from 'bun:test';
 import type {Storage} from '../app.contract.d.ts';
 import {database, sql} from '../db';
-import {BRANCH_KEEP_MS, ORPHAN_BACKUP_MS, pruneSyncFiles} from '../sync-prune';
+import {
+  BRANCH_KEEP_MS,
+  ORPHAN_BACKUP_MS,
+  pruneSyncFiles,
+  removeDroppedRestorePoints,
+  touchSyncFile,
+} from '../sync-prune';
 import {KEPT_BACKUPS, withRestorePoint} from '../sync-backup';
 import {retentionPlan} from '../retention';
 import type {TakeCache, Candidate} from '../takes';
@@ -90,17 +96,24 @@ async function phone() {
         backups: [{id: hex('1'), label: 'Before update', revision: 3}],
       }),
     ),
+    // The agent-edit list is history too: it keeps no copy.
     sql(
       'INSERT INTO state_files(path, body) VALUES (?, ?)',
       'app:/data/sync-edits-' + hex('0') + '.json',
-      JSON.stringify({edits: [{version: hex('5')}]}),
+      JSON.stringify({live: {items: [{version: hex('5')}]}}),
+    ),
+    // Any other sync row that names a version keeps it.
+    sql(
+      'INSERT INTO state_files(path, body) VALUES (?, ?)',
+      'app:/data/sync-other-' + hex('0') + '.json',
+      JSON.stringify({version: hex('6')}),
     ),
   ]);
   // A state a build before the database left, for an episode with no row.
   m.put('app:/data/sync-' + hex('2') + '.json', {
     source: 'episode:two',
     base: null,
-    head: hex('6'),
+    head: hex('3'),
     items: [{version: hex('8')}],
     backups: [{id: hex('3')}],
   });
@@ -109,11 +122,12 @@ async function phone() {
   m.put('app:/data/sync-recordings.json', {recordings: []});
   const old = 0;
   let n = 1;
-  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '5', '6', '7', '4']) m.put(branch(hex(v)), {take: take(n++)}, old);
+  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '3', '6', '7', '4']) m.put(branch(hex(v)), {take: take(n++)}, old);
   m.put(branch('0123'.repeat(16)), {take: take(n++)}, old);
-  // Unneeded: old and named by nothing but history rows. Kept: one written six days ago, one a caller is using.
+  // Unneeded: old and named by nothing but history. Kept: one written six days ago, one this run has read.
   m.put(branch(hex('9')), {take: take(20)}, old);
   m.put(branch(hex('8')), {take: take(21)}, old);
+  m.put(branch(hex('5')), {take: take(24)}, old);
   m.put(branch('ab'.repeat(32)), {take: take(22)}, NOW - BRANCH_KEEP_MS + DAY);
   m.put(branch('cd'.repeat(32)), {take: take(23)}, old);
   // Restore points: listed by the database row, listed by the legacy file, unlisted and old, unlisted and new.
@@ -128,31 +142,34 @@ async function phone() {
 }
 
 test('only unneeded branch copies and unlisted old restore points are removed', async () => {
-  const m = await phone(),
-    result = await pruneSyncFiles(m.storage, NOW, ['cd'.repeat(32)]);
+  const m = await phone();
+  touchSyncFile(m.storage, `sync-branch-${'cd'.repeat(32)}.json`);
+  const result = await pruneSyncFiles(m.storage, NOW);
   expect(result.removed.sort()).toEqual(
-    [`sync-backup-${'ef'.repeat(32)}.json`, `sync-branch-${hex('8')}.json`, `sync-branch-${hex('9')}.json`].sort(),
+    [
+      `sync-backup-${'ef'.repeat(32)}.json`,
+      `sync-branch-${hex('5')}.json`,
+      `sync-branch-${hex('8')}.json`,
+      `sync-branch-${hex('9')}.json`,
+    ].sort(),
   );
   expect(m.removed.every(p => /^app:\/data\/sync-(branch|backup)-[a-f0-9]{64}\.json$/.test(p))).toBe(true);
   expect(m.files.has('app:/data/recordings/original.wav')).toBe(true);
-  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '5', '6', '7', '4']) expect(m.files.has(branch(hex(v)))).toBe(true);
+  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '3', '6', '7', '4']) expect(m.files.has(branch(hex(v)))).toBe(true);
   expect(m.files.has(branch('0123'.repeat(16)))).toBe(true);
   expect(m.files.has(branch('ab'.repeat(32)))).toBe(true);
   expect(m.files.has(branch('cd'.repeat(32)))).toBe(true);
   for (const id of [hex('1'), hex('3'), 'fe'.repeat(32)]) expect(m.files.has(backup(id))).toBe(true);
-  // Run again a week later: the copy in use then is no longer named, and is the only one to go.
+  // A week later the recent copy and the new orphan go; the one this run read stays for the run.
   expect((await pruneSyncFiles(m.storage, NOW + BRANCH_KEEP_MS)).removed.sort()).toEqual(
-    [
-      `sync-branch-${'ab'.repeat(32)}.json`,
-      `sync-branch-${'cd'.repeat(32)}.json`,
-      `sync-backup-${'fe'.repeat(32)}.json`,
-    ].sort(),
+    [`sync-branch-${'ab'.repeat(32)}.json`, `sync-backup-${'fe'.repeat(32)}.json`].sort(),
   );
 });
 
 test('takes named by kept sync files stay protected from download cleanup; no recording is ever removed', async () => {
   const m = await phone();
-  await pruneSyncFiles(m.storage, NOW, ['cd'.repeat(32)]);
+  touchSyncFile(m.storage, `sync-branch-${'cd'.repeat(32)}.json`);
+  await pruneSyncFiles(m.storage, NOW);
   const candidate = (n: number): Candidate => ({
       id: String(n),
       text: 'Take ' + n,
@@ -172,10 +189,11 @@ test('takes named by kept sync files stay protected from download cleanup; no re
     cache: TakeCache = {nextRequest: 1, entries: {one: {audioRevision: 0, total: 40, takes: numbers.map(candidate)}}},
     plan = await retentionPlan(m.storage, cache, 1, NOW),
     freed = new Set(plan.files.map(f => Number(f.id)));
-  // Named by kept branch copies (state, comparison, audition, edit history, recent, in use) and listed backups.
+  // Named by kept branch copies (state, comparison, audition, other sync rows, recent, read this run) and listed
+  // restore points.
   for (const n of [...Array.from({length: 11}, (_, i) => i + 1), 22, 23, 30, 31, 33]) expect(freed.has(n)).toBe(false);
-  // Named only by the removed copies, the history-only branches and the unlisted restore point.
-  for (const n of [20, 21, 32]) expect(freed.has(n)).toBe(true);
+  // Named only by the removed copies (history-only versions) and the unlisted restore point.
+  for (const n of [20, 21, 24, 32]) expect(freed.has(n)).toBe(true);
   expect(m.removed.some(p => p.endsWith('.wav'))).toBe(false);
 });
 
@@ -248,4 +266,84 @@ test('an episode keeps at most ten restore points, newest first, a repeat moving
   expect(again.kept.map(b => b.revision)).toEqual([5, 99, 1, 2, 3, 4, 6, 7, 8, 9]);
   expect(again.dropped).toEqual([]);
   expect(withRestorePoint(undefined, point(1))).toEqual({kept: [point(1)], dropped: []});
+});
+
+test('a removal never lands on a copy another flow marks or rewrites while the sweep runs', async () => {
+  const m = await phone(),
+    orphan = `sync-backup-${'ef'.repeat(32)}.json`,
+    stale = `sync-branch-${hex('9')}.json`,
+    lstat = m.storage.fs.lstat;
+  // A retried adopt rewrites the orphan's content-addressed name, and a comparison reads the stale copy, both
+  // between the sweep's checks and its removal.
+  m.storage.fs.lstat = (async (p: string) => {
+    const s = await lstat(p);
+    if (p.endsWith(orphan)) {
+      touchSyncFile(m.storage, orphan);
+      await m.storage.fs.atomicWriteFile(p, new TextEncoder().encode('{}'));
+    }
+    if (p.endsWith(stale)) touchSyncFile(m.storage, stale);
+    return s;
+  }) as typeof lstat;
+  const result = await pruneSyncFiles(m.storage, NOW);
+  expect(result.removed).not.toContain(orphan);
+  expect(result.removed).not.toContain(stale);
+  expect(m.files.has('app:/data/' + orphan)).toBe(true);
+  expect(m.files.has('app:/data/' + stale)).toBe(true);
+});
+
+test('a dropped restore point another service still lists for the episode is kept', async () => {
+  const m = await phone(),
+    shared = 'ab'.repeat(32),
+    alone = 'ba'.repeat(32),
+    db = await database(m.storage);
+  await db.transaction([
+    sql(
+      'INSERT INTO sync_state(path, body) VALUES (?, ?)',
+      'app:/data/sync-' + hex('8') + '.json',
+      JSON.stringify({format: 1, source: 'episode:one', base: null, head: null, backups: [{id: shared}]}),
+    ),
+  ]);
+  m.put(backup(shared), {}, NOW);
+  m.put(backup(alone), {}, NOW);
+  await removeDroppedRestorePoints(m.storage, [shared, alone]);
+  expect(m.files.has(backup(shared))).toBe(true);
+  expect(m.files.has(backup(alone))).toBe(false);
+  // Upkeep never fails the committed change that called it.
+  m.put('app:/data/sync-' + hex('7') + '.json', '{broken');
+  await removeDroppedRestorePoints(m.storage, [shared]);
+});
+
+test('offline ancestry says when a copy is missing, so a comparison keeps the base it found', async () => {
+  const {cacheCloudBranch, cachedSyncAncestor} = await import('../sync-client'),
+    m = memory(),
+    episode = crypto.randomUUID(),
+    p = {...makeProject(), src: 'episode:' + episode},
+    device = crypto.randomUUID(),
+    cache = async (label: string, parents: string[]) => {
+      const value = {
+          episode,
+          device,
+          base: parents[0] ?? null,
+          parents,
+          label,
+          created: 1,
+          snapshot: {
+            format: 1,
+            document: packDocument(openDocument(p)),
+            review: emptyReview(),
+            media: [{src: 'assets/trial.wav', hash: 'a'.repeat(64), duration: p.assets[0].duration, bytes: 100}],
+          },
+        },
+        version = await cloudVersionHash(value);
+      await cacheCloudBranch(m.storage, {...value, version}, version, p.src);
+      return version;
+    };
+  const root = await cache('Root', []),
+    left = await cache('Left', [root]),
+    right = await cache('Right', [root]),
+    other = await cache('Other root', []);
+  expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBe(root);
+  expect(await cachedSyncAncestor(m.storage, p.src, [left], other)).toBeNull();
+  m.files.delete(branch(root));
+  expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBeUndefined();
 });
