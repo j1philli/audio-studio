@@ -2197,6 +2197,8 @@ component Studio
                     text (audioCacheStatus.canFree == 0 ? `${(audioCacheStatus.bytes / 1048576).toFixed(1)} MB` : `${(audioCacheStatus.bytes / 1048576).toFixed(1)} MB · ${(audioCacheStatus.canFree / 1048576).toFixed(1)} MB unused`) color="-exact-secondary-label" font-variant-numeric="tabular-nums" testId=routeControl(e.id, top(nav).id, "cache-summary")
                   button press=pruneAudioCache disabled=(pending(audioCachePruned) or audioCacheStatus.canFree == 0 or not activePaused or pending(saved) or pending(auditionPlanned) or pending(syncChanged) or pending(exportedMix)) destructive=true min-height=44 testId=routeControl(e.id, top(nav).id, "cache-prune")
                     text "Trim audio cache"
+                  if audioCacheStatus.bytes > audioCacheStatus.limit and audioCacheStatus.canFree == 0
+                    text (audioCacheStatus.recentBytes > 0 ? `Over the limit because ${(audioCacheStatus.recentBytes / 1048576).toFixed(1)} MB was made in the last day. Files are kept for a day after they’re made, so you can trim them tomorrow.` : "Over the limit because the open episode is using these files. They can be trimmed once it no longer needs them.") color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "cache-over-limit")
                 if documentReady and audioCacheStatus.error != ""
                   text audioCacheStatus.error role="alert" color="ink.warning"
                 if audioCacheError != ""

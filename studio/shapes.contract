@@ -71,6 +71,7 @@ shape AudioCacheStatus
   error: string
   bytes: number
   protectedBytes: number
+  recentBytes: number
   canFree: number
   removed: number
   freed: number
