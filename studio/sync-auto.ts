@@ -18,7 +18,7 @@ import {commit, currentProject} from './model';
 import {
   decodeCloudBranch,
   amendSync,
-  cloudHead,
+  probeCloud,
   documentPrint,
   downloadBranchAudio,
   fetchSyncBranch,
@@ -85,7 +85,8 @@ export async function autoSync(
   if (reply.action !== 'waiting' || reply.ok)
     try {
       const {device} = await readSync(storage, service, source);
-      await refreshPendingEdits(storage, service, source, connection.http, device);
+      // A probe that found nothing new only reads; tidying edits the service already holds waits for a full cycle.
+      await refreshPendingEdits(storage, service, source, connection.http, device, !(probe && reply.action === 'none'));
     } catch {}
   return reply;
 }
@@ -110,20 +111,22 @@ async function syncOnce(
     const waiting = await readSync(storage, service, source);
     // An earlier publication is settled first (the same request key, so a lost reply never duplicates it).
     if (waiting.pending) return done(await settlePending(storage, service, source, http, native, waiting));
-    // A live wake for a head this device already took (its own publish, a change elsewhere in the episode): done,
-    // with no prepare (a server write) and no branch read. A moved head runs the whole cycle below.
+    const pair = await syncPair(storage, source),
+      local = documentPrint(pair.document);
+    // A live wake for a head this device already took (its own publish, a change elsewhere in the episode), with
+    // nothing here left to share: done, with no prepare (a server write) and no branch read. A moved head, or an
+    // edit an earlier cycle did not get out, runs the whole cycle below.
     if (
       probe &&
       waiting.base &&
       waiting.head === waiting.base &&
-      (await cloudHead(http, source.slice(8))) === waiting.base
+      local === waiting.sharedDocument &&
+      (await probeCloud(storage, service, source, http, waiting.base))
     )
       return done('none');
 
-    const pair = await syncPair(storage, source);
     let state = await refreshSync(storage, service, source, http, false, pair.document, pair.review);
     await nextTurn();
-    const local = documentPrint(pair.document);
     let shared = state.sharedDocument;
     // A state from before automatic sync: the base branch says what was last shared.
     if (shared === undefined && state.base) {

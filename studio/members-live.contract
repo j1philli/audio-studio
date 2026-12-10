@@ -36,16 +36,18 @@ members Studio
   action settleLive
     liveAttempt = 0
 
-  // The open episode's versions: a GET of the head first (autoSync's probe); only a moved head runs the cycle.
+  // The open episode's versions: a GET of the head first (autoSync's probe); only a moved head runs the cycle. An
+  // edit this device has not shared yet always gets the whole cycle, so a wake never stands in for sharing it.
   state liveSyncDone = ""
   derive liveSyncWant = liveEpisodeKey(live, project.src, "sync")
   task liveSyncPull when canAutoSync and liveUp and liveSyncWant != liveSyncDone
     every(400, pullLiveSync)
   action pullLiveSync
     if canAutoSync and liveUp and not pending(autoSynced) and not pending(syncChanged)
+      let shared = autoSyncedKey == autoSyncEditKey
       liveSyncDone = liveSyncWant
       autoSyncedKey = autoSyncEditKey
-      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive, true)
+      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive, shared)
 
   // Notes made on the person's other devices.
   state liveNotesDone = ""
@@ -167,10 +169,17 @@ members Studio
       if not pending(libraryPulled)
         liveLibraryDone = liveLibraryWant
         send libraryPulled = pullLibrary(endpoint, token, clientStamp)
+  // A pull that failed is tried again in 5 s while the stream is open (when it is not, the minute poll does).
+  state libraryFailures = 0
+  task libraryRetry when liveUp and libraryFailures > 0 key=libraryFailures
+    after(5000, retryLibrary)
+  action retryLibrary
+    liveLibraryDone = ""
   action afterLibraryPulled
     libraryPulling = false
     match libraryPulled
       case some(r)
+        libraryFailures = r.ok ? 0 : libraryFailures + 1
         if r.changed > 0
           refresh production
           refresh navigation

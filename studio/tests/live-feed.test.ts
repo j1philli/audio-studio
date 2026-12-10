@@ -34,8 +34,10 @@ test('a resumed connection is not a reset; a reset is', () => {
   openLive(feed, 'https://studio.example');
   mapLive(feed, hello(1));
   const resets = mapLive(feed, change(2, [{topic: 'library'}])).resets;
-  // The stream dropped; the replay after the cursor arrives with the hello.
+  // The stream dropped; the replay after the cursor follows the hello. A connection that ends between the two asks
+  // again from the same place, so changes 3 and 4 are not skipped.
   expect(mapLive(feed, hello(4)).resets).toBe(resets);
+  expect(liveUrl(feed)).toContain(`since=${encodeURIComponent(`${epoch}:2`)}`);
   expect(mapLive(feed, change(4, [{topic: 'show:s'}])).resets).toBe(resets);
   expect(
     mapLive(feed, {type: 'reset', data: JSON.stringify({epoch: 'ffffffffffff', seq: 0}), lastEventId: 'ffffffffffff:0'})
@@ -48,7 +50,7 @@ test('a resumed connection is not a reset; a reset is', () => {
   expect(mapLive(feed, hello(1)).resets).toBe(resets + 3);
 });
 
-test("this device's own changes are skipped, except its episode sync (a merged live version must still be taken)", () => {
+test("this device's own notes and listening spot are skipped; anything else it caused is pulled", () => {
   const feed = liveFeedState();
   openLive(feed, 'https://studio.example');
   mapLive(feed, hello(0));
@@ -61,7 +63,8 @@ test("this device's own changes are skipped, except its episode sync (a merged l
       {topic: 'episode:e/sync', self: true},
     ]),
   );
-  expect(value.topics.map(t => t.topic)).toEqual(['episode:e/sync']);
+  // A merged live version, or a provider task its request started that finished later, must still be taken.
+  expect(value.topics.map(t => t.topic)).toEqual(['episode:e', 'episode:e/sync']);
 });
 
 test('the end of the stream says what the view does next', () => {
@@ -75,13 +78,21 @@ test('the end of the stream says what the view does next', () => {
   expect(mapLive(feed, {type: 'change', data: '{not json'}).status).toBe('open');
 });
 
-test('the value stays small: the oldest topics go first', () => {
+test('the value stays small: the least recently changed topics go first, and what is shown is pulled again', () => {
   const feed = liveFeedState();
   openLive(feed, 'https://studio.example');
   mapLive(feed, hello(0));
   let value = mapLive(feed, change(1, [{topic: 'library'}]));
-  for (let i = 0; i < 100; i++) value = mapLive(feed, change(2 + i, [{topic: `provider-task:${i}`}]));
-  expect(value.topics.length).toBe(64);
-  expect(value.topics.some(t => t.topic === 'library')).toBe(false);
-  expect(value.topics.at(-1)?.topic).toBe('provider-task:99');
+  const resets = value.resets;
+  // One burst: the first change could be forgotten before any view saw it, so forgetting starts everything over.
+  value = mapLive(
+    feed,
+    change(2, [{topic: 'episode:e/notes'}, ...Array.from({length: 200}, (_, i) => ({topic: `provider-task:${i}`}))]),
+  );
+  expect(value.topics.length).toBe(128);
+  expect(value.topics.some(t => t.topic === 'library' || t.topic === 'episode:e/notes')).toBe(false);
+  expect(value.topics.at(-1)?.topic).toBe('provider-task:199');
+  expect(value.resets).toBe(resets + 1);
+  // Under the cap nothing is forgotten and nothing starts over.
+  expect(mapLive(feed, change(3, [{topic: 'provider-task:199'}])).resets).toBe(resets + 1);
 });

@@ -18,6 +18,10 @@ members Studio
     every(1000, runAutoSync)
   task pollAutoSync when canAutoSync and not liveUp key=project.src
     every(30000, runAutoSync)
+  // While the feed is open nothing polls, so a cycle that failed (the service was briefly unreachable) is tried again.
+  derive autoSyncFailed = match autoSynced { case some(r) => r.source == project.src and not r.ok, case none => false }
+  task retryAutoSync when canAutoSync and liveUp and autoSyncFailed key=project.src
+    every(30000, runAutoSync)
   action runAutoSync
     if canAutoSync and not pending(autoSynced) and not pending(syncChanged)
       autoSyncedKey = autoSyncEditKey
@@ -28,7 +32,7 @@ members Studio
         if r.source == project.src and r.action == "updated"
           refresh project
           refresh workspace
-        if r.source == project.src and r.action != "none"
+        if r.source == project.src and (r.action != "none" or top(nav).name == "sync")
           refresh syncStatus
         if r.source == project.src
           refresh syncEdits

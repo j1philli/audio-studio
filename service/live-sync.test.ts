@@ -206,3 +206,26 @@ test('a device that missed changes while disconnected gets them when it resumes;
     await f.close();
   }
 }, 30000);
+
+test('a live wake never stands in for sharing an edit this device has not got out yet', async () => {
+  const f = await fixture(),
+    server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: r => f.app.fetch(r)}),
+    endpoint = server.url.origin;
+  try {
+    const phone = await open(f, endpoint),
+      auto = (probe: boolean) => phone.call('autoSync', [f.source, endpoint, '', false, probe]);
+    expect(await auto(false)).toMatchObject({ok: true, action: 'none'});
+    // An edit whose own cycle has not run (or failed), then a wake for something else in the episode: the head has
+    // not moved, but the edit is shared all the same.
+    expect((await phone.call('setGain', [f.source, '1', 0.3])).ok).toBe(true);
+    expect(await auto(true)).toMatchObject({ok: true, action: 'shared'});
+    expect(f.versions()).toBe(2);
+    // With nothing left to share, the next wake is a read.
+    expect(await auto(true)).toMatchObject({ok: true, action: 'none'});
+    expect(f.versions()).toBe(2);
+  } finally {
+    server.stop(true);
+    f.app.live.close();
+    await f.close();
+  }
+}, 30000);

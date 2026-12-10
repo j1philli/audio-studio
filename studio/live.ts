@@ -31,8 +31,8 @@ export type LiveEvent = {
   message?: string;
 };
 
-/** Topics held in the value: far more than one screen follows; the oldest go first. */
-const KEPT = 64;
+/** Topics held in the value: far more than one screen follows; the least recently changed go first. */
+const KEPT = 128;
 
 export function liveFeedState() {
   return {service: '', cursor: '', tick: 0, resets: 0, topics: new Map<string, number>()};
@@ -77,8 +77,12 @@ export function mapLive(feed: LiveFeedState, event: LiveEvent): LiveFeed {
   if (event.type === 'hello') {
     // A first connection has nothing to replay: what is shown may be old, so it is pulled once. A resumed one
     // gets its replay (or a reset) next.
-    if (!feed.cursor) feed.resets++;
-    if (id) feed.cursor = id;
+    // The cursor moves only with what this device took: a resumed connection that ends before its replay asks
+    // again from the same place.
+    if (!feed.cursor) {
+      feed.resets++;
+      if (id) feed.cursor = id;
+    }
   } else if (event.type === 'reset') {
     feed.resets++;
     if (id) feed.cursor = id;
@@ -86,11 +90,18 @@ export function mapLive(feed: LiveFeedState, event: LiveEvent): LiveFeed {
     const changes = Array.isArray(message.changes) ? message.changes : [];
     for (const change of changes) {
       const topic = typeof change?.topic === 'string' ? change.topic : '';
-      if (!topic || (change.self === true && !topic.endsWith('/sync'))) continue;
+      // This device's own notes and listening spot are already here. Anything else it caused (a merged head, a
+      // provider task's later completion, which runs under the request that started it) is pulled as any change.
+      if (!topic || (change.self === true && (topic.endsWith('/notes') || topic.endsWith('/listening')))) continue;
       feed.topics.delete(topic);
       feed.topics.set(topic, ++feed.tick);
     }
-    while (feed.topics.size > KEPT) feed.topics.delete(feed.topics.keys().next().value!);
+    // Forgetting a topic could hide its change from a view that never saw it (a burst commits only its last value),
+    // so whatever is shown is pulled once more instead.
+    if (feed.topics.size > KEPT) {
+      while (feed.topics.size > KEPT) feed.topics.delete(feed.topics.keys().next().value!);
+      feed.resets++;
+    }
     if (id) feed.cursor = id;
   }
   return snapshot(feed, 'open');

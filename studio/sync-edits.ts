@@ -203,6 +203,8 @@ export async function refreshPendingEdits(
   source: string,
   http: SyncHttp,
   device: string,
+  /** Whether to apply the edits the live version already holds (a POST); a read-only live probe leaves them. */
+  tidy = true,
 ) {
   const episode = source.slice(8),
     response = await http(`/v1/sync/episodes/${episode}/pending`);
@@ -222,7 +224,7 @@ export async function refreshPendingEdits(
   let pending = pendingReply.parse(await answer(response));
   await nextTurn();
   const already = pending.groups.flatMap(g => g.items.filter(i => i.applies === 'already').map(i => i.version));
-  if (already.length) {
+  if (tidy && already.length) {
     try {
       await answer(
         await post(http, `/v1/sync/episodes/${episode}/apply`, {
