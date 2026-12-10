@@ -5,6 +5,7 @@ import fixture from './fixture.json';
 import {unpackDocument, type PackedDocument} from './document-codec';
 import {DEMO_SOURCE} from './demo';
 import {nextTurn} from './turns';
+import {stableJSON} from './stable-json';
 
 export type Bin = {id: number; start: number; end: number; path: string};
 export type Asset = {id: string; src: string; duration: number; bins: Bin[]; credit?: MusicCredit};
@@ -510,7 +511,8 @@ export function replaceTake(
   )
     throw new Error('The selected take has invalid audio bounds.');
   const existing = project.assets.find(a => a.id === asset.id);
-  if (existing && JSON.stringify(existing) !== JSON.stringify(asset))
+  // Key order is not identity: a stored take asset may list its fields in another order than the app builds them.
+  if (existing && stableJSON(existing) !== stableJSON(asset))
     throw new Error('An immutable take asset changed. Refresh before adopting it.');
   const delta = duration - (clip.end - clip.start);
   const segments = project.segments.map(s =>
