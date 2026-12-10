@@ -1174,6 +1174,8 @@ shape NotesPull
   ok: bool
   error: string
   changed: number
+  // The review queue's seq on this device after the pull (members-review-queue.contract keys the queue on it).
+  reviewSeq: number
 
 // A place in an episode another device reported (members-handoff.contract); `found` false when none is new.
 shape ListeningTake

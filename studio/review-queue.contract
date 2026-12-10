@@ -1,0 +1,98 @@
+// The review queue (docs/podbot-feedback-2026-11-19/review-queue/PLAN.md): the notes Pod Bot addressed, to hear
+// in place and mark Fixed or Needs work. The data is note-reviews.ts; the members are members-review-queue.contract.
+use PrimaryAction, SecondaryAction from "./roles.contract"
+use componentControl from "./format.contract"
+
+// One note in the queue. `state` is open | addressed | fixed | reopened.
+shape QueueItem
+  id: string
+  entityId: string
+  state: string
+  rev: number
+  kind: string
+  title: string
+  lineLabel: string
+  line: number
+  speaker: string
+  summary: string
+  reply: string
+  by: string
+  change: string
+  clipId: string
+  start: number
+  end: number
+  contextStart: number
+  contextEnd: number
+  located: bool
+  takeMissing: bool
+  referenceAvailable: bool
+  waitingToSend: bool
+
+// The open episode's queue. `available` is false until the service has sent any review state (an older service).
+shape ReviewQueue
+  source: string
+  seq: number
+  available: bool
+  toCheck: number
+  waiting: number
+  fixed: number
+  unsent: number
+  notice: string
+  items: QueueItem[]
+
+shape VerdictSend
+  ok: bool
+  error: string
+  sent: number
+
+fn queueState(state: string): string = state == "addressed" ? "To check" : state == "reopened" ? "Needs another pass" : state == "fixed" ? "Fixed" : "Waiting on Pod Bot"
+
+// A queue row: where (L6 · Maya), your note, what Pod Bot did, then Listen (Play the line in place, Before: what you
+// heard when you marked it) and the verdict. `full` rows (To check) carry the verdict buttons; the others are
+// compact: Play, and the one verdict that applies (Fixed for a note still waiting, Needs work for a fixed one).
+component QueueRow
+  props
+    controlsActive: bool
+    item: QueueItem
+    full: bool
+    playing: bool
+    busy: bool
+    play: action
+    before: action
+    judge: action
+    open: action
+  derive place = `${item.lineLabel != "" ? item.lineLabel : "No line"}${item.speaker != "" ? ` · ${item.speaker}` : ""}`
+  view
+    column gap=8 padding=(full ? "12px 16px" : "8px 16px") testId=componentControl(controlsActive, `queue-row-${item.id}`)
+      button appearance="none" press=open(item.id) display="flex" flex-direction="column" align-items="stretch" gap=3 min-height=44 color="-exact-label" text-align="start" aria-label=`${place}, ${queueState(item.state)}: ${item.title}` testId=componentControl(controlsActive, `queue-open-${item.id}`)
+        row gap=6 align-items="center"
+          text place font="-exact-footnote" font-variant-numeric="tabular-nums" color="-exact-secondary-label" flex=1 min-width=0
+          if not full
+            text queueState(item.state) font="-exact-footnote" color=(item.state == "reopened" ? "ink.warning" : item.state == "fixed" ? "-exact-system-green" : "-exact-secondary-label")
+        text item.title font=(full ? "-exact-headline" : "-exact-body")
+        if item.summary != "" and item.state != "open"
+          text `${item.by != "" ? `${item.by}` : "Done"}${item.change != "" ? ` · ${item.change}` : ""}: ${item.summary}` font="-exact-subheadline" color="-exact-secondary-label" testId=componentControl(controlsActive, `queue-summary-${item.id}`)
+        if item.reply != "" and item.state == "reopened"
+          text `You: ${item.reply}` font="-exact-subheadline" color="ink.warning"
+        if full and item.takeMissing
+          text "The new take hasn’t reached this device yet; Play may still be the old one." font="-exact-footnote" color="ink.warning" testId=componentControl(controlsActive, `queue-take-missing-${item.id}`)
+        if not item.located
+          text "This line isn’t in the episode now. Before plays what you heard." font="-exact-footnote" color="ink.warning"
+        if item.waitingToSend
+          text "Saved here; it reaches Pod Bot when the service can be reached." font="-exact-footnote" color="-exact-secondary-label" testId=componentControl(controlsActive, `queue-unsent-${item.id}`)
+      row gap=8 align-items="center" flex-wrap="wrap"
+        button press=play(item.clipId, item.start, item.end, item.contextStart, item.contextEnd) disabled=(not item.located) aria-pressed=playing class=(full ? PrimaryAction : SecondaryAction) aria-label=`Play ${place}` testId=componentControl(controlsActive, `queue-play-${item.id}`)
+          image (playing ? "symbol:waveform" : "symbol:play-fill")
+          text "Play"
+        if full and item.referenceAvailable
+          button press=before(item.id) class=SecondaryAction aria-label=`Play what you heard before, ${place}` testId=componentControl(controlsActive, `queue-before-${item.id}`)
+            image "symbol:sf/clock.arrow.circlepath"
+            text "Before"
+        view flex=1 min-width=0
+        if full or item.state == "fixed"
+          button press=judge(item.id, item.entityId, "reopened", item.rev, item.state, item.lineLabel) disabled=busy class=SecondaryAction aria-label=`Needs work: ${place}` testId=componentControl(controlsActive, `queue-reopen-${item.id}`)
+            text "Needs work"
+        if item.state != "fixed"
+          button press=judge(item.id, item.entityId, "fixed", item.rev, item.state, item.lineLabel) disabled=busy class=(full ? PrimaryAction : SecondaryAction) aria-label=`Fixed: ${place}` testId=componentControl(controlsActive, `queue-fixed-${item.id}`)
+            image "symbol:select"
+            text "Fixed"

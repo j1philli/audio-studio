@@ -5,6 +5,7 @@ use EmptyState from "exact:content"
 use EpisodeSections, ClipTools, RouteFooter, TransportFacts from "./workflow-ui.contract"
 use routeControl, episodeSectionFor, editorTransportRoute, episodeShellRoute, transportPresentation, keyboardTransportRoute, clipIdentity, navigationDisposition, needsRouteParent, markComposerRoute, providerTaskRoute, clipPaneRoute, settingsPushRoute, episodeSectionRoute, scorePaneRoute, episodeWorkspaceRoute, editorRoute from "./policy.contract"
 use ReviewNoteRow, AgentNoteRow, MarkComposer, ProposalCard, AssistantReply, ReviewLink, ChecklistRow, proposalState, changeCount from "./review-ui.contract"
+use QueueRow from "./review-queue.contract"
 use PrimaryAction, SecondaryAction, RowAction, GroupedCard, HostCard, CardInset, CardMacInset, CardFlush from "./roles.contract"
 use EmptyState, Badge from "exact:content"
 use clipMatches, markerNumber, commentValue, passageAt, stamp, clipSpan, waveAt, precise, taskName, clipFill, tenths, clipControl, componentControl, mcpSetupCommand, mcpAuthHeader, connectionAbilities, connectionExpiry, connectionLapsed, serviceAddress from "./format.contract"
@@ -347,6 +348,7 @@ component Studio
     historyContext = value
   members "./members-score.contract"
   members "./members-review.contract"
+  members "./members-review-queue.contract"
   members "./members-audition.contract"
   members "./members-timeline.contract"
   action setEndpoint(v: string)
@@ -646,8 +648,8 @@ component Studio
                     text "Edit"
                   button role="tab" aria-selected=(episodeSection == "produce") press=chooseEpisodeSection("produce") testId=routeControl(e.id, top(nav).id, "section-produce")
                     text "Produce"
-                  button role="tab" aria-selected=(episodeSection == "review") press=chooseEpisodeSection("review") testId=routeControl(e.id, top(nav).id, "section-review")
-                    text "Review"
+                  button role="tab" aria-selected=(episodeSection == "review") press=chooseEpisodeSection("review") aria-label=reviewTabAria testId=routeControl(e.id, top(nav).id, "section-review")
+                    text reviewTabLabel
                   button role="tab" aria-selected=(episodeSection == "agents") press=chooseEpisodeSection("agents") testId=routeControl(e.id, top(nav).id, "section-agents")
                     text "Agents"
               if episodeShellRoute(e.name, wide)
@@ -707,7 +709,7 @@ component Studio
               button press=menuConnection popovertarget=routeControl(e.id, top(nav).id, `episode-menu-${e.id}`) popovertargetaction="hide" testId=routeControl(e.id, top(nav).id, "menu-settings")
                 text "Settings…"
             if not headerSections and episodeShellRoute(e.name, wide)
-              EpisodeSections(controlsActive=(e.id == top(nav).id), selected=episodeSection, choose=chooseEpisodeSection, canUndo=workspace.canUndo, canRedo=workspace.canRedo, undo=undoEdit, redo=redoEdit, keys=(not textEditing and e.id == transportEntry))
+              EpisodeSections(controlsActive=(e.id == top(nav).id), selected=episodeSection, reviewLabel=reviewTabLabel, reviewAria=reviewTabAria, choose=chooseEpisodeSection, canUndo=workspace.canUndo, canRedo=workspace.canRedo, undo=undoEdit, redo=redoEdit, keys=(not textEditing and e.id == transportEntry))
             if e.name == "home" and autoCandidate.length > 0
               column padding=12 gap=6 background-color="studio.selection" testId=routeControl(e.id, top(nav).id, "approved-edit-banner")
                 text "Verified edit waiting" font="-exact-headline"
@@ -1304,6 +1306,58 @@ component Studio
                             text previewResult role="alert" color="ink.warning"
                           if saveError != ""
                             text saveError role="alert" color="ink.warning"
+                      // The review queue: what Pod Bot addressed, to hear in place and judge (members-review-queue.contract).
+                      if queueReady and (reviewQueue.toCheck > 0 or verdictNotice != "" or reviewQueue.notice != "")
+                        section class=(hostCards ? HostCard : GroupedCard) testId=routeControl(e.id, top(nav).id, "review-queue")
+                          header
+                            text "To check"
+                          if verdictNotice != ""
+                            column gap=8 padding="8px 16px" testId=routeControl(e.id, top(nav).id, "verdict-notice")
+                              row gap=8 align-items="center" flex-wrap="wrap"
+                                image (verdictKind == "fixed" ? "symbol:select" : "symbol:sf/arrow.uturn.backward") aria-hidden=true color=(verdictKind == "fixed" ? "-exact-system-green" : "ink.warning")
+                                text verdictNotice role="status" font="-exact-subheadline" flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "verdict-notice-text")
+                                if verdictEntity != ""
+                                  button press=undoVerdict disabled=pending(verdictGiven) min-height=44 testId=routeControl(e.id, top(nav).id, "verdict-undo")
+                                    text "Undo"
+                                if verdictKind == "reopened" and verdictEntity != "" and not verdictReplying
+                                  button press=openVerdictReply min-height=44 testId=routeControl(e.id, top(nav).id, "verdict-add-reply")
+                                    text "Say why"
+                                button press=dismissVerdictNotice aria-label="Dismiss" min-width=44 min-height=44 testId=routeControl(e.id, top(nav).id, "verdict-dismiss")
+                                  image "symbol:close" color="-exact-secondary-label"
+                              if verdictReplying
+                                textarea value=verdictReply input=editVerdictReply rows=2 field-sizing="content" max-height=132 maxlength=1000 placeholder="What still needs work?" aria-label="What still needs work" testId=routeControl(e.id, top(nav).id, "verdict-reply")
+                                button press=sendVerdictReply disabled=(verdictReply.trim() == "" or pending(verdictGiven)) class=SecondaryAction align-self="flex-start" testId=routeControl(e.id, top(nav).id, "verdict-reply-send")
+                                  text "Send to Pod Bot"
+                          if reviewQueue.notice != ""
+                            text reviewQueue.notice role="alert" color="ink.warning" padding="8px 16px" testId=routeControl(e.id, top(nav).id, "queue-notice")
+                          if verdictError != ""
+                            text verdictError role="alert" color="ink.warning" padding="8px 16px"
+                          if reviewQueue.toCheck == 0
+                            text "All checked. When Pod Bot fixes another note, it shows up here." font="-exact-subheadline" color="-exact-secondary-label" padding="8px 16px" testId=routeControl(e.id, top(nav).id, "queue-empty")
+                          for item in reviewQueue.items.filter(i => i.state == "addressed") key=item.id
+                            QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=true, playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
+                          if reviewQueue.toCheck > 0
+                            row gap=8 align-items="center" flex-wrap="wrap" padding="0 16px"
+                              text (queueContext ? "Play starts 2 s before the line and ends 1 s after." : "Play is the line alone.") font="-exact-footnote" color="-exact-secondary-label" flex=1 min-width=0
+                              button press=toggleQueueContext min-height=44 testId=routeControl(e.id, top(nav).id, "queue-context")
+                                text (queueContext ? "Line only" : "With context") font="-exact-footnote"
+                      if queueReady and reviewQueue.items.filter(i => i.state == "reopened").length > 0
+                        section class=(hostCards ? HostCard : GroupedCard) testId=routeControl(e.id, top(nav).id, "queue-reopened")
+                          header
+                            text "Back with Pod Bot"
+                          for item in reviewQueue.items.filter(i => i.state == "reopened") key=item.id
+                            QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=false, playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
+                          footer
+                            text "Notes you sent back. They return to To check when Pod Bot changes them again."
+                      if queueReady and reviewQueue.fixed > 0
+                        section class=(hostCards ? HostCard : GroupedCard) testId=routeControl(e.id, top(nav).id, "queue-fixed")
+                          button press=toggleFixedQueue aria-expanded=showFixedQueue min-height=44 padding="10px 16px" display="flex" flex-direction="row" align-items="center" gap=12 appearance="none" color="-exact-label" testId=routeControl(e.id, top(nav).id, "queue-fixed-toggle")
+                            image "symbol:select" aria-hidden=true color="-exact-system-green" width=24
+                            text `Fixed · ${reviewQueue.fixed}` font="-exact-body" flex=1 min-width=0 text-align="start"
+                            image (showFixedQueue ? "symbol:sf/chevron.down" : "symbol:forward-chevron") aria-hidden=true color="-exact-tertiary-label"
+                          if showFixedQueue
+                            for item in reviewQueue.items.filter(i => i.state == "fixed") key=item.id
+                              QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=false, playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
                       section class=(hostCards ? HostCard : GroupedCard)
                         header
                           text "Notes"

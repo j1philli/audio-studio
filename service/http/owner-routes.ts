@@ -344,10 +344,7 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
     route('owner', 'POST', pattern(`/v1/episodes/${ID}/note-reviews/verdict`), async ({req, params: [id], device}) => {
       const body = (await readJson(req)) as Record<string, unknown>;
       return json(
-        d.noteReviews.verdict(
-          {...body, episodeId: id},
-          device ? {kind: 'owner', device: device.id} : {kind: 'owner'},
-        ),
+        d.noteReviews.verdict({...body, episodeId: id}, device ? {kind: 'owner', device: device.id} : {kind: 'owner'}),
       );
     }),
     route('owner', 'GET', pattern(`/v1/episodes/${ID}/listening`), ({params: [id]}) => json(production.listening(id))),

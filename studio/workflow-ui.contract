@@ -12,6 +12,9 @@ shape WorkflowViewport
 component EpisodeSections
   props
     selected: string
+    // "Review · 3" while notes wait for you to check them (members-review-queue.contract).
+    reviewLabel: string
+    reviewAria: string
     choose: action
     controlsActive: bool
     canUndo: bool
@@ -29,7 +32,7 @@ component EpisodeSections
           option value="produce"
             text "Produce"
           option value="review"
-            text "Review"
+            text reviewLabel
           option value="agents"
             text "Agents"
       else
@@ -38,8 +41,8 @@ component EpisodeSections
             text "Edit"
           button role="tab" aria-selected=(selected == "produce") press=choose("produce") testId=componentControl(controlsActive,"section-produce")
             text "Produce"
-          button role="tab" aria-selected=(selected == "review") press=choose("review") testId=componentControl(controlsActive,"section-review")
-            text "Review"
+          button role="tab" aria-selected=(selected == "review") press=choose("review") aria-label=reviewAria testId=componentControl(controlsActive,"section-review")
+            text reviewLabel
           button role="tab" aria-selected=(selected == "agents") press=choose("agents") testId=componentControl(controlsActive,"section-agents")
             text "Agents"
       button press=undo disabled=(not canUndo) aria-label="Undo audio edit" aria-keyshortcuts=(keys ? "Meta+z" : "") min-width=40 min-height=44 flex-shrink=0 testId=componentControl(controlsActive,"undo") color="studio.ink"

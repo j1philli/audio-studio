@@ -21,9 +21,7 @@ import {noteSummary} from './note-summary';
 
 export const NOTE_REVIEW_STATES = ['open', 'addressed', 'fixed', 'reopened'] as const;
 export type NoteReviewState = (typeof NOTE_REVIEW_STATES)[number];
-export type NoteReviewActor =
-  | {kind: 'owner'; device?: string}
-  | {kind: 'agent'; id: string; label: string};
+export type NoteReviewActor = {kind: 'owner'; device?: string} | {kind: 'agent'; id: string; label: string};
 
 /** How many events of a note `list` returns (newest last); the service keeps them all. */
 const HISTORY = 20;
@@ -272,7 +270,9 @@ export class NoteReviews {
       added += result.changes;
     }
     const count = (
-      this.db.query('SELECT COUNT(*) AS n FROM note_review_links WHERE episode=? AND entity=?').get(episode, entity) as {
+      this.db
+        .query('SELECT COUNT(*) AS n FROM note_review_links WHERE episode=? AND entity=?')
+        .get(episode, entity) as {
         n: number;
       }
     ).n;
@@ -414,7 +414,10 @@ export class NoteReviews {
           code: 'note_review_changed',
           details: {entityId: v.entityId, rev: prior?.rev ?? 0, state: from},
         });
-      if ((v.verdict === 'reopened' && from === 'open') || (v.verdict === 'addressed' && from !== 'fixed' && from !== 'reopened'))
+      if (
+        (v.verdict === 'reopened' && from === 'open') ||
+        (v.verdict === 'addressed' && from !== 'fixed' && from !== 'reopened')
+      )
         throw new Conflict(
           v.verdict === 'reopened'
             ? 'Nothing was done for this note yet, so there is nothing to reopen.'
@@ -463,7 +466,9 @@ export class NoteReviews {
   private linksOf(episode: string) {
     const byEntity = new Map<string, LinkRow[]>();
     for (const l of this.db
-      .query('SELECT entity,kind,target,line,by_label,created FROM note_review_links WHERE episode=? ORDER BY created,rowid')
+      .query(
+        'SELECT entity,kind,target,line,by_label,created FROM note_review_links WHERE episode=? ORDER BY created,rowid',
+      )
       .all(episode) as LinkRow[]) {
       const list = byEntity.get(l.entity);
       if (list) list.push(l);

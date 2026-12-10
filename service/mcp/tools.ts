@@ -2315,9 +2315,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
 /** Review queue (docs/podbot-feedback-2026-11-19/review-queue/PLAN.md): the owner's notes as the agent's to-do list. */
 const reviewStates = z.enum(['open', 'addressed', 'fixed', 'reopened']);
 const reviewLink = z.discriminatedUnion('kind', [
-  z
-    .object({kind: z.literal('take'), takeId: uuid().describe('A take id (list_line_takes) or a line jobId.')})
-    .strict(),
+  z.object({kind: z.literal('take'), takeId: uuid().describe('A take id (list_line_takes) or a line jobId.')}).strict(),
   z
     .object({
       kind: z.literal('edit'),
@@ -2356,11 +2354,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
         .object({
           episodeId: uuid(),
           line: z.number().int().min(1).optional().describe('Only notes on this script line (L6 → 6).'),
-          lineId: z
-            .string()
-            .regex(/^\d+$/)
-            .optional()
-            .describe('The same as line, as a line id string ("6").'),
+          lineId: z.string().regex(/^\d+$/).optional().describe('The same as line, as a line id string ("6").'),
           states: z.array(reviewStates).min(1).max(4).optional().describe('e.g. ["open","reopened"]: your to-do.'),
           includeDeleted: z.boolean().default(false),
           includePraise: z.boolean().default(false),

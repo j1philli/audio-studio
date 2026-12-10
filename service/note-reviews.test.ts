@@ -374,9 +374,9 @@ test('idempotent writes: a replay returns the first reply, a reused key is refus
       status: 200,
       body: {...once.body, replayed: true},
     });
-    expect(
-      (await t.http(`/v1/episodes/${ep.id}/note-reviews/verdict`, {...v, verdict: 'reopened'})).body.code,
-    ).toBe('request_key_reused');
+    expect((await t.http(`/v1/episodes/${ep.id}/note-reviews/verdict`, {...v, verdict: 'reopened'})).body.code).toBe(
+      'request_key_reused',
+    );
   } finally {
     await t.close();
   }
@@ -401,9 +401,9 @@ test('links: takes and edits of this episode only; linking keeps the state and t
     expect((await link([{kind: 'edit', versionId: 'a'.repeat(64)}], 'l3')).structuredContent.code).toBe(
       'unknown_version',
     );
-    expect(
-      (await link([{kind: 'edit', versionId: version(t, elsewhere.id)}], 'l4')).structuredContent.code,
-    ).toBe('version_other_episode');
+    expect((await link([{kind: 'edit', versionId: version(t, elsewhere.id)}], 'l4')).structuredContent.code).toBe(
+      'version_other_episode',
+    );
     // A line's original generation is a take too (its jobId from get_episode).
     const original = crypto.randomUUID();
     t.app.store.db.query('INSERT INTO episode_lines VALUES (?,?,?)').run(ep.id, '2', original);
@@ -442,9 +442,8 @@ test('deleted notes, agent notes and other shows are refused; reading needs only
     const address = (p: AgentPrincipal, entityIds: string[], requestKey: string) =>
       t.call(p, 'address_review_note', {episodeId: ep.id, entityIds, summary: 'x', requestKey});
     expect((await address(podbot, [A], 'a1')).structuredContent.code).toBe('note_deleted');
-    const agentNote = (
-      await t.call(podbot, 'add_review_note', {episodeId: ep.id, at: 1, kind: 'fix', comment: 'Mine'})
-    ).structuredContent;
+    const agentNote = (await t.call(podbot, 'add_review_note', {episodeId: ep.id, at: 1, kind: 'fix', comment: 'Mine'}))
+      .structuredContent;
     expect((await address(podbot, [agentNote.id], 'a2')).structuredContent.code).toBe('note_not_found');
     expect((await address(reader, [A], 'a3')).structuredContent.code).toBe('forbidden');
     expect((await address(scoped, [A], 'a4')).structuredContent.code).toBe('out_of_scope');
