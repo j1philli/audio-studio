@@ -10323,7 +10323,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "number",
             },
           ],
-          "description": "MP3 constant bitrate in kbps. Default 192.",
+          "description": "MP3 constant bitrate in kbps. Default 320.",
         },
         "captions": {
           "description": "Also write captions.srt and captions.vtt (speaker voice spans) from the clean script text at each line’s placed time. Cues: at most two lines of 42 characters and 7 s, broken at sentences. Words are timed by the local line check (check_episode_lines) when the line was checked, else proportionally across the line.",

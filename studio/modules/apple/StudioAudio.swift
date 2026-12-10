@@ -186,9 +186,7 @@ final class StudioAudio: ExactModule {
                           let expected = request["duration"] as? Double, expected.isFinite, expected > 0, expected <= 7200 else { throw engine.fail("Invalid downloaded recording.") }
                     let file = try AVAudioFile(forReading: engine.resolve(path)), format = file.fileFormat
                     let duration = Double(file.length) / format.sampleRate
-                    guard format.sampleRate == 24000, format.channelCount == 1,
-                          format.streamDescription.pointee.mFormatID == kAudioFormatLinearPCM,
-                          format.streamDescription.pointee.mBitsPerChannel == 16,
+                    guard StudioAudioEngine.isVoiceLine(format),
                           duration.isFinite, duration > 0, duration <= 7200, abs(duration - expected) <= 0.05,
                           let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else { throw engine.fail("The downloaded audio does not match its duration or format.") }
                     try file.read(into: buffer, frameCount: AVAudioFrameCount(min(file.length, 4096)))

@@ -9,7 +9,11 @@ type Entry = {run: number; phase: OpenPhase; done: number; total: number; error:
 const opens = new WeakMap<Storage, Map<string, Entry>>();
 let runs = 0;
 
-/** A speech line is 24 kHz mono PCM16 WAV (service/media.ts): 48 000 bytes a second and its header. */
+/**
+ * A speech line's likely size, for progress and download batching only: sized as a 24 kHz mono PCM16 WAV
+ * (48 000 bytes a second and its header). Lines generated since DEV-48 may be 44.1 kHz (service/voice-format.ts);
+ * the estimate then runs short and the progress bar fills early, which is all it affects.
+ */
 export const speechBytes = (duration: number) => Math.round(Math.max(0, duration) * 48000) + 44;
 
 /**

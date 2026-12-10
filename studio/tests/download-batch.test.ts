@@ -2,8 +2,10 @@
 // another fails (a second call resumes), failures said as before, and the one-at-a-time path where
 // the module has no batch downloads.
 import {expect, spyOn, test} from 'bun:test';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {downloadAudioFiles, type SyncHttp} from '../sync-client';
-import {downloadRecordings} from '../recording-download';
+import {downloadRecordings, RECORDING_LIMIT} from '../recording-download';
 import {downloadBatches} from '../download-batch';
 
 const PART = 4 * 1024 * 1024,
@@ -347,10 +349,17 @@ test('a file the module says it wrote beyond its bound is refused', async () => 
   const later = native.later;
   native.later = async (request: any) => {
     const value = await later(request);
-    if (request.op === 'downloadFiles') for (const f of value.files) f.bytes = 400 * 1024 * 1024 + 1;
+    if (request.op === 'downloadFiles') for (const f of value.files) f.bytes = RECORDING_LIMIT + 1;
     return value;
   };
   await expect(
     downloadRecordings(m.storage, BASE, 'test-only', [{id: JOB(1), duration: 2}], native, () => {}),
   ).rejects.toThrow('The recording download is incomplete.');
+});
+
+test('the native batch download accepts files up to the app’s recording limit, and no more (DEV-48)', () => {
+  const swift = readFileSync(join(import.meta.dir, '../modules/apple/Downloads.swift'), 'utf8'),
+    bound = swift.match(/max > 0, max <= (\d+)\*1024\*1024/);
+  expect(bound).not.toBeNull();
+  expect(Number(bound![1]) * 1024 * 1024).toBe(RECORDING_LIMIT);
 });

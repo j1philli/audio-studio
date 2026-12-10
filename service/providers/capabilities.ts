@@ -1,4 +1,5 @@
 /** Public model controls. The execution validators remain authoritative. */
+import {VOICE_RATE} from '../voice-format';
 const string = (maxLength: number, minLength = 0) => ({type: 'string', minLength, maxLength});
 const object = (properties: Record<string, unknown>, required: string[]) => ({
   type: 'object',
@@ -52,7 +53,7 @@ export function capabilities(provider: 'openai' | 'xai') {
         model: provider === 'openai' ? 'gpt-realtime-2.1-mini' : 'xAI TTS',
         transport: provider === 'openai' ? 'Realtime WebSocket' : 'HTTP',
         inputSchema: speech,
-        output: 'Validated mono 24 kHz PCM WAV; native edits mix at 44.1 kHz stereo.',
+        output: `Validated mono ${VOICE_RATE / 1000} kHz PCM WAV; native edits mix at 44.1 kHz stereo.`,
       },
       {
         operation: 'transcription',

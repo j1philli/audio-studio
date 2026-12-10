@@ -70,7 +70,7 @@ final class StudioDownloads: NSObject, URLSessionDataDelegate {
                       path.range(of:"^/v1/(audio/[a-fA-F0-9-]{36}|sync/audio/[a-f0-9]{64}/parts/[0-9]{1,3})\\z",options:.regularExpression) != nil,
                       let to = file["to"] as? String,
                       to.range(of:"^app:/data/(download-[a-fA-F0-9-]{36}\\.part\\.wav|sync-transfers/download/[a-f0-9]{64}/[0-9]{1,3}\\.part)\\z",options:.regularExpression) != nil,
-                      seen.insert(to).inserted, let max = file["max"] as? Int, max > 0, max <= 400*1024*1024,
+                      seen.insert(to).inserted, let max = file["max"] as? Int, max > 0, max <= 700*1024*1024,
                       let url = URL(string:root+path) else { throw engine.fail("Invalid file to download.") }
                 let bytes = file["bytes"] as? Int, digest = file["sha256"] as? String
                 if let bytes, bytes <= 0 || bytes > max { throw engine.fail("Invalid file to download.") }

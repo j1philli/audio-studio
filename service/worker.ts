@@ -1,4 +1,4 @@
-import {rm, writeFile} from 'node:fs/promises';
+import {rename, rm, writeFile} from 'node:fs/promises';
 import {existsSync, renameSync, statSync} from 'node:fs';
 import {downloadMedia, processMedia} from './media';
 import {resolve} from 'node:path';
@@ -28,11 +28,23 @@ import {
   scrubKey,
 } from './fish-api';
 import {log, logFailure} from './log';
+import {VOICE_RATE} from './voice-format';
+/** DEV-48: settings key prefix for a job's stored voice rate (`Worker.voiceRate`). */
+export const VOICE_RATE_RECORD = 'job.voice-rate:';
+/** The rate every generated line was stored at before DEV-48. */
+const LEGACY_VOICE_RATE = 24000;
+/**
+ * DEV-48: settings key prefix marking a job whose line was stored before DEV-48 and is being repaired, so the
+ * repair rebuilds it exactly as it was made (its rate, and for a span retake its hard joins: `takes.ts`).
+ */
+export const LEGACY_LINE_RECORD = 'job.legacy-line:';
 export class Worker {
   busy = false;
   /** Called after a Fish job's audio is retained and settled (W12 line checks). Must not throw. */
   onSucceeded: ((id: string) => void) | null = null;
-  processAudio = (raw: string, wav: string) => processMedia(raw, wav, assets.audioMetadata);
+  /** `rate`: the line's stored sample rate (`voiceRate`); a test double may ignore it. */
+  processAudio = (raw: string, wav: string, rate?: number) =>
+    processMedia(raw, wav, assets.audioMetadata, rate ? {rate} : {});
   /**
    * Runs on a job's processed audio before it is published (W11: span retakes splice their span into
    * the take they patch). May rewrite `wav` and return new metadata and segment text.
@@ -160,10 +172,15 @@ export class Worker {
     if (this.isApiJob(job)) {
       // A failed API line was released (never synthesized, or refused): there is nothing paid to repair.
       if (job.status === 'failed') throw new Error('This line was not synthesized; retake it instead.');
-      if (!existsSync(resolve(this.store.dir, `${id}.download`)))
+      // DEV-48: a processed line keeps Fish's file as `<id>.original`; repair reprocesses it like a download.
+      const download = resolve(this.store.dir, `${id}.download`),
+        original = resolve(this.store.dir, `${id}.original`);
+      if (!existsSync(download) && existsSync(original)) renameSync(original, download);
+      if (!existsSync(download))
         throw new Error(
           'Fish’s audio for this line is not retained here. Restore it from the server backup; the line is not resent.',
         );
+      this.pinVoiceRate(job);
       this.update(id, 'downloading', {error: '', retry_count: 0, next_attempt: 0});
       return this.store.job(id);
     }
@@ -176,8 +193,12 @@ export class Worker {
       url = payload.audio_url || payload.audio?.audio_url;
     if (!job.task_id && (!url || new URL(url).protocol !== 'https:'))
       throw new Error('Restore this recording from its server backup; no recoverable provider address is retained.');
-    const raw = resolve(this.store.dir, `${id}.download`);
+    const raw = resolve(this.store.dir, `${id}.download`),
+      original = resolve(this.store.dir, `${id}.original`);
     if (existsSync(raw)) renameSync(raw, raw + '.rejected-' + crypto.randomUUID());
+    // DEV-48: a processed line kept Fish's file; it is reprocessed instead of fetched again.
+    if (existsSync(original)) renameSync(original, raw);
+    this.pinVoiceRate(job);
     this.update(id, job.task_id ? 'waiting' : 'downloading', {
       result: receipt,
       error: '',
@@ -186,6 +207,20 @@ export class Worker {
       poll_started: this.now(),
     });
     return this.store.job(id);
+  }
+  /**
+   * DEV-48: the sample rate a job's line is stored at, recorded when its audio is first processed, so a repair
+   * reproduces the line in its own format even after VOICE_RATE changes. Lines stored before DEV-48 have no
+   * record; a repair of one that had succeeded pins 24 kHz (`repairRetainedDownload`).
+   */
+  private voiceRate(id: string) {
+    return this.store.get<number>(VOICE_RATE_RECORD + id) ?? VOICE_RATE;
+  }
+  private pinVoiceRate(job: Job) {
+    if (job.status === 'succeeded' && this.store.get<number>(VOICE_RATE_RECORD + job.id) === undefined) {
+      this.record(VOICE_RATE_RECORD + job.id, LEGACY_VOICE_RATE);
+      this.record(LEGACY_LINE_RECORD + job.id, true);
+    }
   }
   private isApiJob(job: Job) {
     try {
@@ -345,7 +380,9 @@ export class Worker {
       staged = wav + '.worker-' + crypto.randomUUID() + '.wav';
     let finished: Awaited<ReturnType<typeof this.finishAudio>>;
     try {
-      finished = await this.finishAudio(job, staged, await this.processAudio(raw, staged));
+      const rate = this.voiceRate(job.id);
+      finished = await this.finishAudio(job, staged, await this.processAudio(raw, staged, rate));
+      this.record(VOICE_RATE_RECORD + job.id, rate);
       guard(() => renameSync(staged, wav));
     } catch (error) {
       await rm(staged, {force: true}).catch(() => {});
@@ -395,7 +432,16 @@ export class Worker {
       );
     }
     this.onSucceeded?.(job.id);
-    await rm(raw, {force: true}).catch(logFailure('Could not remove a processed download.', {task: job.id}));
+    await this.keepOriginal(raw, job.id);
+  }
+  /**
+   * DEV-48: the provider's own file is kept beside the processed line as `<id>.original` (any format Fish
+   * returned), so a line can be reprocessed or audited later without another request. Nothing reads it.
+   */
+  private async keepOriginal(raw: string, id: string) {
+    await rename(raw, resolve(this.store.dir, `${id}.original`)).catch(
+      logFailure('Could not keep a processed download as its original.', {task: id}),
+    );
   }
   tick(): Promise<void> {
     if (!this.inflight) {
@@ -504,8 +550,10 @@ export class Worker {
           }
           const wav = resolve(this.store.dir, `${job.id}.wav`);
           const staged = wav + '.worker-' + crypto.randomUUID() + '.wav';
-          const finished = await this.finishAudio(job, staged, await this.processAudio(raw, staged)),
+          const rate = this.voiceRate(job.id),
+            finished = await this.finishAudio(job, staged, await this.processAudio(raw, staged, rate)),
             metadata = finished.metadata;
+          this.record(VOICE_RATE_RECORD + job.id, rate);
           guard(() => renameSync(staged, wav));
           const args = JSON.parse(job.args);
           const project = {
@@ -527,7 +575,7 @@ export class Worker {
           this.update(job.id, 'succeeded', {result: {project}, retry_count: 0, next_attempt: 0});
           this.settle(job.id, result);
           this.onSucceeded?.(job.id);
-          await rm(raw, {force: true}).catch(logFailure('Could not remove a processed download.', {task: job.id}));
+          await this.keepOriginal(raw, job.id);
         } else if (payload.task_id)
           this.update(job.id, 'waiting', {
             task_id: String(payload.task_id),

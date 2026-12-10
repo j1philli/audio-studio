@@ -15,15 +15,19 @@ let report = unused.deletingPathExtension().appendingPathExtension("json")
 try Data("{}".utf8).write(to:report)
 try FileManager.default.setAttributes([.modificationDate:Date().addingTimeInterval(-172800)],ofItemAtPath:report.path)
 let active = try cacheFile("mixes",String(repeating:"b",count:64))
-let normalized = try cacheFile("normalized",engine.digest("assets/trial.wav"))
+let normalized = try cacheFile("normalized",String(engine.normalizedName("assets/trial.wav").dropLast(4)))
+// DEV-48: a conversion cached before the mastering converter has the old, unversioned name: never read again,
+// and pruned like any unused entry.
+let legacy = try cacheFile("normalized",engine.digest("assets/trial.wav"))
 let exported = try cacheFile("exports",String(repeating:"c",count:64))
 let source = directory.appendingPathComponent("original.wav");try Data([1,2,3]).write(to:source)
 let request:[String:Any] = ["limitBytes":64*1024*1024,"plans":[["clips":[["src":"assets/trial.wav"]]]],"protect":["app:/data/mixes/"+active.lastPathComponent]]
 let cache = StudioAudioCache(engine:engine),plan = try cache.inspect(request,prune:false)
-precondition((plan["canFree"] as! Int64) == 40*1024*1024+2)
+precondition((plan["canFree"] as! Int64) == 80*1024*1024+2)
 let result = try cache.inspect(request,prune:true)
-precondition((result["freed"] as! Int64) == 40*1024*1024+2)
+precondition((result["freed"] as! Int64) == 80*1024*1024+2)
 precondition(!FileManager.default.fileExists(atPath:unused.path))
+precondition(!FileManager.default.fileExists(atPath:legacy.path))
 precondition(!FileManager.default.fileExists(atPath:report.path))
 for url in [active,normalized,exported,source] { precondition(FileManager.default.fileExists(atPath:url.path)) }
 print("PASS: bounded cache pruning preserves active mixes, active conversions, exports and originals")

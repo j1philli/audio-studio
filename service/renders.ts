@@ -124,6 +124,8 @@ const LRA = 11;
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 export const BITRATES = [128, 160, 192, 256, 320] as const;
+/** The MP3 bitrate (kbps) of a render that names none (DEV-48: 320; 192 before). A request may still pick any of `BITRATES`. */
+export const DEFAULT_BITRATE = 320;
 export const renderRequest = z
   .object({
     episodeId: z.string().uuid().optional(),
@@ -141,7 +143,9 @@ export const renderRequest = z
       ])
       .default(false),
     sampleRate: z.union([z.literal(44100), z.literal(48000)]).default(44100),
-    bitrate: z.union([z.literal(128), z.literal(160), z.literal(192), z.literal(256), z.literal(320)]).default(192),
+    bitrate: z
+      .union([z.literal(128), z.literal(160), z.literal(192), z.literal(256), z.literal(320)])
+      .default(DEFAULT_BITRATE),
     /** Also list ad breaks as chapters (the old behaviour). Off: chapters come only from [CHAPTER] cues. */
     adBreakChapters: z.boolean().default(false),
     /** R4a: master gain (dB) added to the mix's own master for this render, before the guard and normalize. */
@@ -186,7 +190,19 @@ export const renderRequest = z
   .strict();
 export type RenderRequest = z.input<typeof renderRequest>;
 
-type ClipPlan = {name: string; start: number; end: number; title: string; fadeMs: number; format: 'mp3' | 'wav'};
+/**
+ * `bitrate`: an MP3 clip of a WAV render, encoded at the request's bitrate (DEV-48: part of the render's identity,
+ * so a changed default never serves clips cached at the old one). An MP3 render's clips use `options.bitrate`.
+ */
+type ClipPlan = {
+  name: string;
+  start: number;
+  end: number;
+  title: string;
+  fadeMs: number;
+  format: 'mp3' | 'wav';
+  bitrate?: number;
+};
 type VideoPlan = VideoLook & {artwork: {sha256: string; ext: string} | null; of: 'episode' | 'clips' | 'both'};
 /** Everything a render's assets need, frozen at request time (and hashed into its identity). */
 type AssetPlan = {
@@ -641,6 +657,7 @@ export class Renders {
           title,
           fadeMs: c.fadeMs,
           format: c.format ?? v.format,
+          ...(v.format === 'wav' && c.format === 'mp3' ? {bitrate: v.bitrate} : {}),
         };
       });
       if (total > RENDER_LIMITS.clipTotalSeconds)
@@ -1472,7 +1489,7 @@ export class Renders {
                 '-c:a',
                 'libmp3lame',
                 '-b:a',
-                `${bitrate ?? 192}k`,
+                `${clip.bitrate ?? bitrate ?? DEFAULT_BITRATE}k`,
                 '-id3v2_version',
                 '3',
                 '-write_xing',
@@ -1985,7 +2002,7 @@ export function renderTools(renders: Renders): ToolDefinition[] {
           bitrate: zv4
             .union([zv4.literal(128), zv4.literal(160), zv4.literal(192), zv4.literal(256), zv4.literal(320)])
             .optional()
-            .describe('MP3 constant bitrate in kbps. Default 192.'),
+            .describe(`MP3 constant bitrate in kbps. Default ${DEFAULT_BITRATE}.`),
           adBreakChapters: zv4
             .boolean()
             .optional()
