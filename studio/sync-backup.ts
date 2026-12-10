@@ -32,7 +32,18 @@ export async function readSyncBackup(storage: Storage, id: string, source: strin
     throw new Error('This local restore point does not match its saved identity.');
   return {document, review};
 }
-/** Drops a restore point's file once no list names it (automatic updates keep only the newest few). */
+/** Restore points an episode keeps (its sync state's `backups`), newest first. */
+export const KEPT_BACKUPS = 10;
+type RestorePoint = {id: string; label: string; revision: number};
+/**
+ * The episode's restore points with `entry` first, at most KEPT_BACKUPS: `kept` goes into the sync state, and each
+ * `dropped` file is removed (removeSyncBackup) once that state is committed.
+ */
+export function withRestorePoint(list: RestorePoint[] | undefined, entry: RestorePoint) {
+  const all = [entry, ...(list ?? []).filter(b => b.id !== entry.id)];
+  return {kept: all.slice(0, KEPT_BACKUPS), dropped: all.slice(KEPT_BACKUPS)};
+}
+/** Drops a restore point's file once no list names it. */
 export async function removeSyncBackup(storage: Storage, id: string) {
   await storage.fs.rm(path(id)).catch(() => {});
 }

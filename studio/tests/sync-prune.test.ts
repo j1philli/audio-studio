@@ -1,0 +1,251 @@
+import {test, expect} from 'bun:test';
+import type {Storage} from '../app.contract.d.ts';
+import {database, sql} from '../db';
+import {BRANCH_KEEP_MS, ORPHAN_BACKUP_MS, pruneSyncFiles} from '../sync-prune';
+import {KEPT_BACKUPS, withRestorePoint} from '../sync-backup';
+import {retentionPlan} from '../retention';
+import type {TakeCache, Candidate} from '../takes';
+import {cloudVersionHash} from '../sync-hash';
+import {makeProject, openDocument} from '../model';
+import {packDocument} from '../document-codec';
+import {emptyReview} from '../review';
+
+const DAY = 86_400_000,
+  NOW = 30 * DAY,
+  hex = (c: string) => c.repeat(64),
+  branch = (v: string) => `app:/data/sync-branch-${v}.json`,
+  backup = (id: string) => `app:/data/sync-backup-${id}.json`,
+  take = (n: number) => 'app:/data/00000000-0000-4000-8000-' + String(n).padStart(12, '0') + '.wav';
+
+function memory() {
+  const files = new Map<string, Uint8Array>(),
+    modified = new Map<string, number>(),
+    removed: string[] = [],
+    put = (p: string, v: unknown, at = 0) => {
+      files.set(p, new TextEncoder().encode(typeof v === 'string' ? v : JSON.stringify(v)));
+      modified.set(p, at);
+    },
+    stat = async (p: string) => {
+      if (!files.has(p)) throw Object.assign(new Error('Missing ' + p), {code: 'ENOENT'});
+      return {
+        size: files.get(p)!.length,
+        modifiedMs: modified.get(p) ?? 0,
+        isFile: true,
+        isDirectory: false,
+        isSymbolicLink: false,
+      };
+    },
+    clock = {now: NOW},
+    storage = {
+      fs: {
+        readFile: async (p: string) => {
+          const b = files.get(p);
+          if (!b) throw Object.assign(new Error('Missing ' + p), {code: 'ENOENT'});
+          return b.slice().buffer;
+        },
+        stat,
+        lstat: stat,
+        readdir: async (dir: string) => [
+          ...new Set(
+            [...files.keys()].filter(p => p.startsWith(dir + '/')).map(p => p.slice(dir.length + 1).split('/')[0]),
+          ),
+        ],
+        mkdir: async () => {},
+        atomicWriteFile: async (p: string, b: Uint8Array) => {
+          files.set(p, b.slice());
+          modified.set(p, clock.now);
+        },
+        flock: async () => ({unlock: async () => {}}),
+        rm: async (p: string) => {
+          if (!files.has(p)) throw Object.assign(new Error('Missing'), {code: 'ENOENT'});
+          files.delete(p);
+          removed.push(p);
+        },
+      },
+    } as unknown as Storage;
+  return {files, modified, removed, put, storage, clock};
+}
+
+/**
+ * One episode as the phone had it: a sync state in the database, a legacy state file, an open comparison and cloud
+ * audition, edit history in a state row, and branch copies and restore points, each naming a downloaded take.
+ */
+async function phone() {
+  const m = memory(),
+    db = await database(m.storage);
+  await db.transaction([
+    sql(
+      'INSERT INTO sync_state(path, body) VALUES (?, ?)',
+      'app:/data/sync-' + hex('0') + '.json',
+      JSON.stringify({
+        format: 1,
+        source: 'episode:one',
+        base: hex('a'),
+        head: hex('b'),
+        mergeParents: [hex('c')],
+        pending: {base: hex('d'), parents: [hex('e')]},
+        arrival: {version: hex('f')},
+        // History rows alone do not keep a copy: an online comparison fetches it again.
+        items: [{version: hex('9')}],
+        backups: [{id: hex('1'), label: 'Before update', revision: 3}],
+      }),
+    ),
+    sql(
+      'INSERT INTO state_files(path, body) VALUES (?, ?)',
+      'app:/data/sync-edits-' + hex('0') + '.json',
+      JSON.stringify({edits: [{version: hex('5')}]}),
+    ),
+  ]);
+  // A state a build before the database left, for an episode with no row.
+  m.put('app:/data/sync-' + hex('2') + '.json', {
+    source: 'episode:two',
+    base: null,
+    head: hex('6'),
+    items: [{version: hex('8')}],
+    backups: [{id: hex('3')}],
+  });
+  m.put('app:/data/sync-compare-' + hex('0') + '.json', {version: hex('7'), base: hex('4')});
+  m.put('app:/data/sync-audition-episode%3Aone.json', {source: 'episode:one', version: '0123'.repeat(16)});
+  m.put('app:/data/sync-recordings.json', {recordings: []});
+  const old = 0;
+  let n = 1;
+  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '5', '6', '7', '4']) m.put(branch(hex(v)), {take: take(n++)}, old);
+  m.put(branch('0123'.repeat(16)), {take: take(n++)}, old);
+  // Unneeded: old and named by nothing but history rows. Kept: one written six days ago, one a caller is using.
+  m.put(branch(hex('9')), {take: take(20)}, old);
+  m.put(branch(hex('8')), {take: take(21)}, old);
+  m.put(branch('ab'.repeat(32)), {take: take(22)}, NOW - BRANCH_KEEP_MS + DAY);
+  m.put(branch('cd'.repeat(32)), {take: take(23)}, old);
+  // Restore points: listed by the database row, listed by the legacy file, unlisted and old, unlisted and new.
+  m.put(backup(hex('1')), {take: take(30)}, old);
+  m.put(backup(hex('3')), {take: take(31)}, old);
+  m.put(backup('ef'.repeat(32)), {take: take(32)}, old);
+  m.put(backup('fe'.repeat(32)), {take: take(33)}, NOW - ORPHAN_BACKUP_MS + 60_000);
+  // Original recordings and downloaded takes.
+  m.put('app:/data/recordings/original.wav', 'RIFF', old);
+  for (let t = 1; t <= 40; t++) m.put(take(t), 'RIFF', old);
+  return m;
+}
+
+test('only unneeded branch copies and unlisted old restore points are removed', async () => {
+  const m = await phone(),
+    result = await pruneSyncFiles(m.storage, NOW, ['cd'.repeat(32)]);
+  expect(result.removed.sort()).toEqual(
+    [`sync-backup-${'ef'.repeat(32)}.json`, `sync-branch-${hex('8')}.json`, `sync-branch-${hex('9')}.json`].sort(),
+  );
+  expect(m.removed.every(p => /^app:\/data\/sync-(branch|backup)-[a-f0-9]{64}\.json$/.test(p))).toBe(true);
+  expect(m.files.has('app:/data/recordings/original.wav')).toBe(true);
+  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '5', '6', '7', '4']) expect(m.files.has(branch(hex(v)))).toBe(true);
+  expect(m.files.has(branch('0123'.repeat(16)))).toBe(true);
+  expect(m.files.has(branch('ab'.repeat(32)))).toBe(true);
+  expect(m.files.has(branch('cd'.repeat(32)))).toBe(true);
+  for (const id of [hex('1'), hex('3'), 'fe'.repeat(32)]) expect(m.files.has(backup(id))).toBe(true);
+  // Run again a week later: the copy in use then is no longer named, and is the only one to go.
+  expect((await pruneSyncFiles(m.storage, NOW + BRANCH_KEEP_MS)).removed.sort()).toEqual(
+    [
+      `sync-branch-${'ab'.repeat(32)}.json`,
+      `sync-branch-${'cd'.repeat(32)}.json`,
+      `sync-backup-${'fe'.repeat(32)}.json`,
+    ].sort(),
+  );
+});
+
+test('takes named by kept sync files stay protected from download cleanup; no recording is ever removed', async () => {
+  const m = await phone();
+  await pruneSyncFiles(m.storage, NOW, ['cd'.repeat(32)]);
+  const candidate = (n: number): Candidate => ({
+      id: String(n),
+      text: 'Take ' + n,
+      direction: '',
+      created: n,
+      status: 'succeeded',
+      error: '',
+      reserved: 0,
+      duration: 1,
+      adopted: false,
+      original: false,
+      sourceStart: 0,
+      sourceEnd: 1,
+      asset: {id: String(n), src: take(n), duration: 1, bins: []},
+    }),
+    numbers = Array.from({length: 40}, (_, i) => i + 1),
+    cache: TakeCache = {nextRequest: 1, entries: {one: {audioRevision: 0, total: 40, takes: numbers.map(candidate)}}},
+    plan = await retentionPlan(m.storage, cache, 1, NOW),
+    freed = new Set(plan.files.map(f => Number(f.id)));
+  // Named by kept branch copies (state, comparison, audition, edit history, recent, in use) and listed backups.
+  for (const n of [...Array.from({length: 11}, (_, i) => i + 1), 22, 23, 30, 31, 33]) expect(freed.has(n)).toBe(false);
+  // Named only by the removed copies, the history-only branches and the unlisted restore point.
+  for (const n of [20, 21, 32]) expect(freed.has(n)).toBe(true);
+  expect(m.removed.some(p => p.endsWith('.wav'))).toBe(false);
+});
+
+test('an unreadable sync state stops the sweep before anything is removed', async () => {
+  const m = await phone();
+  m.put('app:/data/sync-' + hex('7') + '.json', '{broken');
+  await expect(pruneSyncFiles(m.storage, NOW)).rejects.toThrow();
+  expect(m.removed).toEqual([]);
+  const db = await database(m.storage);
+  await db.transaction([sql('DELETE FROM sync_state')]);
+  m.files.delete('app:/data/sync-' + hex('7') + '.json');
+  await db.transaction([sql('INSERT INTO sync_state(path, body) VALUES (?, ?)', 'x', 'not json')]);
+  await expect(pruneSyncFiles(m.storage, NOW)).rejects.toThrow();
+  expect(m.removed).toEqual([]);
+});
+
+test('caching a branch tidies old unneeded copies, at most every six hours', async () => {
+  const {cacheCloudBranch} = await import('../sync-client'),
+    m = memory();
+  await database(m.storage);
+  const episode = crypto.randomUUID(),
+    p = {...makeProject(), src: 'episode:' + episode},
+    metadata = (label: string) => ({
+      episode,
+      device: crypto.randomUUID(),
+      base: null,
+      parents: [],
+      label,
+      created: 1,
+      snapshot: {
+        format: 1,
+        document: packDocument(openDocument(p)),
+        review: emptyReview(),
+        media: [{src: 'assets/trial.wav', hash: 'a'.repeat(64), duration: p.assets[0].duration, bytes: 100}],
+      },
+    }),
+    cache = async (label: string) => {
+      const value = metadata(label),
+        version = await cloudVersionHash(value);
+      await cacheCloudBranch(m.storage, {...value, version}, version, p.src);
+      return version;
+    };
+  m.put(branch(hex('9')), {}, 0);
+  m.put(backup(hex('9')), {}, 0);
+  const first = await cache('First');
+  expect(m.files.has(branch(hex('9')))).toBe(false);
+  expect(m.files.has(backup(hex('9')))).toBe(false);
+  expect(m.files.has(branch(first))).toBe(true);
+  m.put(branch(hex('8')), {}, 0);
+  m.clock.now = NOW + 3_600_000;
+  await cache('Second');
+  expect(m.files.has(branch(hex('8')))).toBe(true);
+  m.clock.now = NOW + 7 * 3_600_000;
+  const third = await cache('Third');
+  expect(m.files.has(branch(hex('8')))).toBe(false);
+  expect(m.files.has(branch(first))).toBe(true);
+  expect(m.files.has(branch(third))).toBe(true);
+});
+
+test('an episode keeps at most ten restore points, newest first, a repeat moving to the front', () => {
+  const point = (n: number) => ({id: String(n).padStart(64, '0'), label: 'Before ' + n, revision: n}),
+    list = Array.from({length: 12}, (_, i) => point(i + 1)),
+    next = withRestorePoint(list, point(99));
+  expect(KEPT_BACKUPS).toBe(10);
+  expect(next.kept).toHaveLength(10);
+  expect(next.kept[0]).toEqual(point(99));
+  expect(next.kept.slice(1).map(b => b.revision)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  expect(next.dropped.map(b => b.revision)).toEqual([10, 11, 12]);
+  const again = withRestorePoint(next.kept, point(5));
+  expect(again.kept.map(b => b.revision)).toEqual([5, 99, 1, 2, 3, 4, 6, 7, 8, 9]);
+  expect(again.dropped).toEqual([]);
+  expect(withRestorePoint(undefined, point(1))).toEqual({kept: [point(1)], dropped: []});
+});

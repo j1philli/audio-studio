@@ -238,6 +238,42 @@ test(
     }),
   20000,
 );
+test(
+  'restoring again and again keeps ten restore points, and their files, per episode',
+  async () =>
+    fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
+      const action = (kind: string, version = '', fingerprint = '') =>
+          invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]),
+        backupFiles = () => [...m.files.keys()].filter((k: string) => k.startsWith('app:/data/sync-backup-'));
+      await action('refresh');
+      await invoke('setGain', [source, '1', 0.9]);
+      const remote = commit(doc, editGain(p, '2', 0.6), 'Remote level'),
+        branch = app.sync.publish(
+          {
+            episode: ep.id,
+            device: crypto.randomUUID(),
+            requestKey: 'cap',
+            base: seed.version,
+            snapshot: snapshot(remote),
+          },
+          false,
+        );
+      await action('compare', branch.version);
+      let view = await invoke('syncStatus', [source, endpoint]);
+      expect((await action('adopt-cloud', branch.version, view.fingerprint)).ok).toBe(true);
+      for (let i = 0; i < 11; i++) {
+        view = await invoke('syncStatus', [source, endpoint]);
+        expect((await action('restore-local', view.backups[0].id)).ok).toBe(true);
+      }
+      view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.backups).toHaveLength(10);
+      expect(new Set(view.backups.map((b: any) => b.id)).size).toBe(10);
+      expect(backupFiles().sort()).toEqual(
+        view.backups.map((b: any) => 'app:/data/sync-backup-' + b.id + '.json').sort(),
+      );
+    }),
+  60000,
+);
 test('one Send with equal original revision numbers retains both heard plans through uncertain delivery and archive reopen', async () => {
   const m = memory(),
     source = 'episode:' + crypto.randomUUID(),

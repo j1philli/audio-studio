@@ -15,6 +15,7 @@ import {sha256Hex} from './hash';
 import {downloadBatch, downloadBatches, transferFailure, type BatchFile, type DirectSource} from './download-batch';
 import {gate, inOrder, withGate} from './gates';
 import {database, rows, sql} from './db';
+import {pruneSyncFiles} from './sync-prune';
 const digest = sha256Hex;
 const hash = z.string().regex(/^[a-f0-9]{64}$/),
   id = z.string().uuid(),
@@ -314,7 +315,25 @@ export async function cacheCloudBranch(storage: Storage, value: unknown, version
   const bytes = encoder.encode(JSON.stringify(metadata));
   await yieldArchive();
   await storage.fs.atomicWriteFile(branchPath(version), bytes);
-  return rememberBranch(await bytesHashAsync(bytes), metadata);
+  const remembered = rememberBranch(await bytesHashAsync(bytes), metadata);
+  await tidySyncFiles(storage, version);
+  return remembered;
+}
+const tidied = new WeakMap<Storage, number>(),
+  TIDY_EVERY_MS = 6 * 3_600_000;
+/**
+ * At most every six hours, after a branch copy is written, drops the branch copies and restore points no one needs
+ * (sync-prune.ts has the rule). The copy just written gives the time, on the same clock as the files it judges. It
+ * is upkeep: a failure leaves every file in place and never fails the caller.
+ */
+async function tidySyncFiles(storage: Storage, written: string) {
+  try {
+    const now = (await storage.fs.stat(branchPath(written))).modifiedMs,
+      last = tidied.get(storage);
+    if (!Number.isFinite(now) || (last !== undefined && Math.abs(now - last) < TIDY_EVERY_MS)) return;
+    tidied.set(storage, now);
+    await pruneSyncFiles(storage, now, [written, ...branchCache.keys()]);
+  } catch {}
 }
 export async function readCloudBranch(storage: Storage, version: string, source: string) {
   const bytes = new Uint8Array(await storage.fs.readFile(branchPath(version))),

@@ -41,7 +41,7 @@ import {readReview, reviewDocument} from './app-review';
 import {archiveForSync, unpackDocumentForEditingAsync} from './document-codec';
 import {prepareDocumentSave} from './document-save';
 import {applySync} from './sync-apply';
-import {readSyncBackup, writeSyncBackup} from './sync-backup';
+import {readSyncBackup, removeSyncBackup, withRestorePoint, writeSyncBackup} from './sync-backup';
 import {importBranchHistoryAsync} from './sync-history';
 import {adoptCastSync, castSyncChoice, castSyncStatus} from './cast-sync';
 import {serviceBase} from './service-url';
@@ -329,12 +329,13 @@ export const syncSources = {
               ),
               all = await reviewDocument(storage);
             all.projects[source] = imported.review;
-            const sync = {
-              ...state,
-              backups: [before, ...(state.backups ?? []).filter(b => b.id !== before.id)],
-              shared: '',
-              progress: 'Restore point adopted locally · share when ready',
-            };
+            const backups = withRestorePoint(state.backups, before),
+              sync = {
+                ...state,
+                backups: backups.kept,
+                shared: '',
+                progress: 'Restore point adopted locally · share when ready',
+              };
             if (native?.available) {
               const parked = await native.later({op: 'live', command: 'pause', source});
               if (parked.ok !== true) throw new Error('Pause playback before restoring.');
@@ -343,6 +344,7 @@ export const syncSources = {
               documentChanged(storage),
             );
             installDocument(storage, saved.document);
+            for (const dropped of backups.dropped) await removeSyncBackup(storage, dropped.id);
             return {source, ok: true, error: ''};
           });
         } finally {
@@ -385,10 +387,11 @@ export const syncSources = {
             const saved = await prepareDocumentSave(next),
               all = await reviewDocument(storage);
             all.projects[source] = imported.review;
-            const before = await writeSyncBackup(storage, document, review, state.device);
+            const before = await writeSyncBackup(storage, document, review, state.device),
+              backups = withRestorePoint(state.backups, before);
             const sync = {
               ...state,
-              backups: [before, ...(state.backups ?? []).filter(b => b.id !== before.id)],
+              backups: backups.kept,
               base: comparison.comparison.publicationBase,
               mergeParents: mergeAncestry(state, version, comparison.comparison.publicationBase),
               shared: '',
@@ -403,6 +406,7 @@ export const syncSources = {
               documentChanged(storage),
             );
             installDocument(storage, saved.document);
+            for (const dropped of backups.dropped) await removeSyncBackup(storage, dropped.id);
             return {source, ok: true, error: ''};
           });
         } finally {
@@ -459,7 +463,10 @@ export const syncSources = {
         const state = await readSync(storage, service, source),
           chosen = version || state.head;
         if (!chosen) throw new Error('Choose a cloud branch first.');
-        const branch = await readCloudBranch(storage, chosen, source);
+        // An older version's copy may have been tidied away (sync-prune.ts): the service still has it.
+        const branch = await readCloudBranch(storage, chosen, source).catch(() =>
+          fetchSyncBranch(storage, source, chosen, connection.http),
+        );
         for (const media of branch.snapshot.media) {
           const r = await connection.http('/v1/sync/audio/' + media.hash + '/repair', {method: 'POST'});
           if (!r.ok)
