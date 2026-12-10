@@ -458,7 +458,7 @@ test('show-wide stale pronunciation scans leave archived episodes out; one named
 test('v14 survives a rollback window: user_version lowered to 13 and migrated again keeps every archive', () => {
   const db = new Database(':memory:');
   try {
-    expect(migrate(db)).toBe(15);
+    expect(migrate(db)).toBe(16);
     db.exec(
       "CREATE TABLE IF NOT EXISTS episodes(id TEXT PRIMARY KEY,request_key TEXT UNIQUE NOT NULL,data TEXT NOT NULL);INSERT INTO episodes VALUES ('e1','k1','{\"title\":\"Old\"}')",
     );
@@ -467,7 +467,7 @@ test('v14 survives a rollback window: user_version lowered to 13 and migrated ag
     // rollback.py --schema 13, then the 0.17.1 image (which ignores the table), then 0.18 again.
     db.exec('PRAGMA user_version=13');
     expect(schemaVersion(db)).toBe(13);
-    expect(migrate(db)).toBe(15);
+    expect(migrate(db)).toBe(16);
     expect(archives.state('e1')).toMatchObject({actor: 'owner', label: 'Owner'});
     // Work started during the rollback window does not block unarchiving.
     expect(archives.unarchive('e1', {owner: true}).changed).toBe(true);

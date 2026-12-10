@@ -20,6 +20,7 @@ import {refuse} from './reply';
 import {gate} from './gates';
 import {onStoreChanged} from './store-events';
 import {loadReviews, persistReview} from './review-store';
+import {reviewSeq, takeReviews} from './note-reviews';
 type ReviewFile = {projects: Record<string, Review>};
 /**
  * Every episode's notes as this module last wrote or read them, per storage: a read answers from memory, a write
@@ -416,7 +417,11 @@ export function mergeCloudNotes(review: Review, notes: CloudNote[], seq: number,
     ],
   });
 }
-/** Brings in the episode's notes from the cloud (made or changed on other devices). */
+/**
+ * Brings in the episode's notes from the cloud (made or changed on other devices), and the review queue's states
+ * that ride along (note-reviews.ts). `reviewSeq` is this device's review seq after the pull, on every path, so the
+ * queue (keyed on it) is read again only when a state changed.
+ */
 export async function pullNotes(
   storage: Storage,
   source: string,
@@ -425,16 +430,21 @@ export async function pullNotes(
   store: SecretStore,
   now: number,
 ) {
-  if (!source.startsWith('episode:')) return {ok: true, error: '', changed: 0};
+  if (!source.startsWith('episode:')) return {ok: true, error: '', changed: 0, reviewSeq: 0};
+  let seen = 0;
   try {
     const connection = await reviewConnection(endpoint, token, store),
       reply = (await api(connection.base, `/v1/episodes/${source.slice(8)}/notes`, connection.credential, store)) as {
         notes: CloudNote[];
         seq: number;
+        reviews?: unknown;
+        reviewSeq?: unknown;
       };
+    // The review states never hold up the notes: a failure here leaves the queue as it was.
+    seen = await takeReviews(storage, source, reply).catch(() => reviewSeq(storage, source).catch(() => 0));
     // Most polls find nothing new: decide that before taking the review lock.
     if (!mergeCloudNotes(await readReview(storage, source), reply.notes, reply.seq, now))
-      return {ok: true, error: '', changed: 0};
+      return {ok: true, error: '', changed: 0, reviewSeq: seen};
     let changed = 0;
     await withNotes(storage, async () => {
       assertSource(await read(storage), source);
@@ -445,8 +455,8 @@ export async function pullNotes(
         return merged;
       });
     });
-    return {ok: true, error: '', changed};
+    return {ok: true, error: '', changed, reviewSeq: seen};
   } catch (e) {
-    return {...refuse(e), changed: 0};
+    return {...refuse(e), changed: 0, reviewSeq: seen || (await reviewSeq(storage, source).catch(() => 0))};
   }
 }

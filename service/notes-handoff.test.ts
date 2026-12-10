@@ -55,18 +55,18 @@ test('notes made, edited and deleted on one device appear on the other, with one
     await phone.call('setMarkerComment', [phone.source, '1', 'Nissa’s last name is wrong', 1]);
     expect((await phone.sync()).ok).toBe(true);
 
-    expect(await mac.pull()).toEqual({ok: true, error: '', changed: 1});
+    expect(await mac.pull()).toEqual({ok: true, error: '', changed: 1, reviewSeq: 0});
     expect(await mac.notes()).toEqual([['Nissa’s last name is wrong', 'fix', 2]]);
     // Taken notes count as synced: nothing goes back, and a second pull changes nothing.
     expect(await mac.unsent()).toBe(0);
-    expect(await mac.pull()).toEqual({ok: true, error: '', changed: 0});
+    expect(await mac.pull()).toEqual({ok: true, error: '', changed: 0, reviewSeq: 0});
 
     // The Mac edits the phone's note: the service keeps one row, and the phone takes the edit.
     await mac.call('setMarkerComment', [mac.source, '1', 'Nissa Revane, not Nissa Ravine', 2]);
     expect((await mac.sync()).ok).toBe(true);
     let rows = fixture.app.production.episodeNotes(fixture.ep.id).notes;
     expect(rows.map(n => [n.comment, n.version])).toEqual([['Nissa Revane, not Nissa Ravine', 3]]);
-    expect(await phone.pull()).toEqual({ok: true, error: '', changed: 1});
+    expect(await phone.pull()).toEqual({ok: true, error: '', changed: 1, reviewSeq: 0});
     expect(await phone.notes()).toEqual([['Nissa Revane, not Nissa Ravine', 'fix', 3]]);
     expect(await phone.unsent()).toBe(0);
 

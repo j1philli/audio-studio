@@ -157,7 +157,173 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Put a succeeded take on its line in the live episode (DEV-44: what every device plays, at once), without generating or spending anything. The take replaces the line’s clip in the live timeline and what follows moves with it, exactly as adopting a take in the app does; ad breaks and chapters follow their lines. Pass lineId and takeId for one line, or adoptions [{lineId, takeId, expectedTakeId?}] (up to 100) to adopt a batch as one live version and one history entry. The owner and agent credentials with the generate scope (within their shows) may call it; it is reversible: adopt the original or any other succeeded take, or revert it (revert_sync_change). Each adoption is recorded in get_agent_activity (kind take_adopted). Refusals change nothing: line_not_in_live (the line was removed from live), line_split (undo the split first), take_changed (expectedTakeId is not the take the line plays now). An episode with no live version yet (failed or held lines) adopts in production only (liveVersion null); then call resume_episode to continue held lines. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned). expectedAudioRevision is deprecated and ignored.",
+    "description": "Mark the owner’s notes addressed after you changed what they asked about, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. Works from any state: addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, praise (kind keep), or changed since its expectedSeqs, nothing changes (codes note_not_found, note_deleted, praise_note, note_review_changed with the current seq, state and ownerReply). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entityIds": {
+          "items": {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string",
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "expectedSeqs": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer",
+          },
+          "description": "Per entityId, the seq list_review_notes gave (0 for a note never reviewed); refused if the note changed since, including the owner’s verdict.",
+          "type": "object",
+        },
+        "links": {
+          "default": [],
+          "items": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "take",
+                    "type": "string",
+                  },
+                  "takeId": {
+                    "description": "A take id (list_line_takes) or a line jobId.",
+                    "format": "uuid",
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "takeId",
+                ],
+                "type": "object",
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "edit",
+                    "type": "string",
+                  },
+                  "versionId": {
+                    "description": "The version your change landed: liveVersion from propose_sync_edits, adopt_line_take or restore_episode_version, or version from revert_sync_change.",
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "versionId",
+                ],
+                "type": "object",
+              },
+            ],
+          },
+          "maxItems": 20,
+          "type": "array",
+        },
+        "requestKey": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "summary": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+        "entityIds",
+        "summary",
+        "requestKey",
+      ],
+      "type": "object",
+    },
+    "name": "address_review_note",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "episodeId": {
+              "type": "string",
+            },
+            "notes": {
+              "items": {
+                "properties": {
+                  "changed": {
+                    "description": "False when the note already was in this state with this content.",
+                    "type": "boolean",
+                  },
+                  "entityId": {
+                    "type": "string",
+                  },
+                  "rev": {
+                    "type": "integer",
+                  },
+                  "seq": {
+                    "description": "The note’s last change, as list_review_notes gives it.",
+                    "type": "integer",
+                  },
+                  "state": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "entityId",
+                  "state",
+                  "rev",
+                  "seq",
+                  "changed",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "replayed": {
+              "type": "boolean",
+            },
+          },
+          "required": [
+            "episodeId",
+            "notes",
+            "replayed",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+    },
+    "description": "Put a succeeded take on its line in the live episode (DEV-44: what every device plays, at once), without generating or spending anything. The take replaces the line’s clip in the live timeline and what follows moves with it, exactly as adopting a take in the app does; ad breaks and chapters follow their lines. Pass lineId and takeId for one line, or adoptions [{lineId, takeId, expectedTakeId?}] (up to 100) to adopt a batch as one live version and one history entry. The owner and agent credentials with the generate scope (within their shows) may call it; it is reversible: adopt the original or any other succeeded take, or revert it (revert_sync_change). Each adoption is recorded in get_agent_activity (kind take_adopted). Refusals change nothing: line_not_in_live (the line was removed from live), line_split (undo the split first), take_changed (expectedTakeId is not the take the line plays now). An episode with no live version yet (failed or held lines) adopts in production only (liveVersion null); then call resume_episode to continue held lines. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned). expectedAudioRevision is deprecated and ignored. It does not update the owner’s review notes: when the adoption answers one, call address_review_note with the take id or the returned liveVersion.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5198,6 +5364,155 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
   },
   {
     "annotations": {
+      "idempotentHint": true,
+    },
+    "description": "Link takes or edits you made to one of the owner’s notes (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entityId": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "links": {
+          "items": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "take",
+                    "type": "string",
+                  },
+                  "takeId": {
+                    "description": "A take id (list_line_takes) or a line jobId.",
+                    "format": "uuid",
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "takeId",
+                ],
+                "type": "object",
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "edit",
+                    "type": "string",
+                  },
+                  "versionId": {
+                    "description": "The version your change landed: liveVersion from propose_sync_edits, adopt_line_take or restore_episode_version, or version from revert_sync_change.",
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "versionId",
+                ],
+                "type": "object",
+              },
+            ],
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array",
+        },
+        "requestKey": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+        "entityId",
+        "links",
+        "requestKey",
+      ],
+      "type": "object",
+    },
+    "name": "link_review_note",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "episodeId": {
+              "type": "string",
+            },
+            "linksAdded": {
+              "type": "integer",
+            },
+            "note": {
+              "properties": {
+                "changed": {
+                  "description": "False when the note already was in this state with this content.",
+                  "type": "boolean",
+                },
+                "entityId": {
+                  "type": "string",
+                },
+                "rev": {
+                  "type": "integer",
+                },
+                "seq": {
+                  "description": "The note’s last change, as list_review_notes gives it.",
+                  "type": "integer",
+                },
+                "state": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "entityId",
+                "state",
+                "rev",
+                "seq",
+                "changed",
+              ],
+              "type": "object",
+            },
+            "replayed": {
+              "type": "boolean",
+            },
+          },
+          "required": [
+            "episodeId",
+            "note",
+            "linksAdded",
+            "replayed",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
       "readOnlyHint": true,
     },
     "description": "Lint a draft "Speaker: line" script’s speech markup against a show before prepare_episode (R6 markup lint; reads only, spends nothing). Context: the show’s current pronunciation memory (terms, alternatives, chosen picks) and its renderWrapper; each line is checked as written and as sent (wrapper and picks applied). Blocking rules (generate_episode and request_line_retake refuse with markup_lint for agents): lift_midline (</T>X<T> for the same paired tag, X 1–4 words without a sentence end: a span seam Fish hears as a pause), lift_leading (the line opens with 1–4 words directly followed by <T>), slow_partial (<slow> around 1–4 words while the line speaks others: <slow> wraps only a whole line or section, never a name), hand_respelling (a token spelled as any rendering of a show name, chosen or not, such as OO-gin for Ugin: scripts keep canonical spellings and the pick is applied when sent) and name_unpicked (a show term with no chosen pick, or a name-like capitalized word with no show entry: add it with save_pronunciation_evidence, then choose a pick with select_show_pronunciation; agents may do both). Warn only: dashed_unknown (an unknown hyphenated token with 2+ capitals in a row). Lifts list aggravators: possessive, punctuation (within 1 character of a seam), list (2+ lifts joined by a comma, and, or). Returns findings (lineId, rule, level block|warn, start/end offsets into the line text, text, term, source authored|sent, fixable, message, fix), summary (lines, tagged, withLifts, liftTokens, leading, handRespellings, unpicked, blocking, warnings) and lines [{id, speaker, text, suggestedText}]: suggestedText (null when none) applies the mechanical fixes (rejoin a lift, move a leading open tag to the start, remove a partial <slow>, write the term for a respelling) and is never applied for you. Words joined by a dash (em, en or hyphen: Creeds—so) are judged one by one for names; hand respellings and dashed_unknown keep hyphenated tokens whole. With episodeId, the episode’s show is used and its stored acceptMarkup (acceptMarkup in the reply) is applied: accepted findings are marked accepted: true, and summary.blocking counts only the rest. Recently used music (non-blocking, never refuses generate or retake): musicReuse {window, warnings, previous} lists each [MUSIC: …] bed start, sting, intro or outro (warnings[].role) whose track was used in the show’s last window other episodes (save_show musicReuseWindow, default 1, 0 = off), with usedIn {episodeId, title, created, role}. Only live episodes of the same show count, in created order; versions of one episode (the same title, case-insensitive, ignoring a trailing version marker such as " v5", "(v5)" or " - v4") count once, as their latest record, and never warn each other. Tracks resolve as prepare resolves them (library id, catalog id, then title); a cue that does not resolve is compared by its raw name (resolved: false). list_music_usage has each track’s history. Here musicReuse checks the script sent: with episodeId, against the episodes before that one (its own versions excluded); otherwise against the show’s latest episodes, excluding versions of title when you pass it. musicReuse is never a finding and is not counted in summary.",
@@ -7079,6 +7394,307 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
+    "description": "The owner’s Fix notes and whether each is addressed (not notes from add_review_note), in script order, as your to-do list: each with entityId (stable across devices; use it in link_review_note and address_review_note), lines (script line numbers the note heard, as the owner’s “L6”), lineLabel, comment, kind (fix|keep), at/end seconds, speaker and heardText, and its review state: open (nothing done yet), addressed (you made a change; waiting for the owner to listen), fixed (the owner verified it), reopened (the owner says it needs another pass; ownerReply may say why). rev counts addresses; seq moves with every change to the note’s review, the owner’s verdicts included (pass it back as expectedSeqs to avoid acting on a note that moved); links are the takes and edits linked to it; history is its last 20 changes. counts totals the live notes by state. lineId is the script line id as get_episode lines[].id and request_line_retake use it ("6" for L6; clipIds are the clips heard). emptyClusters groups bare taps within 3 s on one line that are not fixed: one problem, one address_review_note call with all their entityIds. Filter with line (6) or lineId ("6"), and states. Praise (kind keep) is left out unless includePraise; withdrawn notes unless includeDeleted. Typical round: states ["open","reopened"] → change the audio → address_review_note.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "includeDeleted": {
+          "default": false,
+          "type": "boolean",
+        },
+        "includePraise": {
+          "default": false,
+          "type": "boolean",
+        },
+        "line": {
+          "description": "Only notes on this script line (L6 → 6).",
+          "minimum": 1,
+          "type": "integer",
+        },
+        "lineId": {
+          "description": "The same as line, as a line id string ("6").",
+          "pattern": "^\\d+$",
+          "type": "string",
+        },
+        "states": {
+          "description": "e.g. ["open","reopened"]: your to-do.",
+          "items": {
+            "enum": [
+              "open",
+              "addressed",
+              "fixed",
+              "reopened",
+            ],
+            "type": "string",
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array",
+        },
+      },
+      "required": [
+        "episodeId",
+      ],
+      "type": "object",
+    },
+    "name": "list_review_notes",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "counts": {
+              "properties": {
+                "addressed": {
+                  "type": "number",
+                },
+                "fixed": {
+                  "type": "number",
+                },
+                "open": {
+                  "type": "number",
+                },
+                "reopened": {
+                  "type": "number",
+                },
+              },
+              "required": [
+                "open",
+                "addressed",
+                "fixed",
+                "reopened",
+              ],
+              "type": "object",
+            },
+            "emptyClusters": {
+              "items": {
+                "properties": {
+                  "at": {
+                    "type": "number",
+                  },
+                  "count": {
+                    "type": "number",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "entityIds": {
+                    "items": {
+                      "type": "string",
+                    },
+                    "type": "array",
+                  },
+                  "line": {
+                    "type": "number",
+                  },
+                },
+                "required": [
+                  "line",
+                  "at",
+                  "end",
+                  "count",
+                  "entityIds",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "notes": {
+              "items": {
+                "properties": {
+                  "at": {
+                    "type": "number",
+                  },
+                  "clipIds": {
+                    "items": {
+                      "type": "string",
+                    },
+                    "type": "array",
+                  },
+                  "comment": {
+                    "type": "string",
+                  },
+                  "deleted": {
+                    "type": "boolean",
+                  },
+                  "empty": {
+                    "type": "boolean",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "entityId": {
+                    "type": "string",
+                  },
+                  "heardText": {
+                    "type": "string",
+                  },
+                  "history": {
+                    "items": {
+                      "properties": {},
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "kind": {
+                    "type": "string",
+                  },
+                  "lineId": {
+                    "type": "string",
+                  },
+                  "lineLabel": {
+                    "type": "string",
+                  },
+                  "lines": {
+                    "items": {
+                      "type": "number",
+                    },
+                    "type": "array",
+                  },
+                  "links": {
+                    "items": {
+                      "properties": {
+                        "by": {
+                          "type": "string",
+                        },
+                        "created": {
+                          "type": "number",
+                        },
+                        "kind": {
+                          "type": "string",
+                        },
+                        "line": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                            },
+                            {
+                              "type": "null",
+                            },
+                          ],
+                        },
+                        "takeId": {
+                          "type": "string",
+                        },
+                        "versionId": {
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "kind",
+                        "line",
+                        "by",
+                        "created",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "ownerReply": {
+                    "type": "string",
+                  },
+                  "rev": {
+                    "type": "integer",
+                  },
+                  "seq": {
+                    "type": "integer",
+                  },
+                  "speaker": {
+                    "type": "string",
+                  },
+                  "state": {
+                    "enum": [
+                      "open",
+                      "addressed",
+                      "fixed",
+                      "reopened",
+                    ],
+                    "type": "string",
+                  },
+                  "summary": {
+                    "type": "string",
+                  },
+                  "updated": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                },
+                "required": [
+                  "entityId",
+                  "kind",
+                  "comment",
+                  "empty",
+                  "at",
+                  "end",
+                  "lines",
+                  "lineLabel",
+                  "lineId",
+                  "clipIds",
+                  "speaker",
+                  "heardText",
+                  "deleted",
+                  "state",
+                  "rev",
+                  "seq",
+                  "summary",
+                  "ownerReply",
+                  "updated",
+                  "links",
+                  "history",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "reviewSeq": {
+              "description": "Grows with every review change on this episode.",
+              "type": "integer",
+            },
+          },
+          "required": [
+            "episodeId",
+            "emptyClusters",
+            "reviewSeq",
+            "counts",
+            "notes",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true,
+    },
     "description": "List reusable shows (recurring cast, voices and personalities), newest first. Start here: pass a show id as showId to prepare_episode. A credential limited to specific shows lists only those. Follow nextCursor for more.",
     "inputSchema": {
       "additionalProperties": false,
@@ -8455,7 +9071,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Edit the live episode (DEV-44: every edit lands on the version everyone plays, at once). Pass episodeId; baseVersion (optional) is the version you read: your operations are replayed on the current live version, so they set what they say even if live moved since (where someone else changed the same clip since your base, your newer edit wins and overwrote lists it). The edit becomes the live version (liveVersion), every owner device follows, and the owner (or you) can revert it. An operation on a clip live no longer has is refused (clip_not_in_live); nothing waits. A connection the owner set not to apply edits automatically is refused (connection_not_live_writer). Operations: with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. Spends no credits. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).",
+    "description": "Edit the live episode (DEV-44: every edit lands on the version everyone plays, at once). Pass episodeId; baseVersion (optional) is the version you read: your operations are replayed on the current live version, so they set what they say even if live moved since (where someone else changed the same clip since your base, your newer edit wins and overwrote lists it). The edit becomes the live version (liveVersion), every owner device follows, and the owner (or you) can revert it. An operation on a clip live no longer has is refused (clip_not_in_live); nothing waits. A connection the owner set not to apply edits automatically is refused (connection_not_live_writer). Operations: with gain (up to +12 dB)/timing/remove/split/automation (swells and dips)/duck/master/crossfade/marker operations. duck changes placed music’s ducking without regenerating anything: {kind: "duck", clip, floor?, attack?, release?, hold?}, or lane: "Music" instead of clip for every ducked music clip on that lane; fields left out keep each clip’s values (e.g. {kind: "duck", lane: "Music", hold: 2, attack: 0.3, release: 1} stops pumping in pauses under 2 s). automation times are seconds from where that clip starts (0 = its start), also on split or moved loop pieces. {kind: "master", gainDb} sets the whole mix’s master gain (−24 to +12 dB, before the soft-clip guard and loudness normalization), e.g. −6 for headroom in one operation. {kind: "crossfade", from, to, seconds} joins two touching or overlapping music clips with an equal-power crossfade, exactly as the script’s crossfade N. Ad breaks and chapters: {kind: "marker", id, at | afterLine} moves one (ids from get_sync_version markers; afterLine N puts an ad break in the middle of the pause after spoken line N, a chapter where line N+1 starts), {kind: "add_marker", type: "ad_break"|"chapter", label, at | afterLine, id?} adds one, {kind: "remove_marker", id} removes one; moving a break leaves the audio as it is. Markers you do not move follow their lines (a timing edit on the line before a break moves the break); markersUnresolved names any whose line your edit removed (they keep their time). render_episode_mix renders the branch at no Fish cost. To cut a sentence inside a clip: split at its start and end, remove the middle piece, then move the following clips earlier with timing operations. Spends no credits. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned). It does not update the owner’s review notes: when the change answers one, call address_review_note with the version it returned.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10217,7 +10833,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes.",
+    "description": "Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes. It does not update the owner’s review notes: when the change answers one, call address_review_note with this take id (or the liveVersion an adoption returns).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10346,7 +10962,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "DEV-44: make a past version (get_episode_history) or a version not in live (aside) the live episode again, as a new history entry on top of live — nothing is lost, and the version it replaces stays restorable. mode replace (default): that version’s timeline exactly (live’s review notes stay); a version that already builds on live (e.g. a newer generation) becomes live as is. mode merge: that version’s changes merged onto live as an arriving edit (where both changed the same item it wins; overwrote lists those; refused with no_shared_base when it shares no earlier version with live). expectedLiveVersion (required for agents) must be the current live version. changed: false when live already is that. The owner and agents (propose scope, within their shows) may restore. Persist requestKey before sending; a retry returns the first reply.",
+    "description": "DEV-44: make a past version (get_episode_history) or a version not in live (aside) the live episode again, as a new history entry on top of live — nothing is lost, and the version it replaces stays restorable. mode replace (default): that version’s timeline exactly (live’s review notes stay); a version that already builds on live (e.g. a newer generation) becomes live as is. mode merge: that version’s changes merged onto live as an arriving edit (where both changed the same item it wins; overwrote lists those; refused with no_shared_base when it shares no earlier version with live). expectedLiveVersion (required for agents) must be the current live version. changed: false when live already is that. The owner and agents (propose scope, within their shows) may restore. Persist requestKey before sending; a retry returns the first reply. It does not update the owner’s review notes: when the change answers one, call address_review_note with the version it returned.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10462,7 +11078,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Revert one change in the live episode (an agent edit, an adoption or any version in live) by an inverse three-way merge onto live: later edits stay. Lands on live when clean (reverted: true); when later edits changed the same clips, returns them in conflicts and changes nothing (restore_episode_version is the forced path). DEV-44: the owner and agents (propose scope, within their shows) may revert; expectedHead must be the current live version. Persist requestKey before sending; a retry returns the first reply.",
+    "description": "Revert one change in the live episode (an agent edit, an adoption or any version in live) by an inverse three-way merge onto live: later edits stay. Lands on live when clean (reverted: true); when later edits changed the same clips, returns them in conflicts and changes nothing (restore_episode_version is the forced path). DEV-44: the owner and agents (propose scope, within their shows) may revert; expectedHead must be the current live version. Persist requestKey before sending; a retry returns the first reply. It does not update the owner’s review notes: when the change answers one, call address_review_note with the version it returned.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -11804,6 +12420,121 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
   },
   {
     "annotations": {
+      "idempotentHint": true,
+    },
+    "description": "Owner-only. The owner’s verdict on a note: fixed (verified; from any state), reopened (needs review again; from addressed or fixed, with an optional comment for the agent), or addressed (Undo of a verdict: back to the queue). expectedRev is the rev the owner listened to; a note the agent addressed again since is refused (note_review_changed). Persist requestKey before calling; a retry returns the first reply.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "comment": {
+          "default": "",
+          "maxLength": 1000,
+          "type": "string",
+        },
+        "entityId": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "expectedRev": {
+          "minimum": 0,
+          "type": "integer",
+        },
+        "requestKey": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "verdict": {
+          "enum": [
+            "fixed",
+            "reopened",
+            "addressed",
+          ],
+          "type": "string",
+        },
+      },
+      "required": [
+        "episodeId",
+        "entityId",
+        "verdict",
+        "requestKey",
+      ],
+      "type": "object",
+    },
+    "name": "set_review_note_verdict",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "episodeId": {
+              "type": "string",
+            },
+            "note": {
+              "properties": {
+                "changed": {
+                  "description": "False when the note already was in this state with this content.",
+                  "type": "boolean",
+                },
+                "entityId": {
+                  "type": "string",
+                },
+                "rev": {
+                  "type": "integer",
+                },
+                "seq": {
+                  "description": "The note’s last change, as list_review_notes gives it.",
+                  "type": "integer",
+                },
+                "state": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "entityId",
+                "state",
+                "rev",
+                "seq",
+                "changed",
+              ],
+              "type": "object",
+            },
+            "replayed": {
+              "type": "boolean",
+            },
+          },
+          "required": [
+            "episodeId",
+            "note",
+            "replayed",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
       "readOnlyHint": true,
     },
     "description": "Owner-only legacy tool: direct Fish speech jobs and the owner’s Fish credit limit (budget).",
@@ -11953,6 +12684,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_music_usage",
     "list_name_occurrences",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -11972,6 +12704,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   ],
   "owner": [
     "add_review_note",
+    "address_review_note",
     "adopt_line_take",
     "apply_sync_edits",
     "approve_fish_voice_operation",
@@ -12009,6 +12742,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_take_response",
     "import_music_source",
     "import_owner_music",
+    "link_review_note",
     "lint_script_markup",
     "list_edit_proposals",
     "list_episode_contexts",
@@ -12020,6 +12754,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_name_occurrences",
     "list_pending_sync_edits",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -12047,11 +12782,13 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "search_fish_voices",
     "select_show_pronunciation",
     "set_episode_markup_overrides",
+    "set_review_note_verdict",
     "trial_status",
     "unarchive_episode",
   ],
   "propose": [
     "add_review_note",
+    "address_review_note",
     "archive_episode",
     "audit_episode_audio",
     "check_episode_lines",
@@ -12075,6 +12812,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_sync_review_note",
     "get_sync_version",
     "get_take_response",
+    "link_review_note",
     "lint_script_markup",
     "list_edit_proposals",
     "list_episode_contexts",
@@ -12085,6 +12823,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_music_usage",
     "list_name_occurrences",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -12105,6 +12844,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   ],
   "propose+generate": [
     "add_review_note",
+    "address_review_note",
     "adopt_line_take",
     "archive_episode",
     "audit_episode_audio",
@@ -12135,6 +12875,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_take_response",
     "import_music_source",
     "import_owner_music",
+    "link_review_note",
     "lint_script_markup",
     "list_edit_proposals",
     "list_episode_contexts",
@@ -12145,6 +12886,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_music_usage",
     "list_name_occurrences",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -12205,6 +12947,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_music_usage",
     "list_name_occurrences",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -12251,6 +12994,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_music_usage",
     "list_name_occurrences",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -12270,6 +13014,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   ],
   "read+propose": [
     "add_review_note",
+    "address_review_note",
     "archive_episode",
     "audit_episode_audio",
     "check_episode_lines",
@@ -12293,6 +13038,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_sync_review_note",
     "get_sync_version",
     "get_take_response",
+    "link_review_note",
     "lint_script_markup",
     "list_edit_proposals",
     "list_episode_contexts",
@@ -12303,6 +13049,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_music_usage",
     "list_name_occurrences",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -12323,6 +13070,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   ],
   "read+propose+generate": [
     "add_review_note",
+    "address_review_note",
     "adopt_line_take",
     "archive_episode",
     "audit_episode_audio",
@@ -12353,6 +13101,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_take_response",
     "import_music_source",
     "import_owner_music",
+    "link_review_note",
     "lint_script_markup",
     "list_edit_proposals",
     "list_episode_contexts",
@@ -12363,6 +13112,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "list_music_usage",
     "list_name_occurrences",
     "list_provider_tasks",
+    "list_review_notes",
     "list_shows",
     "list_stale_pronunciations",
     "list_sync_versions",
@@ -12397,6 +13147,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
 exports[`tools/list is stable for the owner and every agent scope combination: tool access 1`] = `
 {
   "add_review_note": "propose",
+  "address_review_note": "propose",
   "adopt_line_take": "generate",
   "apply_sync_edits": "owner",
   "approve_fish_voice_operation": "owner",
@@ -12434,6 +13185,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "get_take_response": "read",
   "import_music_source": "generate",
   "import_owner_music": "generate",
+  "link_review_note": "propose",
   "lint_script_markup": "read",
   "list_edit_proposals": "read",
   "list_episode_contexts": "read",
@@ -12445,6 +13197,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "list_name_occurrences": "read",
   "list_pending_sync_edits": "owner",
   "list_provider_tasks": "read",
+  "list_review_notes": "read",
   "list_shows": "read",
   "list_stale_pronunciations": "read",
   "list_sync_versions": "read",
@@ -12472,6 +13225,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "search_fish_voices": "read",
   "select_show_pronunciation": "generate",
   "set_episode_markup_overrides": "generate",
+  "set_review_note_verdict": "owner",
   "trial_status": "owner",
   "unarchive_episode": "propose",
 }
@@ -12480,6 +13234,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
 exports[`tools/list is stable for the owner and every agent scope combination: archived rules 1`] = `
 {
   "add_review_note": "allowed",
+  "address_review_note": "allowed",
   "adopt_line_take": "refused",
   "archive_episode": "allowed",
   "begin_sync_audio_upload": "none",
@@ -12489,6 +13244,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: a
   "generate_episode": "refused",
   "import_music_source": "none",
   "import_owner_music": "none",
+  "link_review_note": "allowed",
   "match_music_levels": "refused",
   "prepare_episode": "refused",
   "prepare_fish_voice_reference": "none",
@@ -13054,6 +13810,8 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/draft$",
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/feedback\\/resolve$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/notes$",
+  "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/note-reviews$",
+  "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/note-reviews\\/verdict$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/listening$",
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/listening$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})$",
