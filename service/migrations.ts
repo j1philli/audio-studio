@@ -314,6 +314,30 @@ function backfillAdoptionRevisions(db: Database) {
 }
 // ---- end v15 --------------------------------------------------------------------------------------
 
+// ---- v16 (review queue, docs/podbot-feedback-2026-11-19/review-queue/PLAN.md) ----------------------------
+/**
+ * The review state of the owner's notes, beside the notes (never on them: notes travel in strict schemas). Owned by
+ * `note-reviews.ts`.
+ * - `note_reviews`: each reviewed note's current state (addressed | fixed | reopened; no row is open) and `rev`.
+ * - `note_review_events`: every change, oldest first; an episode's `reviewSeq` is its largest `seq`.
+ * - `note_review_links`: the takes (job ids) and edits (cloud versions) linked to a note.
+ * - `note_review_requests`: one reply per (episode, actor, requestKey), so every write is idempotent.
+ * Additive: 0.19.1 never reads them. A rollback to schema 15 lowers `user_version`; the tables stay and v16 re-runs
+ * as a no-op.
+ */
+export const noteReviewTables = [
+  'CREATE TABLE IF NOT EXISTS note_reviews(episode TEXT NOT NULL,entity TEXT NOT NULL,state TEXT NOT NULL,rev INTEGER NOT NULL,summary TEXT NOT NULL,reply TEXT NOT NULL,updated INTEGER NOT NULL,by_kind TEXT NOT NULL,by_id TEXT NOT NULL,by_label TEXT NOT NULL,PRIMARY KEY(episode,entity))',
+  'CREATE TABLE IF NOT EXISTS note_review_events(seq INTEGER PRIMARY KEY,episode TEXT NOT NULL,entity TEXT NOT NULL,rev INTEGER NOT NULL,action TEXT NOT NULL,state TEXT NOT NULL,by_kind TEXT NOT NULL,by_id TEXT NOT NULL,by_label TEXT NOT NULL,detail TEXT NOT NULL,created INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS note_review_events_episode ON note_review_events(episode,seq)',
+  'CREATE TABLE IF NOT EXISTS note_review_links(episode TEXT NOT NULL,entity TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,line TEXT NOT NULL,by_label TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(episode,entity,kind,target))',
+  'CREATE TABLE IF NOT EXISTS note_review_requests(episode TEXT NOT NULL,actor TEXT NOT NULL,key TEXT NOT NULL,request TEXT NOT NULL,result TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(episode,actor,key))',
+];
+/** Idempotent, so `NoteReviews` can call it on an unmigrated database (unit tests). */
+export function addNoteReviewTables(db: Database) {
+  for (const sql of noteReviewTables) db.exec(sql);
+}
+// ---- end v16 --------------------------------------------------------------------------------------
+
 export const migrations: readonly Migration[] = [
   {
     version: 1,
@@ -429,6 +453,12 @@ export const migrations: readonly Migration[] = [
       addLiveColumns(db);
       backfillAdoptionRevisions(db);
     },
+  },
+  // v16: the review queue (see noteReviewTables above). Additive: 0.19.1 never reads the tables.
+  {
+    version: 16,
+    description: 'Review queue: note review states, events, links and request replies (note_reviews…).',
+    up: addNoteReviewTables,
   },
 ];
 

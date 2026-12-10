@@ -17,6 +17,7 @@ import type {SyncApi} from '../sync-api';
 import type {CreativeApi} from '../creative-api';
 import type {Kick, ProviderTasks, TrialJobs} from '../provider-tasks';
 import type {ReviewNotes} from '../review-notes';
+import type {NoteReviews} from '../note-reviews';
 import {DeliveryRejection} from '../delivery';
 import {fishCreditView} from '../fish-credits';
 import {lineRange} from '../credit-plan';
@@ -212,6 +213,7 @@ export type OwnerRouteDeps = {
   kick: Kick;
   initialAgentContext: (episode: string) => unknown;
   reviewNotes: ReviewNotes;
+  noteReviews: NoteReviews;
 };
 
 export function ownerRoutes(d: OwnerRouteDeps): Route[] {
@@ -286,9 +288,15 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
         // DEV-44: every edit lands on one live version per episode (GET /v1/sync/episodes/:id/live, /restore).
         liveEditing: true,
         shows: production.shows(),
-        episodes: production
-          .list()
-          .map(ep => ({...ep, status: d.sync.versions.head(ep.id) ? 'ready_for_review' : ep.status})),
+        episodes: (list => {
+          // Review queue: how many of each episode's notes wait for the owner to listen (addressed).
+          const toCheck = d.noteReviews.toCheck(list.map(ep => ep.id));
+          return list.map(ep => ({
+            ...ep,
+            status: d.sync.versions.head(ep.id) ? 'ready_for_review' : ep.status,
+            toCheck: toCheck[ep.id] ?? 0,
+          }));
+        })(production.list()),
       }),
     ),
     route('owner', 'POST', '/v1/shows', async ({req}) => json(production.saveShow(await readJson(req)))),
@@ -321,11 +329,27 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       json(production.reconcileDelivery(id, await readJson(req))),
     ),
     // Review notes as every device should show them, and the hand-off of where the person was listening.
+    // The review queue rides along (`reviews`, `reviewSeq`): older apps ignore both keys.
     route('owner', 'GET', pattern(`/v1/episodes/${ID}/notes`), ({url, params: [id]}) =>
-      json(
-        production.episodeNotes(id, {commentedOnly: /^(1|true)$/.test(url.searchParams.get('commentedOnly') ?? '')}),
-      ),
+      json({
+        ...production.episodeNotes(id, {commentedOnly: /^(1|true)$/.test(url.searchParams.get('commentedOnly') ?? '')}),
+        ...d.noteReviews.forDevices(id),
+      }),
     ),
+    // Review queue: the owner's notes with their review state, and the owner's verdict (Fixed, Needs review again,
+    // or Undo back to the queue). Idempotent by requestKey.
+    route('owner', 'GET', pattern(`/v1/episodes/${ID}/note-reviews`), ({params: [id]}) =>
+      json(d.noteReviews.list(id, {})),
+    ),
+    route('owner', 'POST', pattern(`/v1/episodes/${ID}/note-reviews/verdict`), async ({req, params: [id], device}) => {
+      const body = (await readJson(req)) as Record<string, unknown>;
+      return json(
+        d.noteReviews.verdict(
+          {...body, episodeId: id},
+          device ? {kind: 'owner', device: device.id} : {kind: 'owner'},
+        ),
+      );
+    }),
     route('owner', 'GET', pattern(`/v1/episodes/${ID}/listening`), ({params: [id]}) => json(production.listening(id))),
     route('owner', 'POST', pattern(`/v1/episodes/${ID}/listening`), async ({req, params: [id]}) =>
       json(production.setListening(id, await readJson(req))),
