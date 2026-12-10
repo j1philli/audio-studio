@@ -5,6 +5,8 @@ import {newRequestId} from '../log';
 import type {OwnerDevice} from '../pairing';
 import {type Caller, clientAddress, type RequestServer} from './auth';
 import {errorResponse, json} from './respond';
+import {type LiveBus, topics, withOrigin} from '../live';
+import {log} from '../log';
 
 /**
  * `public`: no credential. `principal`: the owner or any live agent token (the handler checks scopes).
@@ -67,6 +69,8 @@ export function createHttpHandler(options: {
   identify: (req: Request) => Caller | null;
   /** Reverse proxies in front of the service whose `X-Forwarded-For` is trusted (TRUST_PROXY). */
   trustedProxies?: number;
+  /** The live change feed, for the route fallback (live.ts). */
+  live?: LiveBus;
 }) {
   const router = new Router(options.routes);
   const run = async (
@@ -79,7 +83,36 @@ export function createHttpHandler(options: {
   ) => {
     try {
       const {owner, principal, device = null} = caller;
-      return await hit.route.handler({req, url, params: hit.params, requestId, owner, principal, device, client});
+      // Live changes this request causes name the paired device that made them (live.ts `self`).
+      return await withOrigin(device?.id ?? '', async request => {
+        const response = await hit.route.handler({
+          req,
+          url,
+          params: hit.params,
+          requestId,
+          owner,
+          principal,
+          device,
+          client,
+        });
+        // A change an owner route made but did not announce still pokes the apps, coarsely, and says where a
+        // publish is missing (docs/LIVE-SYNC.md).
+        if (
+          options.live &&
+          hit.route.access === 'owner' &&
+          req.method !== 'GET' &&
+          req.method !== 'HEAD' &&
+          response.status < 400 &&
+          !request.published
+        ) {
+          const topic = fallbackTopic(url.pathname);
+          if (topic) {
+            options.live.publish(topic);
+            log.info('Live change published by the route fallback.', {method: req.method, path: url.pathname, topic});
+          }
+        }
+        return response;
+      });
     } catch (error) {
       return errorResponse(error, requestId);
     }
@@ -108,4 +141,23 @@ export function createHttpHandler(options: {
         : errorResponse(new NotFound('Not found'), requestId);
     },
   };
+}
+
+/**
+ * POSTs that change nothing an app shows (a prepare that only reads, a lookup of a lost reply, an agent context the
+ * app itself just sent): no fallback poke, or two devices would poke each other's pulls forever.
+ */
+const QUIET = [/\/prepare$/, /\/resolve$/, /^\/v1\/agent\/contexts$/, /^\/session$/];
+const UUID = '([a-f0-9-]{36})';
+/** The coarse topic for an owner write that published nothing: its episode, its show, settings or the library. */
+export function fallbackTopic(path: string): string | null {
+  if (QUIET.some(q => q.test(path))) return null;
+  const episode = new RegExp(`^/v1/(?:sync/)?episodes/${UUID}(?:/|$)`).exec(path);
+  if (episode) return topics.episode(episode[1]!);
+  const show = new RegExp(`^/v1/shows/${UUID}(?:/|$)`).exec(path);
+  if (show) return topics.show(show[1]!);
+  if (/^\/v1\/provider-tasks(?:\/|$)/.test(path)) return topics.providerTasks;
+  if (/^\/(?:connect$|v1\/(?:pairing|providers|agent-connections|agent-tokens|fish)(?:\/|$))/.test(path))
+    return topics.settings;
+  return topics.library;
 }

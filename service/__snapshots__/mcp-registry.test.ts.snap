@@ -13028,6 +13028,7 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
   "principal GET ^\\/v1\\/renders\\/([a-f0-9-]{36})\\/artifacts\\/([a-z0-9][a-z0-9._-]{0,95})$",
   "principal HEAD ^\\/v1\\/renders\\/([a-f0-9-]{36})\\/artifacts\\/([a-z0-9][a-z0-9._-]{0,95})$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/checks$",
+  "owner GET /v1/events",
   "owner * /v1/pronunciation/audio",
   "owner * ^\\/v1\\/music\\/.*$",
   "owner * ^\\/v1\\/shows\\/[^/]+\\/pronunciations$",

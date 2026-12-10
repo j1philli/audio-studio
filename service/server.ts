@@ -36,6 +36,8 @@ import {serviceTools} from './mcp/tools';
 import {ReviewNotes} from './review-notes';
 import {createMcpEndpoint} from './mcp/endpoint';
 import {OwnerAuth, identifier} from './http/auth';
+import {eventRoutes} from './http/event-routes';
+import {liveHooks} from './live-hooks';
 import {Pairing} from './pairing';
 import {createHttpHandler} from './http/routes';
 import {ownerRoutes, principalRoutes, publicRoutes} from './http/owner-routes';
@@ -289,6 +291,8 @@ export function createService(options: ServiceOptions = {}) {
     ],
     resources,
   );
+  // Live changes: the writes the apps show announce their topics (live-hooks.ts).
+  liveHooks({store, production, agents, sync, journal: providerJournal});
   const pairing = new Pairing(store.db),
     auth = new OwnerAuth(token, origin.startsWith('https:'), pairing),
     identify = identifier(auth, agentTokens);
@@ -300,6 +304,7 @@ export function createService(options: ServiceOptions = {}) {
     ...principalRoutes({sync, mcp, resources, store}),
     ...renderRoutes(renders, resources),
     ...qaRoutes(lineChecks, audits),
+    ...eventRoutes(store.live, auth),
     ...ownerRoutes({
       store,
       pairing,
@@ -322,7 +327,7 @@ export function createService(options: ServiceOptions = {}) {
       reviewNotes,
     }),
   ];
-  const http = createHttpHandler({origin, routes, identify, trustedProxies: env.trustProxy});
+  const http = createHttpHandler({origin, routes, identify, trustedProxies: env.trustProxy, live: store.live});
   return {
     fetch: http.fetch,
     router: http.router,
@@ -355,6 +360,7 @@ export function createService(options: ServiceOptions = {}) {
     voices,
     reviewNotes,
     closeMcp: mcp.close,
+    live: store.live,
   };
 }
 
@@ -374,6 +380,8 @@ if (import.meta.main) {
     if (shuttingDown) return;
     shuttingDown = true;
     void (async () => {
+      // Open live streams never end on their own: close them so the graceful stop does not wait on them.
+      app.store.live.close();
       await server.stop(false);
       await app.stopBackground();
       await app.closeMcp();
