@@ -2,6 +2,7 @@
   "$schema": ".exact/checkout/scripts/app.schema.json",
   "name": "Audio Studio",
   "short_name": "Audio Studio",
+  "version": "0.20.1",
   "id": "com.audiostudio.trial",
   "start_url": "/shows",
   "userInterfaceStyle": "dark",
