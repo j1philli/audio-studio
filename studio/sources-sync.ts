@@ -210,8 +210,8 @@ export const syncSources = {
     }
   },
   /** One automatic sync cycle (members-autosync.contract): share local edits or take newer cloud ones. */
-  autoSync: async ([source, endpoint, token, playing], liveStore, storage, native) =>
-    autoSync(storage, holdServiceCredential(liveStore, token), native, source, endpoint, token, playing),
+  autoSync: async ([source, endpoint, token, playing, probe], liveStore, storage, native) =>
+    autoSync(storage, holdServiceCredential(liveStore, token), native, source, endpoint, token, playing, probe),
   /** The episode's agent edits: "Needs you", the arrival notice and the Versions screen (sync-edits.ts). */
   syncEdits: async ([source, endpoint, offset], _store, storage) => {
     if (!/^episode:[a-f0-9-]{36}$/i.test(source)) return emptyEditsView(source);

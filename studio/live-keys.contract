@@ -1,0 +1,10 @@
+// Live sync keys (members-live.contract): a topic's change counters as one string, which changes whenever the topic
+// changes or the stream starts over (`resets`).
+use LiveFeed, LiveTopic from "./shapes.contract"
+
+// A topic's change counters as one key: it changes whenever the topic does (or `resets` does).
+fn liveKey(feed: LiveFeed, name: string): string = `${feed.resets}|${feed.topics.filter(t => t.topic == name).map(t => t.n).join(",")}`
+// An episode topic, or the episode's coarse topic (a change the service announced without naming its kind).
+fn liveEpisodeKey(feed: LiveFeed, source: string, kind: string): string = `${feed.resets}|${feed.topics.filter(t => t.topic == `${source}/${kind}` or t.topic == source).map(t => t.n).join(",")}`
+// The library: its own topic, any show, and any episode's production state.
+fn liveLibraryKey(topics: LiveTopic[]): string = topics.filter(t => t.topic == "library" or t.topic.startsWith("show:") or t.topic.endsWith("/status")).map(t => t.n).join(",")

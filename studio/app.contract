@@ -236,6 +236,7 @@ component Studio
   members "./members-assistant.contract"
   members "./members-sync.contract"
   members "./members-autosync.contract"
+  members "./members-live.contract"
   members "./members-quality.contract"
   members "./members-pronunciation.contract"
   members "./members-music.contract"
@@ -441,8 +442,12 @@ component Studio
               button press=menuConnection aria-label="Settings" testId=routeControl(e.id, top(nav).id, "library-settings")
                 image "symbol:settings"
               text "Library" role="heading" aria-level=1 testId=routeControl(e.id, top(nav).id, "library-title")
-              if viewport.width >= 700
-                button press=refreshCloud disabled=pending(productionAction) aria-label="Refresh library" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-library")
+              // Live sync keeps the library current (members-live.contract); this says so only when it can't. A Mac has
+              // no pull to refresh, so while the feed is not open it gets the toolbar button and ⌘R back.
+              if liveNotice != ""
+                text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "live-notice")
+              if viewport.width >= 700 and not liveUp
+                button press=pullLibraryNow disabled=libraryPulling aria-label="Refresh library" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-library")
                   image "symbol:refresh"
               button press=openNewShow aria-label="New show" aria-keyshortcuts=(e.id == transportEntry ? "Meta+n" : "") testId=routeControl(e.id, top(nav).id, "library-new-show")
                 image "symbol:add"
@@ -454,7 +459,7 @@ component Studio
             else if libraryQuery.trim() != "" and navigation.shows.filter(show => show.name.toLowerCase().includes(libraryQuery.toLowerCase())).length == 0 and navigation.items.filter(item => `${item.title} ${item.showName}`.toLowerCase().includes(libraryQuery.toLowerCase())).length == 0
               EmptyState(symbol="symbol:search", title="No results", message=`Nothing in your library matches “${libraryQuery.trim()}”.`)
             else
-              list id=routeControl(e.id, top(nav).id, "shows-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshCloud refreshing=pending(productionAction)
+              list id=routeControl(e.id, top(nav).id, "shows-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=pullLibraryNow refreshing=libraryPulling
                 if failed(project) or failed(listeningState) or failed(navigation)
                   section class=(hostCards ? HostCard : GroupedCard)
                     text "Your saved workspace couldn’t be opened. Your files are safe." role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "workspace-load-error")
@@ -512,13 +517,15 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "show-list") position="absolute" inset=0 background-color="ground.page"
             header
               text navigation.shows.filter(show => show.id == e.params.show).map(show => show.name).join("") role="heading" aria-level=1 testId=routeControl(e.id, top(nav).id, "show-title")
-              if viewport.width >= 700
-                button press=refreshCloud disabled=pending(productionAction) testId=routeControl(e.id, top(nav).id, "refresh-show") aria-label="Refresh show" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "")
+              if liveNotice != ""
+                text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "live-notice")
+              if viewport.width >= 700 and not liveUp
+                button press=pullLibraryNow disabled=libraryPulling testId=routeControl(e.id, top(nav).id, "refresh-show") aria-label="Refresh show" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "")
                   image "symbol:refresh"
               button press=newCatalogDraft(e.params.show) disabled=pending(catalogDraftCreated) testId=routeControl(e.id, top(nav).id, "show-prepare") aria-label="New episode" aria-keyshortcuts=(e.id == transportEntry ? "Meta+n" : "")
                 image "symbol:add"
               input type="search" value=showQuery input=editShowQuery placeholder="Episodes and drafts" aria-label="Search this show" testId=routeControl(e.id, top(nav).id, "show-search")
-            list id=routeControl(e.id, top(nav).id, "show-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshCloud refreshing=pending(productionAction)
+            list id=routeControl(e.id, top(nav).id, "show-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=pullLibraryNow refreshing=libraryPulling
               section class=(hostCards ? HostCard : GroupedCard)
                 header
                   text "Episodes"
@@ -599,7 +606,7 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "archived-list") position="absolute" inset=0 background-color="ground.page"
             header
               text "Archived" role="heading" aria-level=1 testId=routeControl(e.id, top(nav).id, "archived-title")
-            list id=routeControl(e.id, top(nav).id, "archived-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshCloud refreshing=pending(productionAction)
+            list id=routeControl(e.id, top(nav).id, "archived-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=pullLibraryNow refreshing=libraryPulling
               section class=(hostCards ? HostCard : GroupedCard)
                 header
                   text navigation.shows.filter(show => show.id == e.params.show).map(show => show.name).join("")
@@ -658,8 +665,6 @@ component Studio
                     image (viewMode == "listen" ? "symbol:waveform" : "symbol:sf/text.alignleft")
               if headerSections and e.name == "agent"
                 row role="group"
-                  button press=syncAgent disabled=(pending(agentSynced) or pending(agentDecided) or not project.src.startsWith("episode:")) aria-label="Check for proposals" testId=routeControl(e.id, top(nav).id, "sync-agent") color="studio.ink"
-                    image "symbol:refresh"
                   button popovertarget=routeControl(e.id, top(nav).id, `agent-menu-${e.id}`) aria-label="Agent settings" testId=routeControl(e.id, top(nav).id, "agent-menu") color="studio.ink"
                     image "symbol:adjust"
               if episodeShellRoute(e.name, wide)
@@ -719,6 +724,9 @@ component Studio
                     text "Compare or decline"
                   button press=acceptVerifiedProposal disabled=(not paused or not mixReady or autoBusy or pending(saved) or pending(agentDecided)) min-height=44 color="studio.ink" testId=routeControl(e.id, top(nav).id, "apply-approved-edit")
                     text "Apply verified edit"
+            if liveNotice != "" and project.src.startsWith("episode:") and episodeShellRoute(e.name, wide)
+              row padding="4px 16px" testId=routeControl(e.id, top(nav).id, "episode-live-notice")
+                text liveNotice role="status" font="-exact-footnote" color="-exact-secondary-label"
             if e.name == "home" and incomingAgent != "" and not paused
               row padding="8px 16px" gap=8 align-items="center" background-color="studio.panel" testId=routeControl(e.id, top(nav).id, "arrival-waiting")
                 image "symbol:sf/clock" aria-hidden=true color="-exact-secondary-label" width=18
@@ -1170,8 +1178,6 @@ component Studio
                       if not headerSections
                         row align-items="center" gap=4 padding="4px 8px 0 16px"
                           text (agentInbox.items.length == 0 ? "Proposals" : `${agentInbox.items.length} ${agentInbox.items.length == 1 ? "proposal" : "proposals"}`) font="-exact-subheadline" color="-exact-secondary-label" flex=1 min-width=0
-                          button press=syncAgent disabled=(pending(agentSynced) or pending(agentDecided) or not project.src.startsWith("episode:")) aria-label="Check for proposals" min-width=44 min-height=44 testId=routeControl(e.id, top(nav).id, "sync-agent")
-                            image "symbol:refresh"
                           button popovertarget=routeControl(e.id, top(nav).id, `agent-menu-${e.id}`) aria-label="Agent settings" min-width=44 min-height=44 testId=routeControl(e.id, top(nav).id, "agent-menu")
                             image "symbol:adjust"
                       if agentInbox.items.length == 0 and assistantThread.length == 0
@@ -1214,7 +1220,7 @@ component Studio
                           if agentInbox.items.filter(p => p.id == e.params.proposal).length == 0
                             text "This proposal isn’t on this device yet." role="alert" testId=routeControl(e.id, top(nav).id, "missing-proposal")
                             button press=syncAgent disabled=pending(agentSynced) class=SecondaryAction testId=routeControl(e.id, top(nav).id, "download-proposal")
-                              text "Check for proposals"
+                              text "Try again"
                           for p in agentInbox.items.filter(p => p.id == e.params.proposal) key=p.id
                             column gap=8
                               text p.label font="-exact-title2" testId=routeControl(e.id, top(nav).id, "proposal-label")
@@ -1797,9 +1803,6 @@ component Studio
                             text group.speaker font="-exact-headline"
                             for field in group.fields key=`${modelControls.schemaId}-${group.speaker}-${field.key}`
                               ModelControl(controlsActive=(e.id == top(nav).id), speaker=group.speaker, field=field, change=changeModelControl)
-                    button press=refreshCloud disabled=(pending(productionAction) or pending(productionSaved)) class=RowAction testId=routeControl(e.id, top(nav).id, "refresh-production")
-                      image "symbol:refresh" aria-hidden=true
-                      text "Refresh shared cast"
                     footer
                       text "Voice IDs are on each voice’s page at fish.audio."
                   if production.cloudShows.length > 0
@@ -1822,9 +1825,6 @@ component Studio
                     if not production.generationReady and production.cast.filter(c => c.provider != "fish").length > 0
                       ChecklistRow(controlsActive=(e.id == top(nav).id), ident="generation-setup", done=false, title="Voice services", detail="Connect them and set spending limits in Settings", detailId="generation-setup-detail", disabled=false, perform=menuConnection)
                     ChecklistRow(controlsActive=(e.id == top(nav).id), ident="prepare-episode", done=(production.episodeId != ""), title=(production.episodeId == "" ? "Save for generation" : "Saved for generation"), detail=(production.episodeId == "" ? "Saves this script and cast to the service" : "Tap to save your latest changes"), detailId="prepare-episode-detail", disabled=(not draftReady or pending(productionSaved) or pending(productionAction) or production.title.trim() == "" or production.lines.length == 0), perform=prepareDraft)
-                    button press=refreshCloud disabled=(not draftReady or pending(productionAction)) class=RowAction testId=routeControl(e.id, top(nav).id, "refresh-generation")
-                      image "symbol:refresh" aria-hidden=true
-                      text "Check again"
                     footer
                       text `${production.lines.length} ${production.lines.length == 1 ? "recording" : "recordings"} · ${production.cast.filter(c => c.provider != "fish").length > 0 ? "within your provider limits" : `up to ${production.reserved} Fish ${production.reserved == 1 ? "credit" : "credits"}`}. Generating keeps going when the app is closed.` testId=routeControl(e.id, top(nav).id, "generation-plan")
                   section background-color="transparent"
@@ -1839,9 +1839,6 @@ component Studio
                         text episode.title font="-exact-headline"
                         text `${episode.status.replaceAll("_", " ")} · ${episode.completed} of ${episode.lineCount} ${episode.lineCount == 1 ? "recording" : "recordings"}` font="-exact-footnote" color="-exact-secondary-label"
                         progress value=episode.completed max=max(1,episode.lineCount) aria-label="Generation progress"
-                      button press=refreshCloud disabled=pending(productionAction) class=RowAction testId=routeControl(e.id, top(nav).id, "refresh-production")
-                        image "symbol:refresh" aria-hidden=true
-                        text "Refresh progress"
                       button press=openEpisode(episode.id) disabled=(episode.status != "ready_for_review" or pending(episodeOpened)) class=RowAction testId=routeControl(e.id, top(nav).id, `open-episode-${episode.id}`)
                         image "symbol:waveform" aria-hidden=true
                         text "Open in editor"
@@ -1865,8 +1862,9 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, (e.name == "sync" ? "versions-content" : "compare-content")) position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text (e.name == "syncCompare" ? (syncStatus.otherName != "" ? `${syncStatus.otherName}’s change` : "Compare versions") : "Versions") role="heading" aria-level=2
-              button press=syncRun("refresh","") disabled=pending(syncChanged) aria-label="Refresh versions" testId=routeControl(e.id, top(nav).id, "sync-refresh") color="studio.ink"
-                image "symbol:refresh"
+              if e.name == "sync" and viewport.width >= 700 and not liveUp
+                button press=syncRun("refresh","") disabled=pending(syncChanged) aria-label="Refresh versions" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "sync-refresh") color="studio.ink"
+                  image "symbol:refresh"
             if e.name == "sync"
               list id=routeControl(e.id, top(nav).id, "versions-content") testId=routeControl(e.id, top(nav).id, "versions-content") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshVersions refreshing=pending(syncChanged)
                 if not syncStatus.enabled
@@ -2744,7 +2742,7 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "provider-work-content") position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text (e.name == "providerWork" ? "Background work" : "Job details") role="heading" aria-level=2
-              if e.name == "providerWork" and viewport.width >= 700
+              if e.name == "providerWork" and viewport.width >= 700 and not liveUp
                 button press=refreshCatalogWork disabled=(pending(providerWorkRefreshed) or pending(productionAction)) aria-label="Refresh background work" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-provider-work")
                   image "symbol:refresh"
             if e.name == "providerWork"
@@ -2806,7 +2804,7 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "provider-content") position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text "Providers & limits" role="heading" aria-level=2
-              if viewport.width >= 700
+              if viewport.width >= 700 and not liveUp
                 button press=refreshServiceSettings disabled=pending(settingsRefreshed) aria-label="Refresh providers" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-provider-settings")
                   image "symbol:refresh"
             list id=routeControl(e.id, top(nav).id, "provider-content") testId=routeControl(e.id, top(nav).id, "provider-content") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=refreshServiceSettings refreshing=pending(settingsRefreshed)
@@ -2986,7 +2984,7 @@ component Studio
           column navigationKey=`${e.id}` navigationScroll=routeControl(e.id, top(nav).id, "connections-content") position="absolute" inset=0 bottom=transportSpace background-color="ground.page"
             header
               text "Agent connections" role="heading" aria-level=2
-              if viewport.width >= 700 and not deviceUnpaired
+              if viewport.width >= 700 and not deviceUnpaired and not liveUp
                 button press=refreshServiceSettings disabled=pending(settingsRefreshed) aria-label="Refresh connections" aria-keyshortcuts=(e.id == transportEntry ? "Meta+r" : "") testId=routeControl(e.id, top(nav).id, "refresh-agent-connections")
                   image "symbol:refresh"
             if deviceUnpaired
@@ -3794,8 +3792,6 @@ component TakeWorkbench
               text "Last 10"
             button role="tab" aria-selected=(takeLimit == 0) press=setTakeLimit("0") testId=componentControl(controlsActive, "take-limit-all")
               text "All"
-        button press=reloadTakes disabled=busyTake min-width=44 min-height=44 aria-label="Check for new takes" testId=componentControl(controlsActive, "refresh-takes") color="studio.ink"
-          image "symbol:refresh"
       if takePanel.demo
         text "Two sample takes made on this device. No credits are used." font="-exact-footnote" color="studio.muted" testId=componentControl(controlsActive, "take-demo")
       if takePanel.takes.length == 0
@@ -3989,8 +3985,6 @@ component ProviderReceipt
   view
     column gap=14
       text (not detail.available ? "Job details" : detail.operation == "assistant" and detail.status == "completed" and detail.proposalId == "" ? "Assistant reply" : taskName(detail.operation,detail.status)) font="-exact-title2"
-      button press=refresh disabled=busy buttonStyle="bordered" min-height=44 align-self="flex-start" testId=componentControl(controlsActive, "refresh-provider-task")
-        text "Refresh"
       if detail.available and detail.id == id
         text `${detail.provider == "openai" ? "OpenAI" : "Grok"} · for version ${detail.revision}` font="-exact-footnote" color="-exact-secondary-label" testId=componentControl(controlsActive, "provider-task-status")
         if detail.message != ""

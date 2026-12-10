@@ -16,6 +16,7 @@
  * Fish task id, bounded download retries, 30-minute window) have no journal equivalent, so `jobs`
  * still runs its own state machine under the shared lease rather than through `executeClaimed`.
  */
+import {detached} from '../live';
 import {log} from '../log';
 import type {Fence} from './execution';
 import type {TaskWorker} from './worker';
@@ -104,7 +105,8 @@ export class BackgroundEngine {
   }
   /** Nudges background work after a mutation. */
   readonly kick = (target: KickTarget = 'jobs') => {
-    void this.tick(kickLanes[target]);
+    // Outside the request's live origin (live.ts): the work's results reach the device that asked for it too.
+    detached(() => void this.tick(kickLanes[target]));
   };
   /** Takes the lease (or, with `standby`, waits for it) and ticks every lane on an interval. */
   start(start: {standby?: boolean} = {}) {

@@ -18,6 +18,7 @@ import {commit, currentProject} from './model';
 import {
   decodeCloudBranch,
   amendSync,
+  probeCloud,
   documentPrint,
   downloadBranchAudio,
   fetchSyncBranch,
@@ -67,6 +68,8 @@ export async function autoSync(
   endpoint: string,
   token: string,
   playing: boolean,
+  /** A live wake (members-live.contract): first a GET of the head; nothing more when it is the one this device has. */
+  probe = false,
 ): Promise<AutoSyncReply> {
   if (!/^episode:[a-f0-9-]{36}$/i.test(source)) return {source, ok: true, error: '', action: 'none', incoming: ''};
   let connection: Awaited<ReturnType<typeof syncHttp>>;
@@ -77,12 +80,13 @@ export async function autoSync(
   }
   // The sync state is kept under the endpoint as the person typed it (serviceBase), as every sync source does.
   const service = serviceBase(endpoint),
-    reply = await syncOnce(storage, native, source, service, connection.http, playing);
+    reply = await syncOnce(storage, native, source, service, connection.http, playing, probe);
   // What waits for the owner ("Needs you") rides on the same cycle; a service without it changes nothing.
   if (reply.action !== 'waiting' || reply.ok)
     try {
       const {device} = await readSync(storage, service, source);
-      await refreshPendingEdits(storage, service, source, connection.http, device);
+      // A probe that found nothing new only reads; tidying edits the service already holds waits for a full cycle.
+      await refreshPendingEdits(storage, service, source, connection.http, device, !(probe && reply.action === 'none'));
     } catch {}
   return reply;
 }
@@ -94,6 +98,7 @@ async function syncOnce(
   service: string,
   http: SyncHttp,
   playing: boolean,
+  probe = false,
 ): Promise<AutoSyncReply> {
   const done = (action: AutoSyncAction, error = '', incoming = ''): AutoSyncReply => ({
     source,
@@ -106,11 +111,22 @@ async function syncOnce(
     const waiting = await readSync(storage, service, source);
     // An earlier publication is settled first (the same request key, so a lost reply never duplicates it).
     if (waiting.pending) return done(await settlePending(storage, service, source, http, native, waiting));
+    const pair = await syncPair(storage, source),
+      local = documentPrint(pair.document);
+    // A live wake for a head this device already took (its own publish, a change elsewhere in the episode), with
+    // nothing here left to share: done, with no prepare (a server write) and no branch read. A moved head, or an
+    // edit an earlier cycle did not get out, runs the whole cycle below.
+    if (
+      probe &&
+      waiting.base &&
+      waiting.head === waiting.base &&
+      local === waiting.sharedDocument &&
+      (await probeCloud(storage, service, source, http, waiting.base))
+    )
+      return done('none');
 
-    const pair = await syncPair(storage, source);
     let state = await refreshSync(storage, service, source, http, false, pair.document, pair.review);
     await nextTurn();
-    const local = documentPrint(pair.document);
     let shared = state.sharedDocument;
     // A state from before automatic sync: the base branch says what was last shared.
     if (shared === undefined && state.base) {

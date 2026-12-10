@@ -35,8 +35,8 @@ members Studio
     if (match assistantAsked { case some(r) => r.ok and r.source == project.src, case none => false })
       editAssistantPrompt("")
       blur()
-  task checkAssistant when top(nav).name == "agent" and assistantInbox.source == project.src and assistantInbox.items.filter(t => t.status == "queued" or t.status == "submitting").length > 0
+  task checkAssistant when top(nav).name == "agent" and not liveUp and assistantInbox.source == project.src and assistantInbox.items.filter(t => t.status == "queued" or t.status == "submitting").length > 0
     every(5000, checkAssistant)
   action checkAssistant
     if not pending(agentSynced) and not pending(assistantAsked)
-      send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp)
+      send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp, false)

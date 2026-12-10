@@ -117,7 +117,7 @@ test('lost retake responses are idempotent, local adoption stays local, cloud co
     await app.worker.tick();
     expect((await answer('openProduction', [endpoint, '', episode.id, '', 0, 1], m.store, m.storage)).ok).toBe(true);
     const original = await savedProject(m.store, m.storage);
-    expect((await answer('refreshTakes', [original.src, '1', endpoint, ''], m.store, m.storage)).ok).toBe(true);
+    expect((await answer('refreshTakes', [original.src, '1', endpoint, '', false], m.store, m.storage)).ok).toBe(true);
     const args = [original.src, '1', 'The replacement line.', '[excited]', 'client-takes', endpoint, ''] as [
       string,
       string,
@@ -142,7 +142,7 @@ test('lost retake responses are idempotent, local adoption stays local, cloud co
     await app.worker.tick();
     expect(paid).toBe(2);
     expect(app.store.list()).toHaveLength(2);
-    await answer('refreshTakes', [original.src, '1', endpoint, ''], m.store, m.storage);
+    await answer('refreshTakes', [original.src, '1', endpoint, '', false], m.store, m.storage);
     const panel = await answer('takePanel', [original.src, original.revision, '1', 0], m.store, m.storage);
     const next = panel.takes.find(t => !t.current)!;
     const preview = await answer(
@@ -200,7 +200,7 @@ test('lost retake responses are idempotent, local adoption stays local, cloud co
     expect(missing.ok).toBe(true);
     expect(JSON.parse(missing.spec).clips[0].src).toBe(`app:/data/${first.id}.wav`);
     expect(freshProject.assets[0].src).toBe(`app:/data/${next.id}.wav`);
-    await answer('refreshTakes', [freshProject.src, '1', endpoint, ''], fresh.store, fresh.storage);
+    await answer('refreshTakes', [freshProject.src, '1', endpoint, '', false], fresh.store, fresh.storage);
     expect((await answer('buildAudition', auditionArgs, fresh.store, fresh.storage)).ok).toBe(true);
     const originalDownload = await answer(
       'buildAudition',

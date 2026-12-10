@@ -34,7 +34,7 @@ members Studio
     send providerTaskRefreshed = refreshProviderTask(taskSource, taskId, endpoint, token, "refresh")
   action recoverProviderTask
     send providerTaskRefreshed = refreshProviderTask(taskSource, taskId, endpoint, token, "recover")
-  task watchProviderTask when providerTaskRoute(top(nav).name) and providerTask.source == taskSource and (providerTask.status == "queued" or providerTask.status == "submitting")
+  task watchProviderTask when providerTaskRoute(top(nav).name) and not liveUp and providerTask.source == taskSource and (providerTask.status == "queued" or providerTask.status == "submitting")
     every(5000, watchProviderTask)
   action watchProviderTask
     if not pending(providerTaskRefreshed) and not pending(providerRequestedAgain)

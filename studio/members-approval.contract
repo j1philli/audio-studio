@@ -43,7 +43,7 @@ members Studio
       case some(r)
         if r.ok and r.source == project.src
           autoAttempt = ""
-          send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp)
+          send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp, false)
       case none
   task acceptVerifiedProposal when top(nav).name == "agent" and documentReady and paused and not auditionActive and mixReady and not autoBusy and not (pending(saved) or autoBusy) and not pending(agentDecided) and not pending(agentSynced) and not pending(assistantAsked) and autoCandidate.length > 0 and autoAttempt != autoCandidateKey key=autoCandidateKey
     after(1, acceptVerifiedProposal)

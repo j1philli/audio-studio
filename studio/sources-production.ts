@@ -169,28 +169,29 @@ export const productionSources = {
         api(endpoint, '/v1/providers', token, store),
       ]);
       await saveProviderAvailability(storage, providers);
-      return changeLibrary(storage, stamp, l => ({
-        ...l,
-        // DEV-43: set on every refresh, so a service rolled back to one without archiving clears it.
-        archiving: remote.archiving === true,
-        liveEditing: remote.liveEditing === true,
-        cloudShows: remote.shows,
-        episodes: remote.episodes.map((e: any) => ({
-          ...e,
-          // DEV-43: an archive or unarchive made here after this refresh began is newer than its list.
-          ...((l.archiveEdits?.[e.id] ?? 0) > seen ? archiveOf(l.episodes.find(local => local.id === e.id)) : {}),
-          remoteShowId: e.showId,
-          showId: e.showId ? remoteOwner(l, e.showId) : `legacy:${e.showName}`,
-        })),
-        remoteOwners: {
-          ...l.remoteOwners,
-          ...Object.fromEntries(remote.shows.map((s: any) => [s.id, remoteOwner(l, s.id)])),
-        },
-        connected: status.connected,
-        remaining: Math.max(0, status.budget - (status.reserved || 0)),
-      }));
+      return changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen));
     } catch (e) {
       return refuse(e);
+    }
+  },
+  /**
+   * The library as the service has it now, quietly (members-live.contract: a live change, a launch, a reconnect):
+   * no provider read, and no write or refresh when nothing changed (`changed` 0).
+   */
+  pullLibrary: async ([endpoint, token, stamp], store, storage) => {
+    try {
+      const before = await readLibrary(storage),
+        seen = before.archiveSeq ?? 0;
+      const [remote, status] = await Promise.all([
+        api(endpoint, '/v1/library', token, store),
+        api(endpoint, '/v1/status', token, store),
+      ]);
+      const next = mergeCloudLibrary(before, remote, status, seen);
+      if (sameCloudLibrary(before, next)) return {ok: true, error: '', changed: 0};
+      const changed = await changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen));
+      return {...changed, changed: changed.ok ? 1 : 0};
+    } catch (e) {
+      return {...refuse(e), changed: 0};
     }
   },
   /** Removes a local draft from its show; a cloud episode prepared from it stays (`deleteDraft`). */
@@ -621,3 +622,33 @@ export const productionSources = {
     }
   },
 } satisfies Partial<Sources>;
+
+/** The service's library and status merged into this device's (refreshProduction, pullLibrary). */
+function mergeCloudLibrary(l: Library, remote: any, status: any, seen: number): Library {
+  return {
+    ...l,
+    // DEV-43: set on every refresh, so a service rolled back to one without archiving clears it.
+    archiving: remote.archiving === true,
+    liveEditing: remote.liveEditing === true,
+    cloudShows: remote.shows,
+    episodes: remote.episodes.map((e: any) => ({
+      ...e,
+      // DEV-43: an archive or unarchive made here after this refresh began is newer than its list.
+      ...((l.archiveEdits?.[e.id] ?? 0) > seen ? archiveOf(l.episodes.find(local => local.id === e.id)) : {}),
+      remoteShowId: e.showId,
+      showId: e.showId ? remoteOwner(l, e.showId) : `legacy:${e.showName}`,
+    })),
+    remoteOwners: {
+      ...l.remoteOwners,
+      ...Object.fromEntries(remote.shows.map((s: any) => [s.id, remoteOwner(l, s.id)])),
+    },
+    connected: status.connected,
+    remaining: Math.max(0, status.budget - (status.reserved || 0)),
+  };
+}
+/** Whether a pull changed nothing this device shows from the service. */
+function sameCloudLibrary(a: Library, b: Library) {
+  const view = (l: Library) =>
+    JSON.stringify([l.archiving, l.liveEditing, l.cloudShows, l.episodes, l.remoteOwners, l.connected, l.remaining]);
+  return view(a) === view(b);
+}

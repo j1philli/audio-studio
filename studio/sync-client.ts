@@ -341,6 +341,24 @@ async function versionPage(http: SyncHttp, episode: string, before: number) {
   await history.text().catch(() => '');
   return reply(await http(`/v1/sync/episodes/${episode}?before=${before}`));
 }
+/**
+ * A live wake's check, with GETs only (members-live.contract): whether the cloud head is still `base`, the version
+ * this device has. When it is, the version list is kept current (another device's branch can arrive without moving
+ * the head) and nothing else runs: no prepare, which is a server write, and no branch read.
+ */
+export async function probeCloud(storage: Storage, service: string, source: string, http: SyncHttp, base: string) {
+  const page = z
+    .object({head: hash.nullable(), items: z.array(entry), hasMore: z.boolean(), next: z.number()})
+    .strict()
+    .parse(await versionPage(http, source.slice(8), Number.MAX_SAFE_INTEGER));
+  if (page.head !== base) return false;
+  const known = (await readSync(storage, service, source)).items.slice(0, page.items.length);
+  if (syncValueHash(known) !== syncValueHash(page.items))
+    await amendSync(storage, service, source, state =>
+      state.head === base ? {...state, items: page.items, hasMore: page.hasMore, next: page.next, error: ''} : state,
+    );
+  return true;
+}
 export async function refreshSync(
   storage: Storage,
   service: string,

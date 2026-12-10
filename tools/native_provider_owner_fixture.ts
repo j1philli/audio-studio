@@ -171,7 +171,7 @@ try {
       url(next.id),
       ...settled,
       ...(host === 'macos' ? ['resize 1100 780'] : []),
-      'tap refresh-provider-task',
+      'clock +1500 real', // a live change, no button
       ...settled,
       'state providerTask.status',
       'state providerTask.message',

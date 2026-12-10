@@ -14,8 +14,7 @@ members Studio
     leavePreview()
     rippleTake = v
   action reloadTakes
-    takeNotice = "Take list refreshed."
-    send takeAction = refreshTakes(project.src, focusedClip, endpoint, token)
+    send takeAction = refreshTakes(project.src, focusedClip, endpoint, token, false)
   action queueRetake
     if retakeOwner != passageIdentity
       resetComparison()
@@ -24,7 +23,7 @@ members Studio
   action authorizeUncertainRetake
     send takeAction = requestUncertainRetake(project.src, focusedClip, retakeText, retakeDirection, clientStamp, endpoint, token)
   action submitRetake
-    takeNotice = "Retake queued. The current performance stays in use. Refresh to check progress."
+    takeNotice = "Retake queued. The current performance stays in use. It appears here when it’s ready."
     send takeAction = requestRetake(project.src, focusedClip, retakeText, retakeDirection, clientStamp, endpoint, token)
   action previewCandidate(id: string)
     beginPreview("candidate", id)

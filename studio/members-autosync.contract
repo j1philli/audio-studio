@@ -10,32 +10,38 @@ members Studio
   // The timeline's revision moves with every edit, undo and redo, and never with a note.
   derive autoSyncEditKey = `${project.src}|${project.revision}`
   // On open and 3 s after the last edit; an edit made while a sync was in flight goes when it ends
-  // (checked each second); every 30 s otherwise, to take edits made on another device.
+  // (checked each second). Edits made on another device come in live (members-live.contract); every 30 s while the
+  // live feed is not open.
   task autoSyncAfterEdit when canAutoSync key=autoSyncEditKey
     after(3000, runAutoSync)
   task followAutoSync when canAutoSync and autoSyncedKey != "" and autoSyncEditKey != autoSyncedKey
     every(1000, runAutoSync)
-  task pollAutoSync when canAutoSync key=project.src
+  task pollAutoSync when canAutoSync and not liveUp key=project.src
+    every(30000, runAutoSync)
+  // While the feed is open nothing polls, so a cycle that failed (the service was briefly unreachable) is tried again.
+  derive autoSyncFailed = match autoSynced { case some(r) => r.source == project.src and not r.ok, case none => false }
+  task retryAutoSync when canAutoSync and liveUp and autoSyncFailed key=project.src
     every(30000, runAutoSync)
   action runAutoSync
     if canAutoSync and not pending(autoSynced) and not pending(syncChanged)
       autoSyncedKey = autoSyncEditKey
-      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive)
+      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive, false)
   action afterAutoSync
     match autoSynced
       case some(r)
         if r.source == project.src and r.action == "updated"
           refresh project
           refresh workspace
-        if r.source == project.src and r.action != "none"
+        if r.source == project.src and (r.action != "none" or top(nav).name == "sync")
           refresh syncStatus
         if r.source == project.src
           refresh syncEdits
       case none
-  // An agent's newer edit waiting for playback to pause ("Grokbot's changes load when you pause"); it loads
-  // a moment after the pause rather than at the next 30 s poll.
+  // A newer edit waiting for playback to pause ("Grokbot's changes load when you pause"), from an agent or another
+  // device; it loads a moment after the pause rather than at the next poll.
   derive incomingAgent = match autoSynced { case some(r) => (r.source == project.src and r.ok and r.action == "waiting" ? r.incoming : ""), case none => "" }
-  task autoSyncOnPause when canAutoSync and incomingAgent != "" and paused and not auditionActive key=project.src
+  derive autoSyncHeld = match autoSynced { case some(r) => r.source == project.src and r.ok and r.action == "waiting", case none => false }
+  task autoSyncOnPause when canAutoSync and autoSyncHeld and paused and not auditionActive key=project.src
     after(800, runAutoSync)
   // Quiet: said only on Versions, and only when the person has something to do or the sync failed.
   derive autoSyncNotice = match autoSynced { case some(r) => r.source != project.src ? "" : (r.action == "conflict" ? "Changed on another device too · compare to keep both" : r.error), case none => "" }

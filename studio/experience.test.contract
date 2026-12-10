@@ -195,7 +195,7 @@ test "the four episode workflow destinations expose their actions without overfl
   clock settle
   expect state episodeSection == "agents"
   expect tree has "assistant-prompt"
-  expect tree has "sync-agent"
+  expect tree missing "sync-agent"
   tap "section-edit"
   clock settle
   expect text "episode-heading" == "The first listen"

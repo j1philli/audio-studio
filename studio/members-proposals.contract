@@ -11,7 +11,7 @@ members Studio
       visit(path("proposal", owner, project.src, id))
   action syncAgent
     autoAttempt = ""
-    send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp)
+    send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp, false)
   action decideProposal(id: string, choice: string)
     let ticket = transportTicket + 1
     leavePreview()

@@ -80,7 +80,6 @@ members Studio
       scriptEditorKey = scriptEditorKey + 1
       editorScript = production.script
   action refreshCloud
-    productionNotice = "Up to date."
     send productionAction = refreshProduction(endpoint, token, clientStamp)
   action afterProductionAction
     if top(nav).name == "production"

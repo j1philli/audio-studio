@@ -20,7 +20,7 @@ members Studio
       send listeningShared = shareListening(project.src, endpoint, token, clientStamp, at, not paused, selected, viewMode, rangeStart, rangeEnd, reviewRange)
   task takeSpotOnOpen when canHandOff key=project.src
     after(300, takeSpot)
-  task pollSpot when canHandOff and paused
+  task pollSpot when canHandOff and paused and not liveUp
     every(10000, takeSpot)
   action takeSpot
     if canHandOff and paused and not pending(listeningTaken)

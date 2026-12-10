@@ -140,7 +140,7 @@ try {
       'tap section-agents',
       'clock data',
       'clock settle',
-      'tap sync-agent',
+      'clock +1500 real', // a live change, no button
       'clock data',
       'clock settle',
       'clock +1000',
@@ -171,7 +171,7 @@ try {
     'tap section-agents',
     'clock data',
     'clock settle',
-    'tap sync-agent',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'state project.revision',
@@ -260,7 +260,7 @@ try {
     'tap section-agents',
     'clock data',
     'clock settle',
-    'tap sync-agent',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'tap proposal-' + veto.id,
@@ -350,7 +350,7 @@ try {
     'clock data',
     'clock settle',
     ...(host === 'macos' ? ['resize 1100 780'] : []),
-    'tap refresh-provider-task',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'state providerTask.available',

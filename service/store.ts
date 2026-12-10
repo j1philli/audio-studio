@@ -1,4 +1,5 @@
 import {stableJSON} from '../studio/stable-json';
+import {LiveBus} from './live';
 import {Database} from 'bun:sqlite';
 import {mkdirSync, chmodSync, copyFileSync, existsSync, linkSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -39,6 +40,8 @@ export type EnqueueOptions = {
 };
 export class Store {
   db: Database;
+  /** The live change feed (live.ts): every module that writes what an app shows publishes its topic here. */
+  readonly live = new LiveBus();
   constructor(public dir = resolve(process.env.DATA_DIR || '.runtime')) {
     mkdirSync(dir, {recursive: true, mode: 0o700});
     chmodSync(dir, 0o700);

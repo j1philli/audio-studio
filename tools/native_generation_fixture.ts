@@ -115,7 +115,7 @@ try {
     ...settled,
     'tap production-generate',
     ...settled,
-    'tap refresh-generation',
+    'clock +1500 real', // a live change, no button
     ...settled,
     'state production.generationReady',
     'tap prepare-episode',
