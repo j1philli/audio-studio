@@ -3,10 +3,14 @@ import type {Storage} from './app.contract.d.ts';
 import type {TakeCache, Candidate} from './takes';
 import {database} from './db';
 import {nextTurn} from './turns';
+import {isReference, scanReferences} from './reference-scan';
 const candidatePath = /^app:\/data\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.wav$/i;
-/** Cleanup reads every saved reference file whole: at most this many, each at most this size. */
+/**
+ * Cleanup reads every saved reference file: at most this many, each at most this size. A file is read as bytes and
+ * scanned a step at a time (reference-scan.ts), never parsed whole, so only its bytes are held.
+ */
 export const MAX_REFERENCE_FILES = 2048,
-  MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
+  MAX_REFERENCE_BYTES = 32 * 1024 * 1024;
 const metadata = (name: string) =>
   name.endsWith('.json') && name !== 'takes.json' && name !== 'sync-recordings.json' && !name.startsWith('take-asset-');
 export function referencedAudio(value: unknown, found = new Set<string>()) {
@@ -17,10 +21,10 @@ export function referencedAudio(value: unknown, found = new Set<string>()) {
       throw new Error('The reference index exceeds its safe scan bound. No recordings were removed.');
     const node = stack.pop();
     if (typeof node === 'string') {
-      if (node.startsWith('app:/data/') && node.endsWith('.wav')) found.add(node);
+      if (isReference(node)) found.add(node);
     } else if (node && typeof node === 'object') {
       for (const [key, v] of Object.entries(node)) {
-        if (key.startsWith('app:/data/') && key.endsWith('.wav')) found.add(key);
+        if (isReference(key)) found.add(key);
         stack.push(v);
       }
     }
@@ -82,26 +86,54 @@ export function candidateRetention(
     protected: protectedCandidates.size,
   };
 }
+/** Rows read per query, and the body text one turn may scan before it ends (turns.ts). */
+const ROW_PAGE = 32,
+  TURN_TEXT = 262144;
 /**
  * Every recording the app database names (docs/STATE-ARCHITECTURE.md): the open document, notes, sync state and the
  * other state rows. Waveform bins name none and are skipped. Cleanup never removes one of these.
+ *
+ * Each table is read a page of rows at a time, and only rows that can name a recording: one whose text holds
+ * `app:/data/`, or an escape (\u or \/) that could spell it. A large row is scanned in steps; a turn ends after each
+ * page and whenever about 256 KB of text has been read, so no whole table is held or parsed in one turn.
  */
 async function databaseReferences(storage: Storage) {
   const db = await database(storage),
-    found = new Set<string>();
-  for (const [table, where] of [
+    found = new Set<string>(),
+    encoder = new TextEncoder();
+  for (const [table, kind] of [
     ['doc_meta', ''],
     ['doc_states', ''],
-    ['doc_pool', " WHERE kind <> 'bins'"],
+    ['doc_pool', " AND kind <> 'bins'"],
     ['review_meta', ''],
     ['review_notes', ''],
     ['review_receipts', ''],
     ['sync_state', ''],
     ['state_files', ''],
   ]) {
-    for (const row of (await db.query(`SELECT body FROM ${table}${where}`)).rows)
-      referencedAudio(JSON.parse(String(row[0])), found);
-    await nextTurn();
+    let after: number | null = null,
+      read = 0;
+    for (;;) {
+      const {rows} = await db.query(
+        `SELECT rowid, body FROM ${table} WHERE (? IS NULL OR rowid > ?)${kind}` +
+          ` AND (instr(body, 'app:/data/') > 0 OR instr(body, '\\u') > 0 OR instr(body, '\\/') > 0)` +
+          ` ORDER BY rowid LIMIT ${ROW_PAGE}`,
+        [after, after],
+      );
+      for (const row of rows) {
+        after = Number(row[0]);
+        const body = String(row[1]);
+        if (body.length > TURN_TEXT) await scanReferences(encoder.encode(body), found);
+        else referencedAudio(JSON.parse(body), found);
+        read += body.length;
+        if (read >= TURN_TEXT) {
+          read = 0;
+          await nextTurn();
+        }
+      }
+      await nextTurn();
+      if (rows.length < ROW_PAGE) break;
+    }
   }
   return [...found].sort();
 }
@@ -119,8 +151,8 @@ export async function retentionPlan(
     );
   const refs = new Set(active),
     signatures: {path: string; size: number; modifiedMs: number}[] = [];
-  // Each file is parsed and dropped before the next, so only the per-file size bounds memory; there is no limit
-  // on the total. A turn ends after each file to hold the data module's turn budget.
+  // Each file is scanned and dropped before the next, so only the per-file size bounds memory; there is no limit
+  // on the total. The scan ends its turn every 128 KB, and after each file, to hold the data module's turn budget.
   for (const name of names) {
     if (name.includes('/') || name.includes('\\')) throw new Error('The data index returned an invalid file name.');
     const path = 'app:/data/' + name,
@@ -130,8 +162,12 @@ export async function retentionPlan(
       throw new Error(
         `The saved reference ${name} is ${(stat.size / 1048576).toFixed(1)} MB, over the ${MAX_REFERENCE_BYTES / 1048576} MB cleanup can check. No recordings were removed.`,
       );
-    const body = await storage.fs.readFile(path);
-    referencedAudio(JSON.parse(new TextDecoder().decode(body)), refs);
+    try {
+      await scanReferences(new Uint8Array(await storage.fs.readFile(path)), refs);
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+      throw new Error(`The saved reference ${name} is damaged (${e.message}). No recordings were removed.`);
+    }
     signatures.push({path, size: stat.size, modifiedMs: stat.modifiedMs});
     await nextTurn();
   }
