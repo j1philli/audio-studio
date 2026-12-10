@@ -71,7 +71,7 @@ test('native data controller shares context, accepts offline first, and reconcil
       (
         await answer(
           'syncAgentInbox',
-          [p.src, endpoint, 'controller-test', 'native-controller-client'],
+          [p.src, endpoint, 'controller-test', 'native-controller-client', false],
           m.store,
           m.storage,
         )
@@ -86,7 +86,12 @@ test('native data controller shares context, accepts offline first, and reconcil
       explanation: 'Keep the delivery.',
       operations: [{kind: 'gain', clip: '1', gain: 0.4}],
     });
-    await answer('syncAgentInbox', [p.src, endpoint, '', 'later-stamp-must-not-change-client'], m.store, m.storage);
+    await answer(
+      'syncAgentInbox',
+      [p.src, endpoint, '', 'later-stamp-must-not-change-client', false],
+      m.store,
+      m.storage,
+    );
     let inbox = await answer('agentInbox', [p.src], m.store, m.storage);
     expect(inbox.items[0].status).toBe('pending');
     const result = await answer(

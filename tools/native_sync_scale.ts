@@ -136,7 +136,7 @@ try {
       'tap open-sync',
       'clock data',
       'clock settle',
-      'tap sync-refresh',
+      'clock +1500 real', // a live change, no button
       'clock data',
       'clock settle',
       'state syncError',

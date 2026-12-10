@@ -240,13 +240,13 @@ try {
       'tap pronunciation-tasks',
       'clock data',
       'clock settle',
-      'tap sync-agent',
+      'clock +1500 real', // a live change, no button
       'clock data',
       'clock settle',
       'tap provider-receipt-' + task.id,
       'clock data',
       'clock settle',
-      'tap refresh-provider-task',
+      'clock +1500 real', // a live change, no button
       'clock data',
       'clock settle',
       'tap retain-pronunciation',

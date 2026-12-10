@@ -122,7 +122,7 @@ test('mixed-provider episodes reserve separate budgets atomically and USD record
       ).ok,
     ).toBe(true);
     await app.provider.worker.tick();
-    await answer('refreshTakes', [project.src, '2', endpoint, ''], m.store, m.storage);
+    await answer('refreshTakes', [project.src, '2', endpoint, '', false], m.store, m.storage);
     const remote = app.production.takes.list(ep.id, '2', 0),
       take = remote.takes.find(t => !t.original)!;
     expect(take.status).toBe('succeeded');

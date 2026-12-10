@@ -154,7 +154,7 @@ try {
     'tap open-sync',
     'clock data',
     'clock settle',
-    'tap sync-refresh',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'state syncError',
@@ -246,7 +246,7 @@ try {
   const compare = [
     'clock data',
     'clock settle',
-    'tap sync-refresh',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'tap sync-branch-' + remote.version,
@@ -346,7 +346,7 @@ try {
   const adoptOps = [
     'clock data',
     'clock settle',
-    'tap sync-refresh',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'tap sync-adopt-merged',
@@ -600,7 +600,7 @@ try {
     'tap production-cast',
     'clock data',
     'clock settle',
-    'tap refresh-production',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'clock +500 real',

@@ -67,7 +67,7 @@ test('native automatic acceptance parks the audio owner, retains the exact polic
     m.files.set('app:/data/' + job.id + '.wav', readFileSync(dir + '/' + job.id + '.wav'));
     const rules = app.approval.policy(ep.id);
     app.approval.update(ep.id, {expectedRevision: 0, policy: {...rules.policy, enabled: true}});
-    await answer('syncAgentInbox', [p.src, endpoint, 'native-auto-test', 'native-client'], m.store, m.storage);
+    await answer('syncAgentInbox', [p.src, endpoint, 'native-auto-test', 'native-client', false], m.store, m.storage);
     const context = app.agents.contexts(ep.id).items[0];
     const proposal = app.agents.propose({
       context: context.id,
@@ -76,7 +76,7 @@ test('native automatic acceptance parks the audio owner, retains the exact polic
       explanation: 'Keep all words.',
       operations: [{kind: 'gain', clip: '1', gain: 0.75}],
     });
-    await answer('syncAgentInbox', [p.src, endpoint, '', 'native-client'], m.store, m.storage);
+    await answer('syncAgentInbox', [p.src, endpoint, '', 'native-client', false], m.store, m.storage);
     expect((await answer('agentInbox', [p.src], m.store, m.storage)).items[0].eligible).toBe(true);
     const native = {
       available: true,
@@ -126,7 +126,9 @@ test('native automatic acceptance parks the audio owner, retains the exact polic
         )
       ).ok,
     ).toBe(true);
-    expect((await answer('syncAgentInbox', [p.src, endpoint, '', 'native-client'], m.store, m.storage)).ok).toBe(true);
+    expect((await answer('syncAgentInbox', [p.src, endpoint, '', 'native-client', false], m.store, m.storage)).ok).toBe(
+      true,
+    );
     const transport = globalThis.fetch;
     let applied: {ok: boolean; parked: boolean; at: number};
     globalThis.fetch = Object.assign(

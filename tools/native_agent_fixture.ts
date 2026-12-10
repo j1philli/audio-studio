@@ -172,7 +172,7 @@ try {
       'tap section-agents',
       'clock data',
       'clock settle',
-      'tap sync-agent',
+      'clock +1500 real', // a live change, no button
       'clock data',
       'clock settle',
       'state agentSynced',
@@ -211,7 +211,7 @@ try {
     'clock data',
     'clock settle',
     ...(host === 'macos' ? ['resize 1100 780'] : []),
-    'tap sync-agent',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'tap proposal-' + moved.id,
@@ -263,7 +263,7 @@ try {
     'clock data',
     'clock settle',
     ...(host === 'macos' ? ['resize 1100 780'] : []),
-    'tap sync-agent',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'tap proposal-' + proposal.id,
@@ -450,7 +450,7 @@ try {
     'tap ask-assistant',
     'clock data',
     'clock settle',
-    'tap sync-agent',
+    'clock +1500 real', // a live change, no button
     'clock data',
     'clock settle',
     'state assistantInbox.items.0.status',

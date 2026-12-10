@@ -37,16 +37,27 @@ export function sseReader(body: ReadableStream<Uint8Array>) {
     decoder = new TextDecoder(),
     queue: SseFrame[] = [];
   let buffer = '',
-    done = false;
-  const pump = async () => {
-    const {value, done: end} = await reader.read();
-    if (end) {
-      done = true;
-      return;
-    }
-    const parsed = parseSse(buffer + decoder.decode(value, {stream: true}));
-    buffer = parsed.rest;
-    queue.push(...parsed.frames);
+    done = false,
+    reading: Promise<void> | null = null;
+  // One read at a time: a wait that times out leaves its read running, and the next wait joins it.
+  const pump = () => {
+    reading ??= reader.read().then(
+      ({value, done: end}) => {
+        reading = null;
+        if (end) {
+          done = true;
+          return;
+        }
+        const parsed = parseSse(buffer + decoder.decode(value, {stream: true}));
+        buffer = parsed.rest;
+        queue.push(...parsed.frames);
+      },
+      () => {
+        reading = null;
+        done = true;
+      },
+    );
+    return reading;
   };
   return {
     async next(ms = 2000): Promise<SseFrame | null> {
@@ -55,7 +66,7 @@ export function sseReader(body: ReadableStream<Uint8Array>) {
         const left = deadline - Date.now();
         if (left <= 0) return null;
         const timeout = new Promise<'timeout'>(r => setTimeout(() => r('timeout'), left));
-        if ((await Promise.race([pump(), timeout])) === 'timeout') return null;
+        if ((await Promise.race([pump(), timeout])) === 'timeout') return queue.shift() ?? null;
       }
       return queue.shift() ?? null;
     },

@@ -169,7 +169,9 @@ export const takeSources = {
       return {...blank, error: errorMessage(e)};
     }
   },
-  refreshTakes: async ([source, clipId, endpoint, token], store, storage) => {
+  // `quiet` (a live pull, members-live.contract): reads only; a retake missing from the list is settled by the
+  // full refresh when the takes are opened, not here.
+  refreshTakes: async ([source, clipId, endpoint, token, quiet], store, storage) => {
     try {
       const project = await read(storage);
       if (project.src !== source) throw new Error('The active session changed.');
@@ -182,7 +184,7 @@ export const takeSources = {
         store,
       );
       const pending = entryFor(context, await readCache(storage, source)).pending;
-      if (pending && !remote.takes.some((t: any) => t.requestKey === pending.key)) {
+      if (!quiet && pending && !remote.takes.some((t: any) => t.requestKey === pending.key)) {
         const resolved = await api(endpoint, `/v1/episodes/${context.episodeId}/retake/resolve`, token, store, {
           lineId: context.lineId,
           requestKey: pending.key,

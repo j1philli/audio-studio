@@ -209,9 +209,9 @@ export const agentSources = {
       items: view.items.map(p => ({...p, origin: proposalOrigin(asked.find(t => t.proposalId === p.id))})),
     };
   },
-  syncAgentInbox: async ([source, endpoint, token, stamp], store, storage) => {
+  syncAgentInbox: async ([source, endpoint, token, stamp, quiet], store, storage) => {
     try {
-      return await refreshAgentInbox(storage, source, endpoint, token, store, stamp);
+      return await refreshAgentInbox(storage, source, endpoint, token, store, stamp, quiet);
     } catch (e) {
       return {ok: false, error: errorMessage(e), source};
     }

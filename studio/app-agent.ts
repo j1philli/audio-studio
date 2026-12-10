@@ -52,8 +52,19 @@ export async function refreshAgentInbox(
   token: string,
   store: SecretStore,
   stamp: string,
+  /**
+   * A live pull (members-live.contract): reads only. No context upload (it would announce a change and poke every
+   * other device back) and no automatic approval (the Agents tab's own sync decides those, as before).
+   */
+  quiet = false,
 ) {
-  const {connection, project} = await shareAgentContext(storage, source, endpoint, token, store, stamp);
+  const {connection, project} = quiet
+    ? await (async () => {
+        const project = await read(storage);
+        assertSource(project, source);
+        return {project, connection: await reviewConnection(endpoint, token, store)};
+      })()
+    : await shareAgentContext(storage, source, endpoint, token, store, stamp);
   let before = Number.MAX_SAFE_INTEGER;
   while (true) {
     const page = await api(
@@ -84,64 +95,67 @@ export async function refreshAgentInbox(
     if (!page.hasMore) break;
     before = page.next;
   }
-  const rule = await cachePolicy(
-    storage,
-    source,
-    connection.base,
-    await api(connection.base, `/v1/episodes/${source.slice(8)}/approval`, connection.credential, store),
-  );
+  const rule = quiet
+    ? null
+    : await cachePolicy(
+        storage,
+        source,
+        connection.base,
+        await api(connection.base, `/v1/episodes/${source.slice(8)}/approval`, connection.credential, store),
+      );
   const box = await readMailbox(storage, source);
-  for (const item of box.entries) {
-    let eligibility: typeof item.eligibility;
-    if (
-      rule.policy.enabled &&
-      item.remote === 'pending' &&
-      !item.decision &&
-      item.proposal.revision === project.revision &&
-      item.proposal.base === projectIdentity(project)
-    ) {
-      const evidence = assessmentSchema.parse(
-          await api(
-            connection.base,
-            `/v1/agent/proposals/${item.proposal.id}/assessment`,
-            connection.credential,
-            store,
+  if (rule)
+    for (const item of box.entries) {
+      let eligibility: typeof item.eligibility;
+      if (
+        rule.policy.enabled &&
+        item.remote === 'pending' &&
+        !item.decision &&
+        item.proposal.revision === project.revision &&
+        item.proposal.base === projectIdentity(project)
+      ) {
+        const evidence = assessmentSchema.parse(
+            await api(
+              connection.base,
+              `/v1/agent/proposals/${item.proposal.id}/assessment`,
+              connection.credential,
+              store,
+            ),
           ),
-        ),
-        decision = approvalDecision(proposalPlan(project, item.proposal), rule.policy, evidence);
-      eligibility = {
-        policyRevision: rule.revision,
-        policy: rule.policy,
-        evidence,
-        automatic: decision.automatic,
-        reasons: decision.reasons.concat(evidence.reasons),
-      };
-      if (decision.automatic) {
-        const grant = readAuthorization(
-          await api(
-            connection.base,
-            `/v1/agent/proposals/${item.proposal.id}/auto-grant`,
-            connection.credential,
-            store,
-            {policyRevision: rule.revision},
-          ),
-        );
-        if (grant.proposalId !== item.proposal.id || grant.base !== item.proposal.base)
-          throw new Error('The authorization names a different edit.');
-        await changeMailbox(storage, source, current => ({
-          ...current,
-          entries: current.entries.map(e =>
-            e.proposal.id === item.proposal.id ? {...e, remote: 'authorized', authorization: grant, eligibility} : e,
-          ),
-        }));
-        continue;
+          decision = approvalDecision(proposalPlan(project, item.proposal), rule.policy, evidence);
+        eligibility = {
+          policyRevision: rule.revision,
+          policy: rule.policy,
+          evidence,
+          automatic: decision.automatic,
+          reasons: decision.reasons.concat(evidence.reasons),
+        };
+        if (decision.automatic) {
+          const grant = readAuthorization(
+            await api(
+              connection.base,
+              `/v1/agent/proposals/${item.proposal.id}/auto-grant`,
+              connection.credential,
+              store,
+              {policyRevision: rule.revision},
+            ),
+          );
+          if (grant.proposalId !== item.proposal.id || grant.base !== item.proposal.base)
+            throw new Error('The authorization names a different edit.');
+          await changeMailbox(storage, source, current => ({
+            ...current,
+            entries: current.entries.map(e =>
+              e.proposal.id === item.proposal.id ? {...e, remote: 'authorized', authorization: grant, eligibility} : e,
+            ),
+          }));
+          continue;
+        }
       }
+      await changeMailbox(storage, source, current => ({
+        ...current,
+        entries: current.entries.map(e => (e.proposal.id === item.proposal.id ? {...e, eligibility} : e)),
+      }));
     }
-    await changeMailbox(storage, source, current => ({
-      ...current,
-      entries: current.entries.map(e => (e.proposal.id === item.proposal.id ? {...e, eligibility} : e)),
-    }));
-  }
   await refreshAssistantInbox(storage, source, connection.base, before =>
     api(
       connection.base,

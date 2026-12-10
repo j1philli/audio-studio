@@ -1131,6 +1131,9 @@ shape DeviceRevoked
 // Mac window is hidden.
 shape PageFacts
   visibilityState: string
+  // iOS suspends a backgrounded app (no audio playing): the live feed closes in the commit that sets it.
+  frozen: bool
+  onLine: bool
 
 // The system's Now Playing and the media commands it delivered (sources-media.ts). `seq` counts
 // commands within one native `session`; `seekSeq` is the `seq` of the last one that moved the
@@ -1174,6 +1177,18 @@ shape NotesPull
   ok: bool
   error: string
   changed: number
+
+// The live feed (studio/live.ts, members-live.contract): `n` is a topic's change counter on this device; `resets`
+// counts "re-pull everything shown" (a first connection, a reset, another service). `status`: open, down,
+// unsupported (an older service: polling as before) or unauthorized.
+shape LiveTopic
+  topic: string
+  n: number
+
+shape LiveFeed
+  status: string
+  resets: number
+  topics: LiveTopic[]
 
 // A place in an episode another device reported (members-handoff.contract); `found` false when none is new.
 shape ListeningTake

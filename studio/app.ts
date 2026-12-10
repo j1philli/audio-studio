@@ -1,6 +1,7 @@
 // The data module bound by app.contract: `answer` dispatches each source to its handler. Handlers live in
 // sources-*.ts by feature; shared internals in app-*.ts.
 import type {Answer, Sources} from './app.contract.d.ts';
+import {liveSources} from './live';
 import {voiceSources} from './sources-voice';
 import {pronunciationSources} from './sources-pronunciation';
 import {musicSources} from './sources-music';
@@ -45,6 +46,7 @@ const sources: Sources = {
   ...playbackSources,
   ...pairingSources,
   ...mediaSources,
+  ...liveSources,
 };
 // A spread silently keeps the last of two handlers with one name. Each part's handlers must all reach
 // `sources`: a name defined twice, or a part missing from either list, refuses to load.
@@ -68,6 +70,7 @@ const parts = [
   playbackSources,
   pairingSources,
   mediaSources,
+  liveSources,
 ];
 if (parts.reduce((n, part) => n + Object.keys(part).length, 0) !== Object.keys(sources).length)
   throw new Error('A data source is defined by two modules.');

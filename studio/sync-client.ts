@@ -341,6 +341,17 @@ async function versionPage(http: SyncHttp, episode: string, before: number) {
   await history.text().catch(() => '');
   return reply(await http(`/v1/sync/episodes/${episode}?before=${before}`));
 }
+/**
+ * The cloud head alone, read with GETs only (live-triggered sync, members-live.contract): a wake that finds the head
+ * this device already has makes no server write and reads no branch.
+ */
+export async function cloudHead(http: SyncHttp, episode: string): Promise<string | null> {
+  const page = z
+    .object({head: hash.nullable()})
+    .passthrough()
+    .parse(await versionPage(http, episode, Number.MAX_SAFE_INTEGER));
+  return page.head;
+}
 export async function refreshSync(
   storage: Storage,
   service: string,

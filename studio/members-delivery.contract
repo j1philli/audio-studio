@@ -23,13 +23,13 @@ members Studio
     if canSyncNotes and unsavedKey == "" and not pending(commentSaved) and not pending(notesSynced) and not pending(reviewPrepared) and not pending(reviewSent) and not pending(reviewResolved)
       notesSyncKey = noteChangesKey
       send notesSynced = deliverNotes(project.src, endpoint, token, clientStamp)
-  // Notes made or changed on the person's other devices come in when a cloud episode opens and every 5 s
-  // while it is open. Most checks find nothing new and change nothing here.
+  // Notes made or changed on the person's other devices come in when a cloud episode opens, live as they change
+  // (members-live.contract), and every 5 s while the live feed is not open. Most checks find nothing new.
   mutation notesPulled as shape NotesPull then afterNotesPulled
   derive canPullNotes = project.src.startsWith("episode:") and current(workspace) and workspace.source == project.src
   task pullNotesOnOpen when canPullNotes key=project.src
     after(300, pullCloudNotes)
-  task pollCloudNotes when canPullNotes
+  task pollCloudNotes when canPullNotes and not liveUp
     every(5000, pullCloudNotes)
   action pullCloudNotes
     if canPullNotes and not pending(notesPulled) and not pending(notesSynced)
