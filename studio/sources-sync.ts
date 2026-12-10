@@ -94,7 +94,7 @@ async function buildComparison(
     }
   } else branch = await readCloudBranch(storage, version, source);
   const ancestry = [...new Set([...(state.base ? [state.base] : []), ...(state.mergeParents ?? [])])];
-  let base: string | null | undefined = null;
+  let base: string | null = null;
   if (ancestry.length) {
     if (http) {
       try {
@@ -103,11 +103,6 @@ async function buildComparison(
         base = await cachedSyncAncestor(storage, source, ancestry, version);
       }
     } else base = await cachedSyncAncestor(storage, source, ancestry, version);
-    // Offline with an older ancestor's copy gone: keep the base this comparison already found, if it still applies.
-    if (base === undefined) {
-      const saved = await readComparison(storage, service, source);
-      base = saved?.version === version && saved.publicationBase === publicationBase ? saved.base : null;
-    }
   }
   if (http) await downloadBranchAudio(storage, branch, http, native);
   await allowSyncAudition(storage, source, version, branch);

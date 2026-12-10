@@ -313,7 +313,7 @@ test('a dropped restore point another service still lists for the episode is kep
   await removeDroppedRestorePoints(m.storage, [shared]);
 });
 
-test('offline ancestry says when a copy is missing, so a comparison keeps the base it found', async () => {
+test('offline ancestry with a copy missing gives no base, so an offline comparison offers no merge', async () => {
   const {cacheCloudBranch, cachedSyncAncestor} = await import('../sync-client'),
     m = memory(),
     episode = crypto.randomUUID(),
@@ -345,7 +345,7 @@ test('offline ancestry says when a copy is missing, so a comparison keeps the ba
   expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBe(root);
   expect(await cachedSyncAncestor(m.storage, p.src, [left], other)).toBeNull();
   m.files.delete(branch(root));
-  expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBeUndefined();
+  expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBeNull();
 });
 
 test('a stale pre-database state file that a database row replaced is never read, so it cannot stall the sweep', async () => {

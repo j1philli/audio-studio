@@ -48,7 +48,7 @@ const HASH = /^[a-f0-9]{64}$/,
   STATE = /^sync-[a-f0-9]{64}\.json$/,
   HISTORY = /^sync-edits-/,
   MAX_SCAN_BYTES = 8 * 1024 * 1024,
-  MAX_TOUCHED = 4096;
+  MAX_TOUCHED = 65_536;
 
 /** A file another flow removed meanwhile is skipped; any other failure stops the sweep. */
 const gone = (e: unknown) => {

@@ -961,15 +961,10 @@ export async function syncAuditionAssets(storage: Storage, source: string) {
   }
 }
 /**
- * Offline ancestry is usable only when the complete ancestor graph is already cached: `undefined` when a copy is
- * missing (never fetched, or tidied away, sync-prune.ts), `null` when there is no single lowest common ancestor.
+ * Offline ancestry is usable only when the complete ancestor graph is already cached; a copy that was never fetched
+ * or was tidied away (sync-prune.ts) gives null, so an offline comparison offers no merge rather than a wrong base.
  */
-export async function cachedSyncAncestor(
-  storage: Storage,
-  source: string,
-  a: string | string[],
-  b: string,
-): Promise<string | null | undefined> {
+export async function cachedSyncAncestor(storage: Storage, source: string, a: string | string[], b: string) {
   const parents = new Map<string, string[]>();
   async function collect(root: string | string[]) {
     const seen = new Set<string>(),
@@ -997,7 +992,7 @@ export async function cachedSyncAncestor(
     const lowest = [...common].filter(id => !older.has(id));
     return lowest.length === 1 ? lowest[0] : null;
   } catch (error) {
-    if ((error as {code?: string}).code === 'ENOENT') return undefined;
+    if ((error as {code?: string}).code === 'ENOENT') return null;
     throw error;
   }
 }
