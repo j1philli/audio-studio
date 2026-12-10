@@ -13,7 +13,7 @@ import {
   type Review,
 } from './review';
 import {isDemoSource} from './demo';
-import {lineLabel, scriptLineOf} from './line-label';
+import {lineLabel, lineRuns, scriptLineOf} from './line-label';
 export {emptyReview, type Review, type Marker} from './review';
 /** A moment as the transport shows it: 0:11, or 1:02:05 past an hour. */
 export function clockLabel(seconds: number) {
@@ -204,6 +204,23 @@ export function buildWorkspace(project: Project, review: Review, include: (clip:
       () => samples.get(s.assetId)!,
     ),
   );
+  // A note names the script line it is on ("L6"), as notes and agents refer to lines: the lines of the audio it
+  // captured ("L6–L7" over two; "L1–L2, L4" with a line removed between), so a music bed under the line, a split
+  // piece or copy, or an earlier take whose clip is gone still names its line. Older notes without captured audio
+  // fall back to the clip they land on. Music, the demo and recordings have no line.
+  const lineByClip = new Map<string, string>();
+  const noteLine = (note: import('./review').Marker, clipId: string) => {
+    const captured = (note.anchor?.references ?? [])
+      .map(r => Number(scriptLineOf(project, {id: r.assetId})))
+      .filter(n => n > 0);
+    if (captured.length) return lineRuns(captured);
+    if (!clipId) return '';
+    if (!lineByClip.size)
+      for (const c of project.segments)
+        lineByClip.set(c.id, c.role === 'music' ? '' : scriptLineOf(project, assetsById.get(c.assetId) ?? {id: ''}));
+    const line = lineByClip.get(clipId) ?? '';
+    return line && lineLabel(line, line);
+  };
   const step = project.duration > 60 ? Math.ceil(project.duration / 60) * 10 : 5;
   const ticks = Array.from({length: Math.floor(project.duration / step) + 1}, (_, i) => i * step);
   return {
@@ -228,6 +245,7 @@ export function buildWorkspace(project: Project, review: Review, include: (clip:
         previous: projected.previous,
         anchorLabel: projected.anchorLabel,
         clipId: projected.clipId,
+        lineLabel: noteLine(m, projected.clipId),
         quote: m.anchor?.references.map(r => r.text).join(' / ') || '',
         delivery: noteStatus(review, m, delivered),
         version: m.version || 1,

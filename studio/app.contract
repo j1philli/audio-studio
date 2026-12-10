@@ -1324,7 +1324,7 @@ component Studio
                               text "Dismiss all"
                         for m in workspace.markers key=m.id
                           if not (hideEmptyNotes and m.empty)
-                            ReviewNoteRow(controlsActive=(e.id == top(nav).id), id=m.id, kind=m.kind, title=(m.comment != "" ? `${m.comment.slice(0,160)}${m.comment.length > 160 ? "…" : ""}` : (m.quote != "" ? `“${m.quote.slice(0,120)}${m.quote.length > 120 ? "…" : ""}”` : (m.kind == "keep" ? "Praise" : "Fix"))), detail=`${m.context != "" ? `${m.context} · ` : ""}${stamp(m.at)}${m.previous ? " · earlier take" : ""}${project.src.startsWith("episode:") and m.delivery != "Unsent" ? ` · ${m.delivery}` : ""}`, earlier=m.previous, canHear=m.referenceAvailable, open=showReviewMarker, hear=hearReference, remove=removeNote, aim=aimNote, menu=routeControl(e.id, top(nav).id, "note-row-menu"), showDelete=wide)
+                            ReviewNoteRow(controlsActive=(e.id == top(nav).id), id=m.id, kind=m.kind, title=(m.comment != "" ? `${m.comment.slice(0,160)}${m.comment.length > 160 ? "…" : ""}` : (m.quote != "" ? `“${m.quote.slice(0,120)}${m.quote.length > 120 ? "…" : ""}”` : (m.kind == "keep" ? "Praise" : "Fix"))), detail=`${m.lineLabel != "" ? `${m.lineLabel} · ` : ""}${m.context != "" ? `${m.context} · ` : ""}${stamp(m.at)}${m.previous ? " · earlier take" : ""}${project.src.startsWith("episode:") and m.delivery != "Unsent" ? ` · ${m.delivery}` : ""}`, earlier=m.previous, canHear=m.referenceAvailable, open=showReviewMarker, hear=hearReference, remove=removeNote, aim=aimNote, menu=routeControl(e.id, top(nav).id, "note-row-menu"), showDelete=wide)
                         footer
                           text (not project.src.startsWith("episode:") ? "Notes stay on this device. Open a cloud episode from its show to sync them." : (workspace.unsent == 0 and not workspace.pendingDelivery) ? (workspace.deliveryCount > 0 ? "Synced to the cloud. Agents hear what you heard." : "") : notesSyncError != "" ? `${workspace.unsent} ${workspace.unsent == 1 ? "note" : "notes"} waiting to sync. They go as soon as the service can be reached. (${notesSyncError})` : `Syncing ${workspace.unsent} ${workspace.unsent == 1 ? "note" : "notes"}…`) color=(notesSyncError != "" and workspace.unsent > 0 ? "ink.warning" : "-exact-secondary-label") testId=routeControl(e.id, top(nav).id, "outbox-state")
                       if project.src.startsWith("episode:") and agentNotes.source == project.src and (agentNotes.items.length > 0 or agentNotes.error != "" or agentNoteError != "")
@@ -1390,7 +1390,7 @@ component Studio
                           AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=false, error="", lanes=momentWave.lanes, duration=momentWave.duration, focusStart=momentWave.focusStart, focusEnd=momentWave.focusEnd, at=(auditionAt + auditionWindowStart - momentWave.windowStart), active=(auditionActive and auditionKind == "note" and previewId == e.params.note))
                         for m in workspace.markers.filter(m => m.id == e.params.note) key=m.id
                           column gap=4
-                            text (m.context != "" ? `${m.kind == "keep" ? "Praise" : "Fix"} · ${m.context}` : (m.kind == "keep" ? "Praise" : "Fix")) font="-exact-title2"
+                            text `${m.kind == "keep" ? "Praise" : "Fix"}${m.lineLabel != "" ? ` · ${m.lineLabel}` : ""}${m.context != "" ? ` · ${m.context}` : ""}` font="-exact-title2" testId=routeControl(e.id, top(nav).id, "note-title")
                             text `${m.end > m.at ? `${precise(m.at)} – ${precise(m.end)}` : `At ${precise(m.at)}`}${m.previous ? " · earlier take" : ""}${project.src.startsWith("episode:") ? ` · ${m.delivery}` : ""}` font="-exact-subheadline" font-variant-numeric="tabular-nums" color="-exact-secondary-label"
                           if m.quote != ""
                             text `“${m.quote}”` color="-exact-secondary-label"
@@ -3731,7 +3731,7 @@ component TakeWorkbench
   view
     column width="100%" box-sizing="border-box" min-width=0 max-width="58rem" margin-left="auto" margin-right="auto" padding="12px 16px" gap=14
       row id=componentControl(controlsActive, "take-heading") gap=8 align-items="center" flex-wrap="wrap"
-        text (not takePanel.ok and takePanel.total == 0 ? "Takes" : `${takePanel.total} ${takePanel.total == 1 ? "take" : "takes"}`) font="-exact-headline" flex=1 testId=componentControl(controlsActive, "take-count")
+        text `${takePanel.lineLabel != "" ? `${takePanel.lineLabel} · ` : ""}${not takePanel.ok and takePanel.total == 0 ? "Takes" : `${takePanel.total} ${takePanel.total == 1 ? "take" : "takes"}`}` font="-exact-headline" flex=1 testId=componentControl(controlsActive, "take-count")
         if takePanel.total > 3
           row role="tablist" aria-label="Takes shown" testId=componentControl(controlsActive, "take-limit")
             button role="tab" aria-selected=(takeLimit == 3) press=setTakeLimit("3") testId=componentControl(controlsActive, "take-limit-3")
