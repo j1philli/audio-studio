@@ -33,38 +33,49 @@ Pod Bot: "I need a way to link each new take or edit to the note it addresses an
 | `fixed` | Josh | Verified; done |
 | `reopened` | Josh | "Needs review again"; back on Pod Bot's list |
 
-Transitions: address is allowed from open, reopened, addressed (an update) and fixed (a new change means Josh should
-listen again). **Fixed** is allowed from any state. **Needs review again** is allowed from addressed or fixed. A repeat
-of the current state with the same request changes nothing (`changed: false`). Every change bumps the note's `rev`.
-A verdict carries `expectedRev`, so a verdict on a change Josh didn't hear is refused (`note_review_changed`) and the
-row asks him to listen again.
+Transitions: address is allowed from every state (from fixed, a new change means Josh should listen again).
+**Fixed** is allowed from any state. **Needs work** (`reopened`, with an optional reason that Pod Bot reads as the
+owner's reply) is allowed from addressed or fixed. **Undo** (verdict `addressed`) is allowed from fixed or reopened.
+A repeat of the current state changes nothing (`changed: false`).
+
+`rev` counts Pod Bot's changes only: each address bumps it; links and verdicts don't. A verdict carries `expectedRev`
+(the rev Josh listened to), so a verdict on a change Josh didn't hear is refused (`note_review_changed`) and the app
+asks him to listen again. Several notes in one `address_review_note` call can each carry an `expectedRev`; the call is
+all or nothing.
 
 ## Data model (service schema 15 → 16, additive, re-runnable)
 
-- `note_reviews(episode, entity, state, rev, summary, updated, by_kind, by_id, by_label, PRIMARY KEY(episode, entity))`
-  holds the current state.
-- `note_review_events(seq INTEGER PRIMARY KEY, episode, entity, rev, action, state, by_kind, by_id, by_label,
-  request_key, request, result, created)` records the history; `UNIQUE(episode, by_id, request_key)` makes every write
-  idempotent (a replay returns the first reply; a reused key with different content is refused with `request_key_reused`).
-  The per-episode `reviewSeq` is the largest event `seq`.
+- `note_reviews(episode, entity, state, rev, summary, reply, updated, by_kind, by_id, by_label,
+  PRIMARY KEY(episode, entity))` holds the current state.
+- `note_review_events(seq INTEGER PRIMARY KEY, episode, entity, rev, action, state, by_kind, by_id, by_label, detail,
+  created)` records the history (address, link, verdict). The per-episode `reviewSeq` is the largest event `seq`, and
+  each review carries its own `seq`, so a device merges per note and a late pull never undoes a newer one.
+- `note_review_requests(episode, actor, key, request, result, created, PRIMARY KEY(episode, actor, key))` makes every
+  write idempotent: a replay returns the first reply (`replayed: true`); a reused key with different content is
+  refused with `request_key_reused`.
 - `note_review_links(episode, entity, kind, target, line, by_label, created, PRIMARY KEY(episode, entity, kind, target))`:
   `kind` is `take` (a take/job UUID of this episode, checked against `episode_takes`) or `edit` (a cloud version of
   this episode, checked against `cloud_versions`).
 
-A rollback to deploy-32 (schema 15) is safe: 0.19.1 never reads these tables, and `migrate` re-running v16 is a no-op.
-The migration ships only with a deploy Josh OKs.
+A rollback to deploy-32 (schema 15) is `rollback.py --schema 15`: 0.19.1 never reads these tables, and the next
+deploy re-runs v16 as a no-op (`CREATE … IF NOT EXISTS`; tested). The migration ships only with a deploy Josh OKs.
 
 ## Agent API (MCP), for Pod Bot
 
-- `list_review_notes {episodeId, line?, lineId?, states?, includeFixed?}` lists Josh's notes with `entityId`, `line`
-  (the script line number, as in "L6"), `lineLabel`, `comment`, `kind`, `at`/`end`, `state`, `rev`, `summary`,
-  `links`, the last events, and `counts` by state. Use `line` to read the notes on one line.
+- `list_review_notes {episodeId, line?, lineId?, states?, includeDeleted?, includePraise?}` lists Josh's notes with
+  `entityId`, `lines` and `lineLabel` ("L6"), `lineId` (the script line id, as in `request_line_retake`), `comment`,
+  `kind`, `at`/`end`, `speaker`, `heardText`, `state`, `rev`, `summary`, `ownerReply`, `links`, the last 20 events,
+  `counts` by state, and `emptyClusters` (notes on a stretch with no clips). Praise and deleted notes are left out
+  unless asked for. Use `line` to read the notes on one line.
 - `link_review_note {episodeId, entityId, links: [{kind: "take", takeId} | {kind: "edit", versionId}], requestKey}`
   attaches a take or edit without changing the state (work in progress).
 - `address_review_note {episodeId, entityIds (1–50), summary, links?, requestKey, expectedRev?}` attaches links and
   moves each note to `addressed` with a short summary ("Retook L6 slower; adopted take 3f2c…"). Idempotent by
   `requestKey`. It works on archived episodes (like `add_review_note`) and spends nothing.
-- `set_review_note_verdict` (owner only) sets `fixed` or `reopened`, for owner MCP clients and tests.
+- `set_review_note_verdict` (owner only) sets `fixed`, `reopened` (with a `comment`) or `addressed` (Undo), for owner
+  MCP clients and tests.
+- The descriptions of `request_line_retake`, `adopt_line_take`, `propose_sync_edits`, `revert_sync_change` and
+  `restore_episode_version` now say they don't touch review notes and point to `address_review_note`.
 - Every address and verdict is also logged in `get_agent_activity` (`review_note_addressed`, `review_note_verdict`).
 
 Pod Bot's loop: `list_review_notes {states: ["open","reopened"]}` → retake/adopt/edit → `address_review_note` with the
@@ -74,25 +85,28 @@ take id or the `liveVersion` the edit returned.
 
 - `GET /v1/episodes/{id}/notes` (already polled every 5 s by every open device) also returns `reviews` (state, rev,
   summary, links and who, per entity) and `reviewSeq`. Older apps ignore both keys.
-- `pullNotes` stores them in this device's `studio.db` (`state_files`, one row per episode, so the app's schema
-  doesn't change) and returns `reviewSeq`; the queue resource is keyed on it, so the queue updates without a refresh.
-- Josh's verdicts are local-first: the row changes at once, the verdict waits in the same row's outbox and is posted
-  to `POST /v1/episodes/{id}/note-reviews/verdict` with its `requestKey` and `expectedRev`, retried every 15 s until
-  the service answers. A refused verdict (the note changed) is dropped and the row says why.
+- `pullNotes` stores them in this device's `studio.db` (`state_files` row `note-reviews/<episode>.json`, written only
+  by pulls, so the app's schema doesn't change) and returns `reviewSeq`; the queue resource is keyed on it, so the
+  queue updates without a refresh.
+- Josh's verdicts are local-first: the row changes at once, the verdict waits in a separate outbox row
+  (`note-verdicts.json`) and is posted to `POST /v1/episodes/{id}/note-reviews/verdict` with its `requestKey` and
+  `expectedRev`, retried every 15 s while any wait. Only a refusal that can't succeed later (the note changed, was
+  deleted, an invalid transition) drops it, with a notice; anything else keeps it for the next try.
 - No new state lives on the note itself, so version sync, merge and the strict snapshot schema are untouched.
 
 ## The Review view, redesigned
 
 At the top of Review, a **To check** section lists addressed notes in script order. Each row shows:
 - `L6 · Maya`, your note, and Pod Bot's summary ("New take · Retook slower");
-- **Play** (one tap): the line in the episode, from 2 s before it to 1 s after, on the main transport;
+- **Play** (one tap): the line in place, from 2 s before it to 1 s after, on the main transport (a toggle plays the
+  line alone). It finds the line's current clips, preferring the clips that play a linked take;
 - **Before**: what you heard when you marked it (the note's captured audio);
-- **Fixed** and **Needs work**: one tap each; the row leaves the queue at once.
+- **Fixed** and **Needs work**: one tap each; the row leaves the queue at once, with **Undo**, and Needs work offers
+  **Say why** (a short reason Pod Bot reads as `ownerReply`).
 
-Below it, **Waiting on Pod Bot** (open and reopened notes, with reopened first) and a count of fixed notes. The
-existing Notes list gains a state chip per row. The **Review** tab carries a badge with the number to check, on both
-Mac and iPhone (the same contract; the queue rows wrap on a phone). The service's episode list also returns
-`toCheck`, so the episode list shows the badge before an episode is opened.
+Below it, **Back with Pod Bot** lists the notes Josh sent back, and **Fixed · N** is collapsed. Open notes stay in
+the existing Notes list only, so nothing is listed twice. The **Review** tab reads "Review · N" (N to check), on both
+Mac and iPhone (the same contract; the rows wrap on a phone).
 
 ## Tests
 
@@ -108,3 +122,6 @@ Mac and iPhone (the same contract; the queue rows wrap on a phone). The service'
 - Agent notes (`add_review_note`) stay as they are; the queue is about Josh's own notes.
 - Linking from inside `request_line_retake` and `adopt_line_take` (a `notes` argument) could come later; for now
   linking is an explicit call.
+- Deferred to keep clear of the sync rework: the badge in the episode list (the service already returns `toCheck`
+  per episode in `/v1/library`; the app's library path is left alone), and state chips in the Notes list.
+- An edit link is checked to be a version of this episode, not that it is still the live one.
