@@ -2337,6 +2337,7 @@ const reviewOutcome = out({
   entityId: z.string(),
   state: z.string(),
   rev: z.number().int(),
+  seq: z.number().int().describe('The note’s last change, as list_review_notes gives it.'),
   changed: z.boolean().describe('False when the note already was in this state with this content.'),
 });
 const reviewActor = (c: ToolContext): NoteReviewActor =>
@@ -2348,7 +2349,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'The owner’s Fix notes and whether each is addressed (not notes from add_review_note), in script order, as your to-do list: each with entityId (stable across devices; use it in link_review_note and address_review_note), lines (script line numbers the note heard, as the owner’s “L6”), lineLabel, comment, kind (fix|keep), at/end seconds, speaker and heardText, and its review state: open (nothing done yet), addressed (you made a change; waiting for the owner to listen), fixed (the owner verified it), reopened (the owner says it needs another pass; ownerReply may say why). rev counts addresses (pass it back as expectedRevs to avoid acting on a note that moved); links are the takes and edits linked to it; history is its last 20 changes. counts totals the live notes by state. lineId is the script line id as get_episode lines[].id and request_line_retake use it ("6" for L6; clipIds are the clips heard). emptyClusters groups bare taps within 3 s on one line that are not fixed: one problem, one address_review_note call with all their entityIds. Filter with line (6) or lineId ("6"), and states. Praise (kind keep) is left out unless includePraise; withdrawn notes unless includeDeleted. Typical round: states ["open","reopened"] → change the audio → address_review_note.',
+        'The owner’s Fix notes and whether each is addressed (not notes from add_review_note), in script order, as your to-do list: each with entityId (stable across devices; use it in link_review_note and address_review_note), lines (script line numbers the note heard, as the owner’s “L6”), lineLabel, comment, kind (fix|keep), at/end seconds, speaker and heardText, and its review state: open (nothing done yet), addressed (you made a change; waiting for the owner to listen), fixed (the owner verified it), reopened (the owner says it needs another pass; ownerReply may say why). rev counts addresses; seq moves with every change to the note’s review, the owner’s verdicts included (pass it back as expectedSeqs to avoid acting on a note that moved); links are the takes and edits linked to it; history is its last 20 changes. counts totals the live notes by state. lineId is the script line id as get_episode lines[].id and request_line_retake use it ("6" for L6; clipIds are the clips heard). emptyClusters groups bare taps within 3 s on one line that are not fixed: one problem, one address_review_note call with all their entityIds. Filter with line (6) or lineId ("6"), and states. Praise (kind keep) is left out unless includePraise; withdrawn notes unless includeDeleted. Typical round: states ["open","reopened"] → change the audio → address_review_note.',
       annotations: readOnly,
       input: z
         .object({
@@ -2384,6 +2385,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
             deleted: z.boolean(),
             state: reviewStates,
             rev: z.number().int(),
+            seq: z.number().int(),
             summary: z.string(),
             ownerReply: z.string(),
             updated: timestamp().nullable(),
@@ -2426,7 +2428,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
       archived: 'allowed',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Mark the owner’s notes addressed after you changed what they asked about, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. Works from any state: addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, or moved past its expectedRevs, nothing changes (codes note_not_found, note_deleted, note_review_changed with the current rev and state). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).',
+        'Mark the owner’s notes addressed after you changed what they asked about, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. Works from any state: addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, praise (kind keep), or changed since its expectedSeqs, nothing changes (codes note_not_found, note_deleted, praise_note, note_review_changed with the current seq, state and ownerReply). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).',
       annotations: idempotent,
       input: z
         .object({
@@ -2435,10 +2437,12 @@ function reviewQueueTools(d: ServiceToolDeps) {
           summary: z.string().min(1).max(1000),
           links: z.array(reviewLink).max(20).default([]),
           requestKey: z.string().min(1).max(160),
-          expectedRevs: z
+          expectedSeqs: z
             .record(z.string(), z.number().int().min(0))
             .optional()
-            .describe('Per entityId, the rev you read (0 for a note never addressed).'),
+            .describe(
+              'Per entityId, the seq list_review_notes gave (0 for a note never reviewed); refused if the note changed since, including the owner’s verdict.',
+            ),
         })
         .strict(),
       output: out({episodeId: id(), notes: z.array(reviewOutcome), replayed: z.boolean()}),

@@ -22,11 +22,24 @@ function service() {
       script: 'Maya: One.\nEli: Two.\nMaya: Three.',
       pause: 0,
     });
-  // `down` makes the service unreachable (a 503 without a code, as a proxy gives while it restarts).
-  const state = {down: false},
+  // `down` makes the service unreachable (a 503 without a code, as a proxy gives while it restarts). For verdicts
+  // only: `failNext` refuses the next n the same way, `loseReply` lets the service take one and loses its reply, and
+  // `html` answers 200 with a sign-in page, as a captive proxy might.
+  const state = {down: false, failNext: 0, loseReply: false, html: false},
+    unavailable = () => new Response('Service unavailable', {status: 503}),
     server = Bun.serve({
       port: 0,
-      fetch: req => (state.down ? new Response('Service unavailable', {status: 503}) : app.fetch(req)),
+      fetch: async req => {
+        if (state.down) return unavailable();
+        if (!new URL(req.url).pathname.endsWith('/note-reviews/verdict')) return app.fetch(req);
+        if (state.html) return new Response('<html>Sign in</html>', {headers: {'content-type': 'text/html'}});
+        if (state.failNext > 0) {
+          state.failNext--;
+          return unavailable();
+        }
+        const reply = await app.fetch(req);
+        return state.loseReply ? unavailable() : reply;
+      },
     });
   const podbot = app.agentTokens.verify(
     app.agentTokens.issue({label: 'Pod Bot', scopes: ['read', 'propose'], days: 1, resources: null}).token,
@@ -202,6 +215,11 @@ test('Needs work with a reason, Undo before it is sent, and a stale verdict drop
     const back = (await fixture.mcp('list_review_notes', {episodeId: fixture.ep.id})).notes[0];
     expect(back).toMatchObject({state: 'reopened', ownerReply: 'Still says BELL-er-in'});
     expect((await mac.queue()).items[0]).toMatchObject({state: 'reopened', reply: 'Still says BELL-er-in'});
+    // Fixed, then Undo (the app passes back the reason it showed): nothing to send, and the reason stays.
+    await mac.verdict(fixture.url, entityId, 'fixed', 1);
+    await mac.verdict(fixture.url, entityId, 'reopened', 1, 'Still says BELL-er-in');
+    expect(await mac.queue()).toMatchObject({unsent: 0});
+    expect((await mac.queue()).items[0]).toMatchObject({state: 'reopened', reply: 'Still says BELL-er-in'});
 
     // Pod Bot tries again; meanwhile the Mac, not yet pulled, judges the old change. The service refuses it, the
     // verdict is dropped, and the next pull shows the new change To check.
@@ -252,6 +270,60 @@ test('after the retake is adopted, Play finds the line by its new take', async (
     const item = (await mac.queue()).items[0];
     expect(item).toMatchObject({lineLabel: 'L1', clipId: '1', start: 0, end: 2, contextStart: 0, located: true});
     expect(item.takeMissing).toBe(false);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("the owner's last decision lands last, and a lost reply never hides a newer change", async () => {
+  const fixture = service();
+  try {
+    const phone = device(fixture);
+    await phone.call('captureNote', [phone.source, 0, 1, 0, 0, 'fix', false, false, '', '']);
+    await phone.sync();
+    const entityId = (await fixture.mcp('list_review_notes', {episodeId: fixture.ep.id})).notes[0].entityId;
+    const address = (summary: string, requestKey: string) =>
+      fixture.mcp('address_review_note', {episodeId: fixture.ep.id, entityIds: [entityId], summary, requestKey});
+    const serverState = async () => (await fixture.mcp('list_review_notes', {episodeId: fixture.ep.id})).notes[0].state;
+    await address('Retook L1.', 'a1');
+    await phone.pull();
+
+    // Fixed goes out but the service is down; then Undo. Back up, the retry of Fixed fails once more: Undo waits
+    // behind it rather than landing first, so the note ends where the owner left it.
+    await phone.verdict(fixture.url, entityId, 'fixed', 1);
+    fixture.state.down = true;
+    expect((await phone.send()).ok).toBe(false);
+    fixture.state.down = false;
+    expect(await phone.verdict(fixture.url, entityId, 'addressed', 1)).toEqual({ok: true, error: ''});
+    fixture.state.failNext = 1;
+    expect(await phone.send()).toMatchObject({ok: false, sent: 0});
+    expect((await phone.queue()).unsent).toBe(2);
+    expect(await phone.send()).toMatchObject({ok: true, sent: 2});
+    expect(await serverState()).toBe('addressed');
+    expect(await phone.queue()).toMatchObject({toCheck: 1, unsent: 0});
+
+    // A sign-in page instead of the service's answer settles nothing: the verdict stays and goes again.
+    await phone.verdict(fixture.url, entityId, 'fixed', 1);
+    fixture.state.html = true;
+    expect(await phone.send()).toMatchObject({ok: false, sent: 0});
+    expect((await phone.queue()).unsent).toBe(1);
+    fixture.state.html = false;
+
+    // Fixed lands but its reply is lost; Pod Bot changes the note again and the phone pulls that. The retry replays
+    // the first reply, which must not cover the newer change.
+    fixture.state.loseReply = true;
+    expect((await phone.send()).ok).toBe(false);
+    fixture.state.loseReply = false;
+    expect(await serverState()).toBe('fixed');
+    await address('Retook L1 again.', 'a2');
+    await phone.pull();
+    expect(await phone.send()).toMatchObject({ok: true, sent: 1});
+    const queue = await phone.queue();
+    expect(queue).toMatchObject({toCheck: 1, unsent: 0});
+    expect(queue.items[0]).toMatchObject({state: 'addressed', rev: 2, summary: 'Retook L1 again.'});
+    // And the next pull, at the same seq, agrees.
+    await phone.pull();
+    expect((await phone.queue()).items[0]).toMatchObject({state: 'addressed', rev: 2});
   } finally {
     fixture.close();
   }

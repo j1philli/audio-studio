@@ -90,9 +90,9 @@ component QueueRow
             text "Before"
         view flex=1 min-width=0
         if full or item.state == "fixed"
-          button press=judge(item.id, item.entityId, "reopened", item.rev, item.state, item.lineLabel) disabled=busy class=SecondaryAction aria-label=`Needs work: ${place}` testId=componentControl(controlsActive, `queue-reopen-${item.id}`)
+          button press=judge(item.id, item.entityId, "reopened", item.rev, item.state, item.reply, item.lineLabel) disabled=busy class=SecondaryAction aria-label=`Needs work: ${place}` testId=componentControl(controlsActive, `queue-reopen-${item.id}`)
             text "Needs work"
         if item.state != "fixed"
-          button press=judge(item.id, item.entityId, "fixed", item.rev, item.state, item.lineLabel) disabled=busy class=(full ? PrimaryAction : SecondaryAction) aria-label=`Fixed: ${place}` testId=componentControl(controlsActive, `queue-fixed-${item.id}`)
+          button press=judge(item.id, item.entityId, "fixed", item.rev, item.state, item.reply, item.lineLabel) disabled=busy class=(full ? PrimaryAction : SecondaryAction) aria-label=`Fixed: ${place}` testId=componentControl(controlsActive, `queue-fixed-${item.id}`)
             image "symbol:select"
             text "Fixed"

@@ -32,19 +32,26 @@ members Studio
   // and Needs work can say why.
   mutation verdictGiven as shape Reply queue refreshes reviewQueue then afterVerdict
   mutation verdictsSent as shape VerdictSend queue refreshes reviewQueue
+  state verdictSource = ""
   state verdictEntity = ""
   state verdictKind = ""
   state verdictPrevious = ""
+  // The reason a note sent back carried, so Undo back to Needs work keeps it.
+  state verdictPreviousReply = ""
   state verdictRev = 0
   state verdictNotice = ""
   state verdictReplying = false
   state verdictReply = ""
   derive verdictError = pending(verdictGiven) ? "" : match verdictGiven { case some(r) => r.error, case none => "" }
+  // The last verdict's banner and Undo belong to its episode, and give way to a refusal of it.
+  derive showVerdictNotice = queueReady and verdictNotice != "" and verdictSource == project.src and reviewQueue.notice == "" and verdictError == ""
   derive verdictSendError = pending(verdictsSent) ? "" : match verdictsSent { case some(r) => r.error, case none => "" }
-  action judgeNote(id: string, entityId: string, verdict: string, rev: number, previous: string, label: string)
+  action judgeNote(id: string, entityId: string, verdict: string, rev: number, previous: string, previousReply: string, label: string)
+    verdictSource = project.src
     verdictEntity = entityId
     verdictKind = verdict
     verdictPrevious = previous
+    verdictPreviousReply = previous == "reopened" ? previousReply : ""
     verdictRev = rev
     verdictReplying = false
     verdictReply = ""
@@ -53,7 +60,7 @@ members Studio
     send verdictGiven = giveNoteVerdict(project.src, endpoint, entityId, verdict, rev, "")
   action undoVerdict
     if verdictEntity != ""
-      send verdictGiven = giveNoteVerdict(project.src, endpoint, verdictEntity, verdictPrevious, verdictRev, "")
+      send verdictGiven = giveNoteVerdict(verdictSource, endpoint, verdictEntity, verdictPrevious, verdictRev, verdictPreviousReply)
       verdictEntity = ""
       verdictNotice = ""
       verdictReplying = false
@@ -67,7 +74,7 @@ members Studio
     verdictReply = v
   action sendVerdictReply
     if verdictEntity != "" and verdictReply.trim() != ""
-      send verdictGiven = giveNoteVerdict(project.src, endpoint, verdictEntity, "reopened", verdictRev, verdictReply)
+      send verdictGiven = giveNoteVerdict(verdictSource, endpoint, verdictEntity, "reopened", verdictRev, verdictReply)
       verdictReplying = false
       verdictNotice = "Sent back to Pod Bot with your note"
   action afterVerdict

@@ -1,7 +1,8 @@
 /**
  * The review queue (docs/podbot-feedback-2026-11-19/review-queue/PLAN.md). The owner's notes are the focal point:
  * an agent links the takes and edits it made for a note and marks the note `addressed`; the owner listens and
- * marks it `fixed`, or `reopened` (needs review again). A note with no row here is `open`.
+ * marks it `fixed`, or `reopened` (needs review again). A note with no row here is `open` (a link alone makes an
+ * `open` row, so the devices see the link).
  *
  * `rev` counts the agent's addresses of a note: a verdict names the rev it judged (`expectedRev`) and is refused
  * once the agent changed the note again. Links and verdicts keep the rev. `seq` orders every change (per note and
@@ -49,10 +50,12 @@ export const addressInput = z
     summary: z.string().trim().min(1).max(1000),
     links: z.array(reviewLinkInput).max(20).default([]),
     requestKey,
-    expectedRevs: z
+    expectedSeqs: z
       .record(entityId, z.number().int().min(0))
       .optional()
-      .describe('Per note, the rev you read (0 for a note never reviewed); a note that moved since is refused.'),
+      .describe(
+        "Per note, the seq you read (0 for a note never reviewed); a note that moved since (including the owner's verdict) is refused.",
+      ),
   })
   .strict();
 export const verdictInput = z
@@ -287,7 +290,22 @@ export class NoteReviews {
   }
   private outcome(episode: string, entity: string, changed: boolean) {
     const row = this.review(episode, entity);
-    return {entityId: entity, state: (row?.state ?? 'open') as NoteReviewState, rev: row?.rev ?? 0, changed};
+    // `seq` lets a device tell this reply from a newer state it already pulled (a replayed reply is the first one).
+    return {
+      entityId: entity,
+      state: (row?.state ?? 'open') as NoteReviewState,
+      rev: row?.rev ?? 0,
+      seq: this.entitySeq(episode, entity),
+      changed,
+    };
+  }
+  /** The note's last change (0: never reviewed); it moves with every address, link and verdict. */
+  private entitySeq(episode: string, entity: string) {
+    return (
+      this.db
+        .query('SELECT COALESCE(MAX(seq),0) AS n FROM note_review_events WHERE episode=? AND entity=?')
+        .get(episode, entity) as {n: number}
+    ).n;
   }
 
   /** Links takes or edits to a note without changing its state (work in progress). */
@@ -300,25 +318,19 @@ export class NoteReviews {
       const now = Date.now(),
         added = this.addLinks(v.episodeId, v.entityId, v.links, actor, now);
       // A link is work in progress: it reaches the devices (reviewSeq moves) but does not change the rev a verdict
-      // is checked against, so the owner's verdict on what they heard still lands.
+      // is checked against, so the owner's verdict on what they heard still lands. A note with no row gets one in
+      // state open, so the devices see its links; an existing row keeps who last changed its state.
       if (added) {
         const prior = this.review(v.episodeId, v.entityId),
           rev = prior?.rev ?? 0,
           state = prior?.state ?? 'open';
-        this.put(
-          v.episodeId,
-          v.entityId,
-          {
-            state,
-            rev,
-            summary: prior?.summary ?? '',
-            reply: prior?.reply ?? '',
-            updated: now,
-            by_kind: actor.kind,
-            by_label: actorLabel(actor),
-          },
-          actor,
-        );
+        if (!prior)
+          this.put(
+            v.episodeId,
+            v.entityId,
+            {state, rev, summary: '', reply: '', updated: now, by_kind: actor.kind, by_label: actorLabel(actor)},
+            actor,
+          );
         this.event(v.episodeId, v.entityId, rev, 'linked', state, actor, JSON.stringify(v.links), now);
       }
       return {episodeId: v.episodeId, note: this.outcome(v.episodeId, v.entityId, added > 0), linksAdded: added};
@@ -334,21 +346,34 @@ export class NoteReviews {
     this.production.episode(v.episodeId);
     if (new Set(v.entityIds).size !== v.entityIds.length)
       throw new Invalid('Name each note once.', {code: 'duplicate_note'});
-    for (const entity of Object.keys(v.expectedRevs ?? {}))
+    for (const entity of Object.keys(v.expectedSeqs ?? {}))
       if (!v.entityIds.includes(entity))
-        throw new Invalid('expectedRevs names a note that entityIds does not.', {code: 'invalid_arguments'});
+        throw new Invalid('expectedSeqs names a note that entityIds does not.', {code: 'invalid_arguments'});
     return this.once(v.episodeId, actor, v.requestKey, v, () => {
       const notes = this.notes(v.episodeId),
         now = Date.now(),
         results = [];
-      for (const entity of v.entityIds) this.live(v.episodeId, notes, entity);
+      for (const entity of v.entityIds)
+        if (this.live(v.episodeId, notes, entity).kind === 'keep')
+          throw new Invalid('That note is praise (kind keep): nothing to address.', {
+            code: 'praise_note',
+            details: {entityId: entity},
+          });
       for (const entity of v.entityIds) {
         const prior = this.review(v.episodeId, entity),
-          expected = v.expectedRevs?.[entity];
-        if (expected !== undefined && (prior?.rev ?? 0) !== expected)
+          expected = v.expectedSeqs?.[entity];
+        // The seq, not the rev: it also moves with the owner's verdict, so a note sent back since it was read (with
+        // a reason the agent has not seen) is refused rather than addressed blind.
+        if (expected !== undefined && this.entitySeq(v.episodeId, entity) !== expected)
           throw new Conflict('This note changed since you read it. Read it again (list_review_notes).', {
             code: 'note_review_changed',
-            details: {entityId: entity, rev: prior?.rev ?? 0, state: prior?.state ?? 'open'},
+            details: {
+              entityId: entity,
+              rev: prior?.rev ?? 0,
+              seq: this.entitySeq(v.episodeId, entity),
+              state: prior?.state ?? 'open',
+              ownerReply: prior?.reply ?? '',
+            },
           });
         const added = this.addLinks(v.episodeId, entity, v.links, actor, now),
           same = prior?.state === 'addressed' && prior.summary === v.summary && added === 0;
@@ -589,6 +614,7 @@ export class NoteReviews {
         deleted: !!n.deleted,
         state,
         rev: r?.rev ?? 0,
+        seq: (history.get(n.entityId) ?? []).at(-1)?.seq ?? 0,
         summary: r?.summary ?? '',
         ownerReply: r?.reply ?? '',
         updated: r?.updated ?? null,

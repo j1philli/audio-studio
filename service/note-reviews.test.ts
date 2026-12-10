@@ -157,7 +157,7 @@ test('a note goes open → addressed → fixed, or back to reopened and addresse
     });
     expect(addressed.isError).toBeFalsy();
     expect(addressed.structuredContent).toMatchObject({
-      notes: [{entityId: A, state: 'addressed', rev: 1, changed: true}],
+      notes: [{entityId: A, state: 'addressed', rev: 1, seq: 1, changed: true}],
       replayed: false,
     });
 
@@ -189,7 +189,33 @@ test('a note goes open → addressed → fixed, or back to reopened and addresse
       requestKey: 'mac-1',
     });
     expect(back.status).toBe(200);
-    expect(back.body.note).toEqual({entityId: A, state: 'reopened', rev: 1, changed: true});
+    expect(back.body.note).toEqual({entityId: A, state: 'reopened', rev: 1, seq: 2, changed: true});
+    // Pod Bot, still working from what it read before the owner's verdict, cannot address the note blind: the
+    // refusal carries the owner's reason.
+    const blind = await t.call(podbot, 'address_review_note', {
+      episodeId: ep.id,
+      entityIds: [A],
+      summary: 'Done.',
+      requestKey: 'pb-blind',
+      expectedSeqs: {[A]: 1},
+    });
+    expect(blind.structuredContent).toMatchObject({
+      code: 'note_review_changed',
+      seq: 2,
+      state: 'reopened',
+      ownerReply: 'Still rushed at the end.',
+    });
+    // Praise asks for nothing, so nothing addresses it.
+    expect(
+      (
+        await t.call(podbot, 'address_review_note', {
+          episodeId: ep.id,
+          entityIds: [C],
+          summary: 'Kept.',
+          requestKey: 'pb-praise',
+        })
+      ).structuredContent.code,
+    ).toBe('praise_note');
     list = (await t.call(podbot, 'list_review_notes', {episodeId: ep.id, states: ['open', 'reopened']}))
       .structuredContent;
     expect(list.notes.map((n: any) => [n.entityId, n.state, n.ownerReply])).toEqual([
@@ -203,7 +229,7 @@ test('a note goes open → addressed → fixed, or back to reopened and addresse
       summary: 'Slowed the last phrase with a timing edit.',
       links: [{kind: 'edit', versionId: edit}],
       requestKey: 'pb-2',
-      expectedRevs: {[A]: 1},
+      expectedSeqs: {[A]: list.notes[0].seq},
     });
     // Fixed: the queue is empty, and the full story stays.
     const fixed = await t.http(`/v1/episodes/${ep.id}/note-reviews/verdict`, {
@@ -212,7 +238,7 @@ test('a note goes open → addressed → fixed, or back to reopened and addresse
       expectedRev: 2,
       requestKey: 'mac-2',
     });
-    expect(fixed.body.note).toEqual({entityId: A, state: 'fixed', rev: 2, changed: true});
+    expect(fixed.body.note).toEqual({entityId: A, state: 'fixed', rev: 2, seq: 4, changed: true});
     const done = (await t.call(podbot, 'list_review_notes', {episodeId: ep.id, line: 2})).structuredContent.notes[0];
     expect(done.state).toBe('fixed');
     expect(done.links.map((l: any) => l.kind)).toEqual(['take', 'edit']);
@@ -343,16 +369,16 @@ test('idempotent writes: a replay returns the first reply, a reused key is refus
     });
     expect(bad.structuredContent.code).toBe('note_not_found');
     expect((await t.http(`/v1/episodes/${ep.id}/notes`)).body.reviewSeq).toBe(before);
-    // A stale expectedRevs entry refuses the batch too.
+    // A stale expectedSeqs entry refuses the batch too.
     const moved = await t.call(podbot, 'address_review_note', {
       ...args,
       summary: 'Again.',
       requestKey: 'k3',
-      expectedRevs: {[A]: 0},
+      expectedSeqs: {[A]: 0},
     });
     expect(moved.structuredContent).toMatchObject({code: 'note_review_changed', entityId: A, rev: 1});
     expect((await t.http(`/v1/episodes/${ep.id}/notes`)).body.reviewSeq).toBe(before);
-    // Duplicates and stray expectedRevs are refused before anything is read.
+    // Duplicates and stray expectedSeqs are refused before anything is read.
     expect(
       (await t.call(podbot, 'address_review_note', {...args, entityIds: [A, A], requestKey: 'k4'})).structuredContent
         .code,
@@ -363,7 +389,7 @@ test('idempotent writes: a replay returns the first reply, a reused key is refus
           ...args,
           entityIds: [A],
           requestKey: 'k5',
-          expectedRevs: {[B]: 2},
+          expectedSeqs: {[B]: 2},
         })
       ).structuredContent.code,
     ).toBe('invalid_arguments');

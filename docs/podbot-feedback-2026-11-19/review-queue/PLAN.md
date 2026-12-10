@@ -40,8 +40,9 @@ A repeat of the current state changes nothing (`changed: false`).
 
 `rev` counts Pod Bot's changes only: each address bumps it; links and verdicts don't. A verdict carries `expectedRev`
 (the rev Josh listened to), so a verdict on a change Josh didn't hear is refused (`note_review_changed`) and the app
-asks him to listen again. Several notes in one `address_review_note` call can each carry an `expectedRev`; the call is
-all or nothing.
+asks him to listen again. Pod Bot's side is `expectedSeqs`: each note's `seq` moves with every change, the owner's
+verdicts included, so a note sent back since Pod Bot read it is refused (with the owner's reason) rather than
+addressed blind. The call is all or nothing. Praise notes ask for nothing and can't be addressed (`praise_note`).
 
 ## Data model (service schema 15 → 16, additive, re-runnable)
 
@@ -64,12 +65,12 @@ deploy re-runs v16 as a no-op (`CREATE … IF NOT EXISTS`; tested). The migratio
 
 - `list_review_notes {episodeId, line?, lineId?, states?, includeDeleted?, includePraise?}` lists Josh's notes with
   `entityId`, `lines` and `lineLabel` ("L6"), `lineId` (the script line id, as in `request_line_retake`), `comment`,
-  `kind`, `at`/`end`, `speaker`, `heardText`, `state`, `rev`, `summary`, `ownerReply`, `links`, the last 20 events,
+  `kind`, `at`/`end`, `speaker`, `heardText`, `state`, `rev`, `seq`, `summary`, `ownerReply`, `links`, the last 20 events,
   `counts` by state, and `emptyClusters` (notes on a stretch with no clips). Praise and deleted notes are left out
   unless asked for. Use `line` to read the notes on one line.
 - `link_review_note {episodeId, entityId, links: [{kind: "take", takeId} | {kind: "edit", versionId}], requestKey}`
   attaches a take or edit without changing the state (work in progress).
-- `address_review_note {episodeId, entityIds (1–50), summary, links?, requestKey, expectedRev?}` attaches links and
+- `address_review_note {episodeId, entityIds (1–50), summary, links?, requestKey, expectedSeqs?}` attaches links and
   moves each note to `addressed` with a short summary ("Retook L6 slower; adopted take 3f2c…"). Idempotent by
   `requestKey`. It works on archived episodes (like `add_review_note`) and spends nothing.
 - `set_review_note_verdict` (owner only) sets `fixed`, `reopened` (with a `comment`) or `addressed` (Undo), for owner
@@ -110,7 +111,7 @@ Mac and iPhone (the same contract; the rows wrap on a phone).
 
 ## Tests
 
-- Service: state transitions, including every refused one; idempotency and replay; stale `expectedRev`; link
+- Service: state transitions, including every refused one; idempotency and replay; stale `expectedRev` and `expectedSeqs`; praise refused; link
   validation (wrong episode, unknown take or version); `reviewSeq`; MCP scope (read, propose, owner, out of scope);
   migration 15 → 16 and a re-run after a rollback.
 - App against a real service (`testing/review-client`): Josh's note → Pod Bot addresses it → the device pulls and the

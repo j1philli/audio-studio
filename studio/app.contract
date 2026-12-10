@@ -1307,11 +1307,11 @@ component Studio
                           if saveError != ""
                             text saveError role="alert" color="ink.warning"
                       // The review queue: what Pod Bot addressed, to hear in place and judge (members-review-queue.contract).
-                      if queueReady and (reviewQueue.toCheck > 0 or verdictNotice != "" or reviewQueue.notice != "")
+                      if queueReady and (reviewQueue.toCheck > 0 or showVerdictNotice or reviewQueue.notice != "")
                         section class=(hostCards ? HostCard : GroupedCard) testId=routeControl(e.id, top(nav).id, "review-queue")
                           header
                             text "To check"
-                          if verdictNotice != ""
+                          if showVerdictNotice
                             column gap=8 padding="8px 16px" testId=routeControl(e.id, top(nav).id, "verdict-notice")
                               row gap=8 align-items="center" flex-wrap="wrap"
                                 image (verdictKind == "fixed" ? "symbol:select" : "symbol:sf/arrow.uturn.backward") aria-hidden=true color=(verdictKind == "fixed" ? "-exact-system-green" : "ink.warning")

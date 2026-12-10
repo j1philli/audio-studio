@@ -318,7 +318,8 @@ function backfillAdoptionRevisions(db: Database) {
 /**
  * The review state of the owner's notes, beside the notes (never on them: notes travel in strict schemas). Owned by
  * `note-reviews.ts`.
- * - `note_reviews`: each reviewed note's current state (addressed | fixed | reopened; no row is open) and `rev`.
+ * - `note_reviews`: each reviewed note's current state (addressed | fixed | reopened; no row, or an
+ *   open row a link made, is open) and `rev`.
  * - `note_review_events`: every change, oldest first; an episode's `reviewSeq` is its largest `seq`.
  * - `note_review_links`: the takes (job ids) and edits (cloud versions) linked to a note.
  * - `note_review_requests`: one reply per (episode, actor, requestKey), so every write is idempotent.

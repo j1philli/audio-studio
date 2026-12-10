@@ -64,6 +64,7 @@ const TERMINAL = new Set([
   'note_deleted',
   'request_key_reused',
   'invalid',
+  'episode_deleted',
 ]);
 
 const episodePath = (source: string) => `app:/data/note-reviews/${source.slice(8)}.json`;
@@ -221,20 +222,25 @@ export async function waitingVerdicts(storage: Storage) {
  */
 export async function sendVerdicts(storage: Storage, token: string, store: SecretStore) {
   return inOrder(storage, 'note-verdicts-send', async () => {
-    // Verdicts that failed in this pass wait for the next one, so a pass always ends.
-    const failed = new Set<string>();
+    // A note whose verdict failed in this pass waits for the next one, with every later verdict on it, so the
+    // owner's decisions land in the order made and a pass always ends.
+    const held = new Set<string>(),
+      noteKey = (v: Verdict) => `${v.source}|${v.entityId}`;
     let error = '',
       sent = 0;
     for (;;) {
-      const next = (await load(storage, OUTBOX, emptyOutbox)).verdicts.find(v => !failed.has(v.requestKey));
-      if (!next) break;
-      await withGate(storage, 'note-verdicts', async () => {
-        const outbox = await load(storage, OUTBOX, emptyOutbox);
-        await save(storage, OUTBOX, {
-          ...outbox,
-          verdicts: outbox.verdicts.map(v => (v.requestKey === next.requestKey ? {...v, sent: true} : v)),
-        });
+      // Claimed in the gate: an Undo after this sees it as sent and follows it, never takes it back unseen.
+      const next = await withGate(storage, 'note-verdicts', async () => {
+        const outbox = await load(storage, OUTBOX, emptyOutbox),
+          claim = outbox.verdicts.find(v => !held.has(noteKey(v)));
+        if (claim && !claim.sent)
+          await save(storage, OUTBOX, {
+            ...outbox,
+            verdicts: outbox.verdicts.map(v => (v.requestKey === claim.requestKey ? {...v, sent: true} : v)),
+          });
+        return claim;
       });
+      if (!next) break;
       let reply: any = null,
         refusal = '';
       try {
@@ -248,7 +254,7 @@ export async function sendVerdicts(storage: Storage, token: string, store: Secre
       } catch (e) {
         if (!TERMINAL.has((e as {code?: string}).code ?? '')) {
           error = errorMessage(e);
-          failed.add(next.requestKey);
+          held.add(noteKey(next));
           continue;
         }
         refusal =
@@ -256,30 +262,38 @@ export async function sendVerdicts(storage: Storage, token: string, store: Secre
             ? 'Pod Bot changed a note again before your verdict arrived. Listen to it again.'
             : errorMessage(e);
       }
-      if (reply?.note && typeof reply.note.state === 'string') {
+      const note = reply?.note;
+      if (!refusal) {
+        // Only the service's own answer about this note settles it; anything else (a proxy's page) is kept and
+        // sent again with the same request key.
+        if (!note || note.entityId !== next.entityId || !STATES.has(note.state)) {
+          error = 'The service gave an answer the app could not read. Trying again soon.';
+          held.add(noteKey(next));
+          continue;
+        }
         await withGate(storage, 'note-reviews:' + next.source, async () => {
           const path = episodePath(next.source),
             current = await load(storage, path, emptyEpisode),
-            mine: CachedReview = current.reviews[next.entityId] ?? {
-              entityId: next.entityId,
-              state: 'open',
-              rev: 0,
-              seq: 0,
-              summary: '',
-              reply: '',
-              updated: 0,
-              by: {kind: 'owner', label: 'Owner'},
-              links: [],
-            };
-          if (!STATES.has(reply.note.state)) return;
+            mine = current.reviews[next.entityId],
+            seq = Number(note.seq) || 0;
+          // A reply older than a state already pulled (a replay of the first reply, after the agent changed the
+          // note again) leaves the newer state alone.
+          if (mine && (seq === 0 || seq < mine.seq)) return;
           await save(storage, path, {
             ...current,
             reviews: {
               ...current.reviews,
               [next.entityId]: {
-                ...mine,
-                state: reply.note.state,
-                rev: Number(reply.note.rev) || mine.rev,
+                ...(mine ?? {
+                  entityId: next.entityId,
+                  summary: '',
+                  updated: 0,
+                  by: {kind: 'owner', label: 'Owner'},
+                  links: [],
+                }),
+                state: note.state,
+                rev: Number(note.rev) || mine?.rev || 0,
+                seq,
                 reply: next.verdict === 'reopened' ? next.comment : '',
               },
             },
