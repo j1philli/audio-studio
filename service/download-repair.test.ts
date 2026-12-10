@@ -1,5 +1,5 @@
 import {test, expect} from 'bun:test';
-import {mkdtempSync, rmSync, readdirSync, unlinkSync} from 'node:fs';
+import {existsSync, mkdtempSync, rmSync, readdirSync, unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {Store} from './store';
 import {Worker} from './worker';
@@ -44,7 +44,16 @@ test('explicit repair replaces a corrupt retained artifact and missing server WA
     expect(readdirSync(dir).some(name => name.startsWith(job.id + '.download.rejected-'))).toBe(true);
     expect(worker.repairDownload(job.id).status).toBe('succeeded');
     expect(downloads).toBe(2);
+    // DEV-48: a lost WAV is rebuilt from the kept original (<id>.original), without another download.
     unlinkSync(dir + '/' + job.id + '.wav');
+    worker.repairDownload(job.id);
+    await worker.tick();
+    expect(store.job(job.id).status).toBe('succeeded');
+    expect(downloads).toBe(2);
+    expect(existsSync(dir + '/' + job.id + '.original')).toBe(true);
+    // With the original gone too, the provider's address is fetched again; still no new generation.
+    unlinkSync(dir + '/' + job.id + '.wav');
+    unlinkSync(dir + '/' + job.id + '.original');
     worker.repairDownload(job.id);
     await worker.tick();
     expect(store.job(job.id).status).toBe('succeeded');

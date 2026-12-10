@@ -2052,7 +2052,7 @@ component Studio
                   button press=createExport("wav") disabled=(not exportReady or pending(exportedMix)) min-height=44 testId=routeControl(e.id, top(nav).id, "render-wav") color="studio.ink"
                     text "Create WAV · 16 bit"
                   button press=createExport("mp3") disabled=(not exportReady or pending(exportedMix)) min-height=44 testId=routeControl(e.id, top(nav).id, "render-mp3") color="studio.ink"
-                    text "Create MP3 · 192 kbps"
+                    text "Create MP3 · 320 kbps"
                 if not current(mix) or pending(exportedMix)
                   text `${pending(exportedMix) ? "Encoding export" : "Rendering audible mix"} · ${(exportProgress.fraction * 100).toFixed(0)}%` role="status" color="studio.muted" testId=routeControl(e.id, top(nav).id, "export-progress")
                 if pending(exportedMix)
