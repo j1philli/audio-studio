@@ -21,7 +21,15 @@ import {
   writeSync,
   type SyncHttp,
 } from './sync-client';
-import {compareSync, readComparison, syncView, writeComparison} from './sync-workbench';
+import {
+  clearRecompareWaiting,
+  compareSync,
+  markRecompareWaiting,
+  readComparison,
+  readRecompareWaiting,
+  syncView,
+  writeComparison,
+} from './sync-workbench';
 import {canonicalReview} from './sync-review';
 import {activationReply, beginActivation, completeActivation} from './app-activation';
 import {readSnapshotPair, selectedSync, syncPair} from './app-sync';
@@ -74,6 +82,12 @@ function mergeAncestry(
     );
   return parents;
 }
+/**
+ * Builds (or rebuilds) the comparison with `version`. Offline, a version it needs may not be on this device: a copy
+ * that was never fetched, or one tidied away (sync-prune.ts). Then nothing is guessed: the episode is marked as
+ * waiting (the Versions screen says Recompare needs a connection) and 'waiting' is returned; the next online sync
+ * builds it (recompareIfWaiting). Any comparison built clears the mark.
+ */
 async function buildComparison(
   storage: Storage,
   source: string,
@@ -84,17 +98,24 @@ async function buildComparison(
   http: SyncHttp | null,
   native: import('./app.contract.d.ts').NativeModule | null | undefined,
   publicationBase: string | null,
-) {
+): Promise<'built' | 'waiting'> {
+  const missing = (e: unknown) => (e as {code?: string})?.code === 'ENOENT';
   let branch;
-  if (http) {
-    try {
-      branch = await fetchSyncBranch(storage, source, version, http);
-    } catch {
-      branch = await readCloudBranch(storage, version, source);
-    }
-  } else branch = await readCloudBranch(storage, version, source);
+  try {
+    if (http) {
+      try {
+        branch = await fetchSyncBranch(storage, source, version, http);
+      } catch {
+        branch = await readCloudBranch(storage, version, source);
+      }
+    } else branch = await readCloudBranch(storage, version, source);
+  } catch (e) {
+    if (!missing(e)) throw e;
+    await markRecompareWaiting(storage, service, source, version);
+    return 'waiting';
+  }
   const ancestry = [...new Set([...(state.base ? [state.base] : []), ...(state.mergeParents ?? [])])];
-  let base: string | null = null;
+  let base: string | null | undefined = null;
   if (ancestry.length) {
     if (http) {
       try {
@@ -103,6 +124,10 @@ async function buildComparison(
         base = await cachedSyncAncestor(storage, source, ancestry, version);
       }
     } else base = await cachedSyncAncestor(storage, source, ancestry, version);
+  }
+  if (base === undefined) {
+    await markRecompareWaiting(storage, service, source, version);
+    return 'waiting';
   }
   if (http) await downloadBranchAudio(storage, branch, http, native);
   await allowSyncAudition(storage, source, version, branch);
@@ -115,6 +140,40 @@ async function buildComparison(
     fingerprint: await syncFingerprintAsync(pair.document, canonicalReview(pair.review, state.device)),
     choices: {},
   });
+  await clearRecompareWaiting(storage, service, source);
+  return 'built';
+}
+/**
+ * After an online sync cycle: builds the comparison a Recompare left waiting for a connection. A comparison that
+ * still cannot be built for another reason (the version belongs elsewhere, say) is dropped from waiting, and the
+ * Versions screen shows the older comparison's error and its Recompare button again.
+ */
+async function recompareIfWaiting(
+  storage: Storage,
+  service: string,
+  source: string,
+  http: SyncHttp,
+  native: import('./app.contract.d.ts').NativeModule | null | undefined,
+) {
+  const version = await readRecompareWaiting(storage, service, source);
+  if (!version) return;
+  try {
+    const pair = await syncPair(storage, source),
+      state = await readSync(storage, service, source);
+    await buildComparison(
+      storage,
+      source,
+      service,
+      version,
+      pair,
+      state,
+      http,
+      native,
+      state.head === version ? version : state.base,
+    );
+  } catch {
+    await clearRecompareWaiting(storage, service, source);
+  }
 }
 export const syncSources = {
   enableEpisodeSync: async ([source, endpoint, token, requested, entry, intent], liveStore, storage) => {
@@ -211,8 +270,18 @@ export const syncSources = {
     }
   },
   /** One automatic sync cycle (members-autosync.contract): share local edits or take newer cloud ones. */
-  autoSync: async ([source, endpoint, token, playing, probe], liveStore, storage, native) =>
-    autoSync(storage, holdServiceCredential(liveStore, token), native, source, endpoint, token, playing, probe),
+  autoSync: async ([source, endpoint, token, playing, probe], liveStore, storage, native) => {
+    const store = holdServiceCredential(liveStore, token),
+      reply = await autoSync(storage, store, native, source, endpoint, token, playing, probe);
+    // Back online: a Recompare that waited for a connection runs now (buildComparison).
+    if (reply.ok && /^episode:[a-f0-9-]{36}$/i.test(source))
+      try {
+        const service = serviceBase(endpoint);
+        if (await readRecompareWaiting(storage, service, source))
+          await recompareIfWaiting(storage, service, source, (await syncHttp(endpoint, token, store)).http, native);
+      } catch {}
+    return reply;
+  },
   /** The episode's agent edits: "Needs you", the arrival notice and the Versions screen (sync-edits.ts). */
   syncEdits: async ([source, endpoint, offset], _store, storage) => {
     if (!/^episode:[a-f0-9-]{36}$/i.test(source)) return emptyEditsView(source);
@@ -425,17 +494,20 @@ export const syncSources = {
           old = await readComparison(storage, service, source),
           state = await readSync(storage, service, source);
         if (!old) throw new Error('Choose a cached branch first.');
-        await buildComparison(
-          storage,
-          source,
-          service,
-          old.version,
-          pair,
-          state,
-          null,
-          native,
-          state.head === old.version ? old.version : state.base,
-        );
+        const publicationBase = state.head === old.version ? old.version : state.base;
+        // Cached versions first; one that is not on this device is fetched when there is a connection, and
+        // otherwise the Recompare waits for one (buildComparison) and the screen says so.
+        if (
+          (await buildComparison(storage, source, service, old.version, pair, state, null, native, publicationBase)) ===
+          'waiting'
+        ) {
+          let http: SyncHttp | null = null;
+          try {
+            http = (await syncHttp(endpoint, token, store)).http;
+          } catch {}
+          if (http)
+            await buildComparison(storage, source, service, old.version, pair, state, http, native, publicationBase);
+        }
         return {source, ok: true, error: ''};
       }
       const connection = await syncHttp(endpoint, token, store),

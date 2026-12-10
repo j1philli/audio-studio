@@ -16,8 +16,12 @@
  *      match in the raw text; a file left by a build before the database is a sync state, read as in 1);
  *   3. this app run has not read or written it (`touchSyncFile`): a flow that holds a version it read before the
  *      sweep, and names it in a comparison or state after, keeps its copy;
- *   4. it was last written more than BRANCH_KEEP_MS before `now` (a file-clock time: the copy just written).
- * Rule 4 also keeps a week of history listenable offline.
+ *   4. it was last written more than BRANCH_KEEP_MS before `now` (a file-clock time: the copy just written);
+ *   5. no copy kept by 1 to 3 traces back to it through the parents each copy names, however old it is. Recompare
+ *      finds where two versions split by walking their parents on this device, so cleanup never takes a step of
+ *      that walk away; an episode with unshared edits or an unfinished merge keeps all it needs offline.
+ * Rule 4 also keeps a week of history listenable offline. When Recompare still lacks a copy (one this device never
+ * fetched), it says it needs a connection and runs by itself on the next online sync (sync-workbench.ts).
  *
  * A restore point is removed only when no sync state lists it in `backups` (nor any other `sync-*` file or row but
  * the agent-edit lists mentions it), this app run has not written it, and it is more than ORPHAN_BACKUP_MS old.
@@ -48,7 +52,11 @@ const HASH = /^[a-f0-9]{64}$/,
   STATE = /^sync-[a-f0-9]{64}\.json$/,
   HISTORY = /^sync-edits-/,
   MAX_SCAN_BYTES = 8 * 1024 * 1024,
-  MAX_TOUCHED = 65_536;
+  MAX_TOUCHED = 65_536,
+  PAGE = 64,
+  // A branch copy starts with its identity and parents (cacheCloudBranch writes its checked metadata in this order).
+  BRANCH_HEAD =
+    /^\{"version":"([a-f0-9]{64})","episode":"[^"\\]*","device":"[^"\\]*","base":(?:null|"[a-f0-9]{64}"),"parents":\[((?:"[a-f0-9]{64}",?)*)\]/;
 
 /** A file another flow removed meanwhile is skipped; any other failure stops the sweep. */
 const gone = (e: unknown) => {
@@ -110,30 +118,43 @@ export async function syncReferences(storage: Storage, names: string[]): Promise
   // body that is not JSON fails the query, which stops the sweep.
   const states = new Set<string>(),
     list = (v: unknown) => (v == null ? [] : JSON.parse(String(v)));
-  for (const [path, base, head, mergeParents, pendingBase, pendingParents, arrival, backups] of (
-    await db.query(
-      "SELECT path, json_extract(body, '$.base'), json_extract(body, '$.head'), json_extract(body, '$.mergeParents'), json_extract(body, '$.pending.base'), json_extract(body, '$.pending.parents'), json_extract(body, '$.arrival.version'), json_extract(body, '$.backups') FROM sync_state",
-    )
-  ).rows) {
-    states.add(String(path));
-    fromFields(
-      {
-        base,
-        head,
-        mergeParents: list(mergeParents),
-        pending: {base: pendingBase, parents: list(pendingParents)},
-        arrival: {version: arrival},
-        backups: list(backups),
-      },
-      refs,
+  // Pages of rows, a turn apiece.
+  for (let after = -1; ; ) {
+    const {rows} = await db.query(
+      "SELECT rowid, path, json_extract(body, '$.base'), json_extract(body, '$.head'), json_extract(body, '$.mergeParents'), json_extract(body, '$.pending.base'), json_extract(body, '$.pending.parents'), json_extract(body, '$.arrival.version'), json_extract(body, '$.backups') FROM sync_state WHERE rowid > ? ORDER BY rowid LIMIT ?",
+      [after, PAGE],
     );
-  }
-  await nextTurn();
-  for (const [path] of (await db.query("SELECT path FROM state_files WHERE path LIKE 'app:/data/sync-%'")).rows) {
-    if (HISTORY.test(String(path).slice('app:/data/'.length))) continue;
-    const row = (await db.query('SELECT body FROM state_files WHERE path = ?', [path])).rows[0];
-    if (row) mentioned(String(row[0]), refs);
+    for (const [rowid, path, base, head, mergeParents, pendingBase, pendingParents, arrival, backups] of rows) {
+      after = Number(rowid);
+      states.add(String(path));
+      fromFields(
+        {
+          base,
+          head,
+          mergeParents: list(mergeParents),
+          pending: {base: pendingBase, parents: list(pendingParents)},
+          arrival: {version: arrival},
+          backups: list(backups),
+        },
+        refs,
+      );
+    }
     await nextTurn();
+    if (rows.length < PAGE) break;
+  }
+  for (let after = -1; ; ) {
+    const {rows} = await db.query(
+      "SELECT rowid, path FROM state_files WHERE rowid > ? AND path LIKE 'app:/data/sync-%' ORDER BY rowid LIMIT ?",
+      [after, PAGE],
+    );
+    for (const [rowid, path] of rows) {
+      after = Number(rowid);
+      if (HISTORY.test(String(path).slice('app:/data/'.length))) continue;
+      const row = (await db.query('SELECT body FROM state_files WHERE rowid = ?', [rowid])).rows[0];
+      if (row) mentioned(String(row[0]), refs);
+      await nextTurn();
+    }
+    if (rows.length < PAGE) break;
   }
   for (const name of names) {
     if (!name.startsWith('sync-') || !name.endsWith('.json') || BRANCH.test(name) || BACKUP.test(name)) continue;
@@ -152,6 +173,37 @@ export async function syncReferences(storage: Storage, names: string[]): Promise
   return refs;
 }
 
+/** The parents a branch copy names, read from its first bytes. An unreadable head stops the sweep. */
+async function branchParents(storage: Storage, version: string) {
+  const bytes = new Uint8Array(await storage.fs.readFile(`app:/data/sync-branch-${version}.json`)),
+    head = BRANCH_HEAD.exec(new TextDecoder().decode(bytes.subarray(0, 64 * 1024)));
+  if (!head || head[1] !== version) throw new Error(`The cached branch ${version} has no readable parents.`);
+  return head[2].match(ANY_HASH) ?? [];
+}
+
+/**
+ * Adds every cached ancestor of a kept copy (rule 5): Recompare walks a comparison's versions back through their
+ * parents on this device, so an older copy that a kept one traces back to stays, whatever its age.
+ */
+async function withAncestors(storage: Storage, names: string[], refs: References) {
+  const cached = new Set<string>();
+  for (const name of names) {
+    const branch = BRANCH.exec(name);
+    if (branch) cached.add(branch[1]);
+  }
+  const queue = [...cached].filter(v => refs.versions.has(v) || isTouched(storage, `sync-branch-${v}.json`)),
+    seen = new Set<string>();
+  while (queue.length) {
+    const version = queue.pop()!;
+    if (seen.has(version)) continue;
+    seen.add(version);
+    refs.versions.add(version);
+    for (const parent of await branchParents(storage, version).catch(e => (gone(e) === null ? [] : Promise.reject(e))))
+      if (cached.has(parent) && !seen.has(parent)) queue.push(parent);
+    await nextTurn();
+  }
+}
+
 /** Issues the removal only if no flow has marked the file since `since`; the caller's checks precede it. */
 async function removeUntouched(storage: Storage, name: string, since = -1) {
   if (isTouched(storage, name, since)) return false;
@@ -167,6 +219,7 @@ export async function pruneSyncFiles(storage: Storage, now: number) {
   const names = await storage.fs.readdir('app:/data'),
     refs = await syncReferences(storage, names),
     removed: string[] = [];
+  await withAncestors(storage, names, refs);
   let bytes = 0;
   for (const name of names) {
     const branch = BRANCH.exec(name),

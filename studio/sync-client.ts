@@ -961,10 +961,16 @@ export async function syncAuditionAssets(storage: Storage, source: string) {
   }
 }
 /**
- * Offline ancestry is usable only when the complete ancestor graph is already cached; a copy that was never fetched
- * or was tidied away (sync-prune.ts) gives null, so an offline comparison offers no merge rather than a wrong base.
+ * Offline ancestry is usable only when the complete ancestor graph is already cached. null: the versions share no
+ * single older version. undefined: a copy the walk needs was never fetched or was tidied away (sync-prune.ts), so the
+ * comparison waits for a connection (sources-sync.ts) rather than offering no merge or a wrong base.
  */
-export async function cachedSyncAncestor(storage: Storage, source: string, a: string | string[], b: string) {
+export async function cachedSyncAncestor(
+  storage: Storage,
+  source: string,
+  a: string | string[],
+  b: string,
+): Promise<string | null | undefined> {
   const parents = new Map<string, string[]>();
   async function collect(root: string | string[]) {
     const seen = new Set<string>(),
@@ -992,7 +998,8 @@ export async function cachedSyncAncestor(storage: Storage, source: string, a: st
     const lowest = [...common].filter(id => !older.has(id));
     return lowest.length === 1 ? lowest[0] : null;
   } catch (error) {
-    if ((error as {code?: string}).code === 'ENOENT') return null;
+    // A copy this walk needs is not on the device: only the service can say which version is shared.
+    if ((error as {code?: string}).code === 'ENOENT') return undefined;
     throw error;
   }
 }

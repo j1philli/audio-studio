@@ -460,6 +460,70 @@ test.each(['compare', 'reopen'])(
     }),
   20000,
 );
+test.each(['the compared version', 'an older version it traces back to'])(
+  'offline Recompare without %s on the device says it needs a connection, then runs by itself once online',
+  async missing =>
+    fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
+      const action = (kind: string, version = '', fingerprint = '') =>
+        invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]);
+      await action('refresh');
+      await invoke('setGain', [source, '1', 0.4]);
+      await action('share');
+      const branch = app.sync.publish(
+        {
+          episode: ep.id,
+          device: crypto.randomUUID(),
+          requestKey: 'proposal',
+          base: seed.version,
+          snapshot: snapshot(commit(doc, editGain(p, '2', 0.6), 'Agent change')),
+        },
+        false,
+      );
+      expect((await action('compare', branch.version)).ok).toBe(true);
+      let view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.ready).toBe(true);
+      expect(view.recompareWaiting).toBe('');
+      // A local edit makes the comparison stale; then a copy the Recompare needs is not on the device.
+      await invoke('setDirection', [source, '1', 'Warm and conversational']);
+      const copies = [...m.files.keys()].filter((f: string) => f.startsWith('app:/data/sync-branch-')),
+        gone =
+          missing === 'the compared version'
+            ? copies.filter((f: string) => f.includes(branch.version))
+            : copies.filter((f: string) => !f.includes(branch.version));
+      expect(gone.length).toBeGreaterThan(0);
+      for (const f of gone) m.files.delete(f);
+      const original = globalThis.fetch;
+      try {
+        globalThis.fetch = (async () => {
+          throw new Error('Offline');
+        }) as any;
+        const reply = await action('reopen');
+        expect(reply.ok).toBe(true);
+        view = await invoke('syncStatus', [source, endpoint]);
+        // Said plainly, and not as an error; no comparison is guessed without the missing version.
+        expect(view.recompareWaiting).toBe(branch.version);
+        expect(view.error).toBe('');
+        expect(view.ready).toBe(false);
+        // An automatic sync that cannot reach the service leaves it waiting.
+        expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(false);
+        expect((await invoke('syncStatus', [source, endpoint])).recompareWaiting).toBe(branch.version);
+      } finally {
+        globalThis.fetch = original;
+      }
+      // Back online, the next automatic sync builds the comparison by itself.
+      expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(true);
+      view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.recompareWaiting).toBe('');
+      expect(view.version).toBe(branch.version);
+      expect(view.ready).toBe(true);
+      expect(view.hasBase).toBe(true);
+      expect((await action('adopt-merge', branch.version, view.fingerprint)).ok).toBe(true);
+      expect(currentProject(await storedDocument(m.storage)).segments.map((c: any) => c.gain)).toEqual([
+        0.4, 0.6, 1, 1,
+      ]);
+    }),
+  20000,
+);
 test(
   'oversized local preparation is refused before upload while a near-limit lost publication remains recoverable',
   async () =>

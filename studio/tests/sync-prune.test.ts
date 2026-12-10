@@ -21,7 +21,10 @@ const DAY = 86_400_000,
   hex = (c: string) => c.repeat(64),
   branch = (v: string) => `app:/data/sync-branch-${v}.json`,
   backup = (id: string) => `app:/data/sync-backup-${id}.json`,
-  take = (n: number) => 'app:/data/00000000-0000-4000-8000-' + String(n).padStart(12, '0') + '.wav';
+  take = (n: number) => 'app:/data/00000000-0000-4000-8000-' + String(n).padStart(12, '0') + '.wav',
+  // A branch copy as cacheCloudBranch writes it: identity and parents first.
+  copy = (version: string, extra: Record<string, unknown> = {}, parents: string[] = []) =>
+    JSON.stringify({version, episode: 'e', device: 'd', base: parents[0] ?? null, parents, label: 'Copy', ...extra});
 
 function memory() {
   const files = new Map<string, Uint8Array>(),
@@ -122,14 +125,15 @@ async function phone() {
   m.put('app:/data/sync-recordings.json', {recordings: []});
   const old = 0;
   let n = 1;
-  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '3', '6', '7', '4']) m.put(branch(hex(v)), {take: take(n++)}, old);
-  m.put(branch('0123'.repeat(16)), {take: take(n++)}, old);
+  for (const v of ['a', 'b', 'c', 'd', 'e', 'f', '3', '6', '7', '4'])
+    m.put(branch(hex(v)), copy(hex(v), {take: take(n++)}), old);
+  m.put(branch('0123'.repeat(16)), copy('0123'.repeat(16), {take: take(n++)}), old);
   // Unneeded: old and named by nothing but history. Kept: one written six days ago, one this run has read.
-  m.put(branch(hex('9')), {take: take(20)}, old);
-  m.put(branch(hex('8')), {take: take(21)}, old);
-  m.put(branch(hex('5')), {take: take(24)}, old);
-  m.put(branch('ab'.repeat(32)), {take: take(22)}, NOW - BRANCH_KEEP_MS + DAY);
-  m.put(branch('cd'.repeat(32)), {take: take(23)}, old);
+  m.put(branch(hex('9')), copy(hex('9'), {take: take(20)}), old);
+  m.put(branch(hex('8')), copy(hex('8'), {take: take(21)}), old);
+  m.put(branch(hex('5')), copy(hex('5'), {take: take(24)}), old);
+  m.put(branch('ab'.repeat(32)), copy('ab'.repeat(32), {take: take(22)}), NOW - BRANCH_KEEP_MS + DAY);
+  m.put(branch('cd'.repeat(32)), copy('cd'.repeat(32), {take: take(23)}), old);
   // Restore points: listed by the database row, listed by the legacy file, unlisted and old, unlisted and new.
   m.put(backup(hex('1')), {take: take(30)}, old);
   m.put(backup(hex('3')), {take: take(31)}, old);
@@ -236,13 +240,13 @@ test('caching a branch tidies old unneeded copies, at most every six hours', asy
       await cacheCloudBranch(m.storage, {...value, version}, version, p.src);
       return version;
     };
-  m.put(branch(hex('9')), {}, 0);
+  m.put(branch(hex('9')), copy(hex('9')), 0);
   m.put(backup(hex('9')), {}, 0);
   const first = await cache('First');
   expect(m.files.has(branch(hex('9')))).toBe(false);
   expect(m.files.has(backup(hex('9')))).toBe(false);
   expect(m.files.has(branch(first))).toBe(true);
-  m.put(branch(hex('8')), {}, 0);
+  m.put(branch(hex('8')), copy(hex('8')), 0);
   m.clock.now = NOW + 3_600_000;
   await cache('Second');
   expect(m.files.has(branch(hex('8')))).toBe(true);
@@ -313,7 +317,7 @@ test('a dropped restore point another service still lists for the episode is kep
   await removeDroppedRestorePoints(m.storage, [shared]);
 });
 
-test('offline ancestry with a copy missing gives no base, so an offline comparison offers no merge', async () => {
+test('offline ancestry with a copy missing is unknown (undefined), not "no shared version" (null)', async () => {
   const {cacheCloudBranch, cachedSyncAncestor} = await import('../sync-client'),
     m = memory(),
     episode = crypto.randomUUID(),
@@ -345,7 +349,7 @@ test('offline ancestry with a copy missing gives no base, so an offline comparis
   expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBe(root);
   expect(await cachedSyncAncestor(m.storage, p.src, [left], other)).toBeNull();
   m.files.delete(branch(root));
-  expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBeNull();
+  expect(await cachedSyncAncestor(m.storage, p.src, [left], right)).toBeUndefined();
 });
 
 test('a stale pre-database state file that a database row replaced is never read, so it cannot stall the sweep', async () => {
@@ -353,4 +357,25 @@ test('a stale pre-database state file that a database row replaced is never read
   // The row for episode one is keyed by this path; the app reads the row and never this file.
   m.put('app:/data/sync-' + hex('0') + '.json', '{broken');
   expect((await pruneSyncFiles(m.storage, NOW)).removed).toContain(`sync-branch-${hex('9')}.json`);
+});
+
+test('cleanup keeps every older copy a kept one traces back to, however old, so offline Recompare can walk it', async () => {
+  const m = await phone(),
+    [root, middle, sibling] = ['1a', '2b', '3c'].map(c => c.repeat(32));
+  // The state's head (hex b) descends from middle, which descends from root; sibling is history beside them.
+  m.put(branch(root), copy(root, {take: take(25)}), 0);
+  m.put(branch(middle), copy(middle, {take: take(26)}, [root]), 0);
+  m.put(branch(sibling), copy(sibling, {take: take(27)}, [root]), 0);
+  m.put(branch(hex('b')), copy(hex('b'), {take: take(2)}, [middle]), 0);
+  const result = await pruneSyncFiles(m.storage, NOW + 365 * DAY);
+  expect(m.files.has(branch(root))).toBe(true);
+  expect(m.files.has(branch(middle))).toBe(true);
+  expect(result.removed).toContain(`sync-branch-${sibling}.json`);
+});
+
+test('a kept copy whose parents cannot be read stops the sweep before anything is removed', async () => {
+  const m = await phone();
+  m.put(branch(hex('b')), JSON.stringify({snapshot: {}, version: hex('b'), parents: []}), 0);
+  await expect(pruneSyncFiles(m.storage, NOW)).rejects.toThrow('no readable parents');
+  expect(m.removed).toEqual([]);
 });
