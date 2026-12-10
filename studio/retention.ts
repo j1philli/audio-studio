@@ -4,6 +4,9 @@ import type {TakeCache, Candidate} from './takes';
 import {database} from './db';
 import {nextTurn} from './turns';
 const candidatePath = /^app:\/data\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.wav$/i;
+/** Cleanup reads every saved reference file whole: at most this many, each at most this size. */
+export const MAX_REFERENCE_FILES = 2048,
+  MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 const metadata = (name: string) =>
   name.endsWith('.json') && name !== 'takes.json' && name !== 'sync-recordings.json' && !name.startsWith('take-asset-');
 export function referencedAudio(value: unknown, found = new Set<string>()) {
@@ -110,19 +113,27 @@ export async function retentionPlan(
   active: string[] = [],
 ) {
   const names = (await storage.fs.readdir('app:/data')).filter(metadata).sort();
-  if (names.length > 2048) throw new Error('Too many reference files to scan safely. No recordings were removed.');
+  if (names.length > MAX_REFERENCE_FILES)
+    throw new Error(
+      `There are ${names.length} saved reference files, more than the ${MAX_REFERENCE_FILES} cleanup can check. No recordings were removed.`,
+    );
   const refs = new Set(active),
     signatures: {path: string; size: number; modifiedMs: number}[] = [];
-  let bytes = 0;
+  // Each file is parsed and dropped before the next, so only the per-file size bounds memory; there is no limit
+  // on the total. A turn ends after each file to hold the data module's turn budget.
   for (const name of names) {
     if (name.includes('/') || name.includes('\\')) throw new Error('The data index returned an invalid file name.');
     const path = 'app:/data/' + name,
       stat = await storage.fs.stat(path);
-    if (!stat.isFile || stat.size > 8 * 1024 * 1024 || (bytes += stat.size) > 64 * 1024 * 1024)
-      throw new Error('A reference file exceeds the safe cleanup scan bound. All recordings are preserved.');
+    if (!stat.isFile) throw new Error(`The saved reference ${name} is not a regular file. No recordings were removed.`);
+    if (stat.size > MAX_REFERENCE_BYTES)
+      throw new Error(
+        `The saved reference ${name} is ${(stat.size / 1048576).toFixed(1)} MB, over the ${MAX_REFERENCE_BYTES / 1048576} MB cleanup can check. No recordings were removed.`,
+      );
     const body = await storage.fs.readFile(path);
     referencedAudio(JSON.parse(new TextDecoder().decode(body)), refs);
     signatures.push({path, size: stat.size, modifiedMs: stat.modifiedMs});
+    await nextTurn();
   }
   const stored = await databaseReferences(storage);
   for (const src of stored) refs.add(src);

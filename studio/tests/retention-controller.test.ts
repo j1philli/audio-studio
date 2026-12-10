@@ -213,3 +213,43 @@ test('a recording named only in the app database (a note’s heard audio) is nev
   await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage);
   expect(removed.filter(p => p.endsWith('.wav'))).toEqual([]);
 });
+
+// The phone on Dec 10: 84 reference files, none over 8 MB, 78.6 MB in all, refused by a 64 MB total limit.
+test('reference files totalling over 64 MB are all read, and a take named only in the last one stays', async () => {
+  const {files, removed, path, storage, store} = setup(),
+    pad = 'x'.repeat(7.5 * 1024 * 1024);
+  for (let n = 0; n < 9; n++)
+    files.set(
+      `app:/data/sync-branch-${String(n).repeat(64)}.json`,
+      new TextEncoder().encode(JSON.stringify({pad, reference: n === 8 ? path(3) : ''})),
+    );
+  const status = await answer('retentionStatus', [3, 172800000, 0], store, storage);
+  expect(status.error).toBe('');
+  expect(status.ok).toBe(true);
+  expect(status.count).toBe(0);
+  expect((await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage)).ok).toBe(true);
+  expect(removed.filter(p => p.endsWith('.wav'))).toEqual([]);
+});
+
+test('one reference file over 8 MB still stops cleanup, naming the file and the limit', async () => {
+  const {files, removed, storage, store} = setup();
+  files.set('app:/data/session-big.json', new TextEncoder().encode(JSON.stringify({pad: 'x'.repeat(9 * 1048576)})));
+  const status = await answer('retentionStatus', [3, 172800000, 0], store, storage);
+  expect(status.ok).toBe(false);
+  expect(status.error).toContain('session-big.json');
+  expect(status.error).toContain('over the 8 MB');
+  const result = await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage);
+  expect(result.ok).toBe(false);
+  expect(removed).toEqual([]);
+});
+
+test('more than 2,048 reference files still stops cleanup, saying how many', async () => {
+  const {files, removed, storage, store} = setup();
+  for (let n = 0; n < 2048; n++) files.set(`app:/data/note-${n}.json`, new TextEncoder().encode('{}'));
+  const status = await answer('retentionStatus', [3, 172800000, 0], store, storage);
+  expect(status.ok).toBe(false);
+  expect(status.error).toContain('2050 saved reference files');
+  expect(status.error).toContain('more than the 2048');
+  expect((await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage)).ok).toBe(false);
+  expect(removed).toEqual([]);
+});
