@@ -318,7 +318,7 @@ export async function cacheCloudBranch(storage: Storage, value: unknown, version
   await yieldArchive();
   const bytes = encoder.encode(JSON.stringify(metadata));
   await yieldArchive();
-  touchSyncFile(storage, branchName(version));
+  touchSyncFile(storage, branchName(version), true);
   await storage.fs.atomicWriteFile(branchPath(version), bytes);
   const remembered = rememberBranch(await bytesHashAsync(bytes), metadata);
   await tidySyncFiles(storage, version);

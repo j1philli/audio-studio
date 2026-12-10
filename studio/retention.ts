@@ -116,16 +116,20 @@ async function databaseReferences(storage: Storage) {
     let after: number | null = null,
       read = 0;
     for (;;) {
-      // A page after the first starts at its rowid (a range seek, not a scan from the start).
+      // A page names rows, not bodies (a query's result is bounded, and rows can be megabytes); each body is then
+      // read on its own. A page after the first starts at its rowid (a range seek, not a scan from the start).
       const {rows} = await db.query(
-        `SELECT rowid, body FROM ${table} WHERE ${after === null ? '1' : 'rowid > ?'}${kind}` +
+        `SELECT rowid FROM ${table} WHERE ${after === null ? '1' : 'rowid > ?'}${kind}` +
           ` AND (instr(body, 'app:/data/') > 0 OR instr(body, '\\u') > 0 OR instr(body, '\\/') > 0)` +
           ` ORDER BY rowid LIMIT ${ROW_PAGE}`,
         after === null ? [] : [after],
       );
       for (const row of rows) {
         after = Number(row[0]);
-        const body = String(row[1]);
+        const record = (await db.query(`SELECT body FROM ${table} WHERE rowid = ?`, [after])).rows[0];
+        // A row removed since the page was read names nothing now.
+        if (!record) continue;
+        const body = String(record[0]);
         if (body.length > TURN_TEXT) await scanReferences(encoder.encode(body), found);
         else referencedAudio(JSON.parse(body), found);
         read += body.length;
@@ -202,6 +206,9 @@ export async function retentionPlan(
   return {...candidateRetention(cache, keep, refs, stats, now), names, signatures, stored};
 }
 export async function validateRetentionScan(storage: Storage, plan: Awaited<ReturnType<typeof retentionPlan>>) {
+  // The database first, then the files: a file saved while the database is read is still seen.
+  if (JSON.stringify(await databaseReferences(storage)) !== JSON.stringify(plan.stored))
+    throw new Error('Saved work changed during cleanup. Nothing else was removed; scan again.');
   const names = (await storage.fs.readdir('app:/data')).filter(metadata).sort();
   if (JSON.stringify(names) !== JSON.stringify(plan.names))
     throw new Error('New reference data arrived during cleanup. Nothing else was removed; scan again.');
@@ -215,8 +222,6 @@ export async function validateRetentionScan(storage: Storage, plan: Awaited<Retu
     if (valid.some(v => !v))
       throw new Error('Saved work changed during cleanup. Nothing else was removed; scan again.');
   }
-  if (JSON.stringify(await databaseReferences(storage)) !== JSON.stringify(plan.stored))
-    throw new Error('Saved work changed during cleanup. Nothing else was removed; scan again.');
 }
 export function withoutDownloadedAssets(cache: TakeCache, removed: Set<string>): TakeCache {
   return {

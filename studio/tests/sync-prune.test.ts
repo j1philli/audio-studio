@@ -411,9 +411,10 @@ test('a flow reaching for a branch copy during the sweep stops branch removals u
   expect(result.removed.filter(n => n.startsWith('sync-branch-')).length).toBeLessThanOrEqual(1);
 });
 
-test('a kept copy whose parents cannot be read stops the sweep before anything is removed', async () => {
+test('a kept copy whose parents cannot be read keeps every branch copy, and restore points are still tidied', async () => {
   const m = await phone();
   m.put(branch(hex('b')), JSON.stringify({snapshot: {}, version: hex('b'), parents: []}), 0);
-  await expect(pruneSyncFiles(m.storage, NOW)).rejects.toThrow('no readable parents');
-  expect(m.removed).toEqual([]);
+  const result = await pruneSyncFiles(m.storage, NOW + 365 * DAY);
+  expect(result.removed.filter(n => n.startsWith('sync-branch-'))).toEqual([]);
+  expect(result.removed.some(n => n.startsWith('sync-backup-'))).toBe(true);
 });

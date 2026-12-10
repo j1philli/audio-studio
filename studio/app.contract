@@ -2005,7 +2005,7 @@ component Studio
                         column flex=1 min-width=0 gap=3 class=(hostCards ? CardMacInset : CardFlush)
                           text syncStatus.progress font="-exact-subheadline" testId=routeControl(e.id, top(nav).id, "sync-progress")
                           if pending(syncChanged)
-                            text (syncOperation == "adopt-cloud" or syncOperation == "adopt-merge" ? "Keeping both histories and using this version…" : syncOperation == "reopen" or syncOperation == "compare" ? "Preparing the comparison…" : "Updating…") role="status" font="-exact-footnote" color="ink.accent" testId=routeControl(e.id, top(nav).id, "sync-working")
+                            text (syncOperation == "adopt-cloud" or syncOperation == "adopt-merge" ? "Keeping both histories and using this version…" : syncOperation == "reopen" or syncOperation == "compare" ? "Preparing the comparison…" : syncOperation == "recompare" ? "Trying Recompare again…" : "Updating…") role="status" font="-exact-footnote" color="ink.accent" testId=routeControl(e.id, top(nav).id, "sync-working")
                       button press=syncRun("share","") disabled=pending(syncChanged) class=RowAction testId=routeControl(e.id, top(nav).id, "sync-share")
                         text (syncStatus.pending ? "Resume sharing saved snapshot" : "Share now")
                       if syncStatus.pending
@@ -2044,10 +2044,10 @@ component Studio
               scroll id=routeControl(e.id, top(nav).id, "compare-content") flex=1 min-height=0
                 column padding=16 gap=16 max-width="48rem" margin-left="auto" margin-right="auto"
                   if pending(syncChanged)
-                    text (syncOperation == "adopt-cloud" or syncOperation == "adopt-merge" ? "Keeping both histories and using this version…" : syncOperation == "reopen" or syncOperation == "compare" ? "Preparing the comparison…" : "Updating…") role="status" font="-exact-footnote" color="studio.accent" testId=routeControl(e.id, top(nav).id, "sync-working")
-                  if syncStatus.recompareWaiting != "" and syncError == ""
+                    text (syncOperation == "adopt-cloud" or syncOperation == "adopt-merge" ? "Keeping both histories and using this version…" : syncOperation == "reopen" or syncOperation == "compare" ? "Preparing the comparison…" : syncOperation == "recompare" ? "Trying Recompare again…" : "Updating…") role="status" font="-exact-footnote" color="studio.accent" testId=routeControl(e.id, top(nav).id, "sync-working")
+                  if syncStatus.recompareWaiting == e.params.version and syncError == ""
                     text "Recompare needs a connection to compare these versions. It will run by itself when this device is back online." role="status" color="studio.muted" testId=routeControl(e.id, top(nav).id, "sync-recompare-waiting")
-                  if syncStatus.version != e.params.version and syncStatus.error == "" and syncStatus.recompareWaiting == ""
+                  if syncStatus.version != e.params.version and syncStatus.error == "" and syncStatus.recompareWaiting != e.params.version
                     text "Opening the comparison…" role="status" color="studio.muted"
                     button press=syncRun("compare",e.params.version) disabled=pending(syncChanged) min-height=44 testId=routeControl(e.id, top(nav).id, "sync-open-addressed") color="studio.ink"
                       text "Open this comparison"

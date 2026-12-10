@@ -177,8 +177,9 @@ async function buildComparison(
 }
 /**
  * Online again: builds the comparison a Recompare left waiting for a connection. Still unreachable, it stays
- * waiting. Any other failure (the service refuses, a recording will not download) is kept as the mark's reason,
- * shown on the Versions screen with the Recompare button, and not tried again by itself; it is returned too.
+ * waiting. A refusal from the service, or a third failure of another kind (a recording that will not download),
+ * is kept as the mark's reason, shown on the Versions screen with the Recompare button, and not tried again by
+ * itself; it is returned too. A failure before the build (another episode opened meanwhile) leaves the mark as it is.
  */
 async function recompareIfWaiting(
   storage: Storage,
@@ -189,9 +190,9 @@ async function recompareIfWaiting(
 ) {
   const waiting = await readRecompareWaiting(storage, service, source);
   if (!waiting || waiting.error) return '';
+  const pair = await syncPair(storage, source),
+    state = await readSync(storage, service, source);
   try {
-    const pair = await syncPair(storage, source),
-      state = await readSync(storage, service, source);
     await buildComparison(
       storage,
       source,
@@ -207,10 +208,17 @@ async function recompareIfWaiting(
     return '';
   } catch (e) {
     if (unreachableService(e)) return '';
-    const message = errorMessage(e);
+    const status = (e as {status?: number})?.status,
+      refused = typeof status === 'number' && status >= 400 && status < 500,
+      attempts = waiting.attempts + 1,
+      message = errorMessage(e);
     // Unless a newer compare replaced the mark meanwhile.
-    if ((await readRecompareWaiting(storage, service, source))?.version === waiting.version)
-      await markRecompareWaiting(storage, service, source, waiting.version, message);
+    if ((await readRecompareWaiting(storage, service, source))?.version !== waiting.version) return '';
+    if (!refused && attempts < 3) {
+      await markRecompareWaiting(storage, service, source, waiting.version, '', attempts);
+      return '';
+    }
+    await markRecompareWaiting(storage, service, source, waiting.version, message, attempts);
     return message;
   }
 }

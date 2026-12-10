@@ -64,19 +64,29 @@ const gone = (e: unknown) => {
   throw e;
 };
 
-const touched = new WeakMap<object, Map<string, number>>();
+const touched = new WeakMap<object, Map<string, number>>(),
+  lastWrite = new WeakMap<object, number>();
 let touches = 0;
 /**
  * Marks a branch copy or restore point (`sync-branch-…json`, `sync-backup-…json`) as in use for this app run.
- * Call it before issuing the read or write. Kept for the run (bounded), so a removal never races a flow using it.
+ * Call it before issuing the read or write (`write`: a write). Kept for the run (bounded), so a removal never races
+ * a flow using it.
  */
-export function touchSyncFile(storage: object, name: string) {
+export function touchSyncFile(storage: object, name: string, write = false) {
   let map = touched.get(storage);
   if (!map) touched.set(storage, (map = new Map()));
   map.delete(name);
   map.set(name, ++touches);
+  if (write) lastWrite.set(storage, touches);
   if (map.size > MAX_TOUCHED) map.delete(map.keys().next().value!);
 }
+/** The current touch number, for syncWrittenSince. */
+export const syncTouchCount = () => touches;
+/**
+ * Whether a flow wrote a branch copy or restore point after touch number `since`: recording cleanup
+ * (sources-storage.ts) stops when one did, since the new file may name a recording it planned to remove.
+ */
+export const syncWrittenSince = (storage: object, since: number) => (lastWrite.get(storage) ?? -1) > since;
 /** Whether a flow marked any branch copy after touch number `since`. */
 function branchTouchedSince(storage: object, since: number) {
   for (const [name, at] of touched.get(storage) ?? []) if (at > since && BRANCH.test(name)) return true;
@@ -199,10 +209,19 @@ async function withAncestors(storage: Storage, cached: Set<string>, kept: string
     if (seen.has(version)) continue;
     seen.add(version);
     refs.versions.add(version);
-    for (const parent of await branchParents(storage, version).catch(e => (gone(e) === null ? [] : Promise.reject(e))))
-      if (cached.has(parent) && !seen.has(parent)) queue.push(parent);
+    let parents: string[];
+    try {
+      parents = await branchParents(storage, version);
+    } catch (e) {
+      if ((e as {code?: string}).code === 'ENOENT') parents = [];
+      // A copy whose parents cannot be read (an older or damaged one) could trace back to any other: every branch
+      // copy stays this sweep. Restore points are still tidied.
+      else return false;
+    }
+    for (const parent of parents) if (cached.has(parent) && !seen.has(parent)) queue.push(parent);
     await nextTurn();
   }
+  return true;
 }
 
 /** Issues the removal only if no flow has marked the file since `since`; the caller's checks precede it. */
@@ -243,14 +262,14 @@ export async function pruneSyncFiles(storage: Storage, now: number) {
       if (branch) kept.push(branch[1]);
     } else candidates.push({name, size});
   }
-  await withAncestors(storage, cached, kept, refs);
+  const ancestry = await withAncestors(storage, cached, kept, refs);
   let bytes = 0;
   for (const {name, size} of candidates) {
     const branch = BRANCH.exec(name);
     if (branch ? refs.versions.has(branch[1]) : refs.backups.has(BACKUP.exec(name)![1])) continue;
     // A flow that reached for a branch copy during the sweep may walk to any of them: branch copies wait for the
     // next sweep.
-    if (branch && branchTouchedSince(storage, since)) continue;
+    if (branch && (!ancestry || branchTouchedSince(storage, since))) continue;
     if (!(await removeUntouched(storage, name))) continue;
     removed.push(name);
     bytes += size;

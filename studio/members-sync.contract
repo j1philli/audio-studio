@@ -14,7 +14,7 @@ members Studio
   // A Recompare that waits for a connection (sync-workbench.ts) is tried again every 30 s while Versions is open; the
   // automatic sync does it elsewhere, and is off on the compare screen. It pauses nothing, and yields to a newer
   // compare (sources-sync.ts buildComparison).
-  task retryRecompare when (top(nav).name == "sync" or top(nav).name == "syncCompare") and current(syncStatus) and syncStatus.recompareWaiting != "" key=project.src
+  task retryRecompare when (top(nav).name == "sync" or (top(nav).name == "syncCompare" and top(nav).params.version == syncStatus.recompareWaiting)) and current(syncStatus) and syncStatus.recompareWaiting != "" key=project.src
     every(30000, retryRecompare)
   action retryRecompare
     if current(syncStatus) and syncStatus.recompareWaiting != "" and not pending(syncChanged)

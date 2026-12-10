@@ -60,6 +60,8 @@ const waitingSchema = z
     service: z.string(),
     version: z.string().regex(/^[a-f0-9]{64}$/),
     error: z.string().max(2000).default(''),
+    /** Online tries that failed for a reason other than the connection (a recording that would not download). */
+    attempts: z.number().int().min(0).max(100).default(0),
   })
   .strict();
 export async function readRecompareWaiting(storage: Storage, service: string, source: string) {
@@ -67,7 +69,9 @@ export async function readRecompareWaiting(storage: Storage, service: string, so
     const value = waitingSchema.parse(
       JSON.parse(new TextDecoder().decode(await storage.fs.readFile(waitingPath(service, source)))),
     );
-    return value.source === source && value.service === service ? {version: value.version, error: value.error} : null;
+    return value.source === source && value.service === service
+      ? {version: value.version, error: value.error, attempts: value.attempts}
+      : null;
   } catch (e) {
     if ((e as {code?: string}).code === 'ENOENT') return null;
     // An unreadable mark is dropped rather than kept waiting for ever.
@@ -81,11 +85,12 @@ export async function markRecompareWaiting(
   source: string,
   version: string,
   error = '',
+  attempts = 0,
 ) {
   await storage.fs.atomicWriteFile(
     waitingPath(service, source),
     new TextEncoder().encode(
-      JSON.stringify(waitingSchema.parse({source, service, version, error: error.slice(0, 2000)})),
+      JSON.stringify(waitingSchema.parse({source, service, version, error: error.slice(0, 2000), attempts})),
     ),
   );
 }

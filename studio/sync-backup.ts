@@ -14,7 +14,7 @@ export async function writeSyncBackup(storage: Storage, document: Document, revi
   review = await canonicalHistoryAsync(document, review, device);
   const id = await syncValueHashAsync([archiveForSync(document), review]),
     project = currentProject(document);
-  touchSyncFile(storage, `sync-backup-${id}.json`);
+  touchSyncFile(storage, `sync-backup-${id}.json`, true);
   await storage.fs.atomicWriteFile(
     path(id),
     new TextEncoder().encode(JSON.stringify({id, source: project.src, document: archiveForSync(document), review})),

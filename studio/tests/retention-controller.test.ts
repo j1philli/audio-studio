@@ -389,6 +389,28 @@ test('no shape of file scans more than one step per turn: long strings, numbers,
   expect(longest).toBeLessThanOrEqual(65536 + 8);
 });
 
+test('a branch copy saved after the final check stops cleanup before it removes a recording', async () => {
+  const {removed, storage, store} = setup(),
+    {touchSyncFile} = await import('../sync-prune'),
+    stat = storage.fs.stat;
+  expect((await answer('retentionStatus', [3, 172800000, 0], store, storage)).count).toBe(1);
+  // A cloud branch fetched meanwhile (cacheCloudBranch) is written once cleanup's checks have all passed.
+  let checks = 0;
+  storage.fs.stat = (async (p: string) => {
+    const s = await stat(p);
+    if (p.endsWith('retained-heard.json') && ++checks === 2)
+      touchSyncFile(storage, `sync-branch-${'c'.repeat(64)}.json`, true);
+    return s;
+  }) as typeof stat;
+  const result = await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage);
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain('New sync data arrived during cleanup');
+  expect(removed.filter(p => p.endsWith('.wav'))).toEqual([]);
+  storage.fs.stat = stat;
+  // Scanned again, it goes ahead.
+  expect((await answer('pruneTakeDownloads', [3, 172800000, ''], store, storage)).removed).toBe(1);
+});
+
 test('the database is read a page of rows at a time, and a recording in its last row of many stays', async () => {
   const {removed, path, storage, store} = setup(),
     {database} = await import('../db'),
@@ -414,8 +436,10 @@ test('the database is read a page of rows at a time, and a recording in its last
   } finally {
     db.query = query;
   }
-  const reads = queries.filter(q => q.includes('FROM state_files'));
+  const reads = queries.filter(q => q.startsWith('SELECT rowid FROM state_files'));
   expect(reads.every(q => q.includes('LIMIT 32'))).toBe(true);
+  // Bodies are read one row at a time (a query's result is bounded; rows can be megabytes), and only the 300.
+  expect(queries.filter(q => q === 'SELECT body FROM state_files WHERE rowid = ?').length).toBe(300);
   // Each page after the first seeks from the last rowid read.
   expect(reads.slice(1).every(q => q.includes('rowid > ?'))).toBe(true);
   // 300 rows in pages of 32: nine full pages and a last of twelve.
