@@ -10,6 +10,7 @@ import {retentionPlan, validateRetentionScan, withoutDownloadedAssets} from './r
 import type {Sources} from './app.contract.d.ts';
 import {errorMessage} from './reply';
 import {gate} from './gates';
+import {syncTouchCount, syncWrittenSince} from './sync-prune';
 export const storageSources = {
   exportCache: async ([keep, protect], _store, _storage, native) => {
     const blank = {
@@ -53,6 +54,7 @@ export const storageSources = {
       error: 'Native audio cache unavailable.',
       bytes: 0,
       protectedBytes: 0,
+      recentBytes: 0,
       canFree: 0,
       removed: 0,
       freed: 0,
@@ -81,6 +83,7 @@ export const storageSources = {
       error: 'Native audio cache unavailable.',
       bytes: 0,
       protectedBytes: 0,
+      recentBytes: 0,
       canFree: 0,
       removed: 0,
       freed: 0,
@@ -149,6 +152,8 @@ export const storageSources = {
       return await withSyncProject(storage, async () => {
         const lock = await gate(storage, 'app:/data/takes.lock');
         try {
+          // A branch copy or restore point written from here on may name a recording the plan would remove.
+          const since = syncTouchCount();
           const cache = await readCache(storage),
             doc = await readDocument(storage),
             allowed = await auditionAssets(storage, doc),
@@ -157,6 +162,9 @@ export const storageSources = {
           await validateRetentionScan(storage, plan);
           const deleted = new Set<string>();
           for (const file of plan.files) {
+            // Checked and issued in one turn: no write can land between them.
+            if (syncWrittenSince(storage, since))
+              throw new Error('New sync data arrived during cleanup. Nothing else was removed; scan again.');
             await storage.fs.rm(file.src);
             deleted.add(file.src);
             removed++;

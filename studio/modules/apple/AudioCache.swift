@@ -45,6 +45,8 @@ final class StudioAudioCache {
         // A rendered WAV and its report are one cache item: keep/remove them together.
         let grouped = Dictionary(grouping:entries,by:{ entry in entry.key.hasPrefix("mixes/") ? String(entry.key.dropLast(entry.url.pathExtension.count+1)) : entry.key })
         let candidates = grouped.values.filter { group in group.allSatisfy { !$0.protected && $0.modified < cutoff } }.sorted { left,right in (left.map(\.modified).max() ?? cutoff) < (right.map(\.modified).max() ?? cutoff) }
+        // Unpinned items made in the last day: kept by the one-day rule alone, so trimmable once they are a day old.
+        let recent = grouped.values.filter { group in !group.contains(where:\.protected) && group.contains { $0.modified >= cutoff } }.reduce(Int64(0)) { sum,group in sum + group.reduce(Int64(0)) { $0+$1.bytes } }
         for group in candidates {
             if remaining <= limit { break }
             if prune {
@@ -59,7 +61,7 @@ final class StudioAudioCache {
             let bytes = group.reduce(Int64(0)) { $0+$1.bytes }
             remaining -= bytes;freed += bytes;removed += group.count
         }
-        return ["ok":true,"error":"","bytes":total,"protectedBytes":pinned,"canFree":freed,"removed":prune ? removed : 0,"freed":prune ? freed : 0,"remaining":prune ? remaining : total,"limit":limit]
+        return ["ok":true,"error":"","bytes":total,"protectedBytes":pinned,"recentBytes":recent,"canFree":freed,"removed":prune ? removed : 0,"freed":prune ? freed : 0,"remaining":prune ? remaining : total,"limit":limit]
     }
 }
 

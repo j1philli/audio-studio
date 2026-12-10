@@ -71,6 +71,7 @@ shape AudioCacheStatus
   error: string
   bytes: number
   protectedBytes: number
+  recentBytes: number
   canFree: number
   removed: number
   freed: number
@@ -378,6 +379,8 @@ shape SyncStatus
   changes: SyncChange[]
   // The compared version's agent ("" for a device's or the service's): Compare reads "Keep yours / Keep Grokbot's".
   otherName: string
+  // The version a Recompare waits to compare until this device is online ("" when none; sync-workbench.ts).
+  recompareWaiting: string
 
 shape SyncReply
   source: string

@@ -15,6 +15,7 @@ import {sha256Hex} from './hash';
 import {downloadBatch, downloadBatches, transferFailure, type BatchFile, type DirectSource} from './download-batch';
 import {gate, inOrder, withGate} from './gates';
 import {database, rows, sql} from './db';
+import {pruneSyncFiles, touchSyncFile} from './sync-prune';
 const digest = sha256Hex;
 const hash = z.string().regex(/^[a-f0-9]{64}$/),
   id = z.string().uuid(),
@@ -109,7 +110,8 @@ const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export const syncStatePath = (service: string, source: string) =>
   'app:/data/sync-' + digest(stableJSON([service, source])) + '.json';
-const branchPath = (version: string) => 'app:/data/sync-branch-' + hash.parse(version) + '.json';
+const branchName = (version: string) => 'sync-branch-' + hash.parse(version) + '.json',
+  branchPath = (version: string) => 'app:/data/' + branchName(version);
 export const syncValueHash = (value: unknown) => digest(stableJSON(value));
 export function syncFingerprint(document: Document, review: Review) {
   const packed = archiveForSync(document),
@@ -215,7 +217,10 @@ export async function amendSync(
 }
 async function reply(response: Response) {
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'The sync service could not complete this request.');
+  if (!response.ok)
+    throw Object.assign(new Error(data.error ?? 'The sync service could not complete this request.'), {
+      status: response.status,
+    });
   return data;
 }
 async function nativeCall(native: NativeModule | undefined | null, request: Record<string, unknown>) {
@@ -313,10 +318,30 @@ export async function cacheCloudBranch(storage: Storage, value: unknown, version
   await yieldArchive();
   const bytes = encoder.encode(JSON.stringify(metadata));
   await yieldArchive();
+  touchSyncFile(storage, branchName(version), true);
   await storage.fs.atomicWriteFile(branchPath(version), bytes);
-  return rememberBranch(await bytesHashAsync(bytes), metadata);
+  const remembered = rememberBranch(await bytesHashAsync(bytes), metadata);
+  await tidySyncFiles(storage, version);
+  return remembered;
+}
+const tidied = new WeakMap<Storage, number>(),
+  TIDY_EVERY_MS = 6 * 3_600_000;
+/**
+ * At most every six hours, after a branch copy is written, drops the branch copies and restore points no one needs
+ * (sync-prune.ts has the rule). The copy just written gives the time, on the same clock as the files it judges. It
+ * is upkeep: a failure leaves every file in place and never fails the caller.
+ */
+async function tidySyncFiles(storage: Storage, written: string) {
+  try {
+    const now = (await storage.fs.stat(branchPath(written))).modifiedMs,
+      last = tidied.get(storage);
+    if (!Number.isFinite(now) || (last !== undefined && Math.abs(now - last) < TIDY_EVERY_MS)) return;
+    tidied.set(storage, now);
+    await pruneSyncFiles(storage, now);
+  } catch {}
 }
 export async function readCloudBranch(storage: Storage, version: string, source: string) {
+  touchSyncFile(storage, branchName(version));
   const bytes = new Uint8Array(await storage.fs.readFile(branchPath(version))),
     bodyHash = await bytesHashAsync(bytes),
     known = branchCache.get(version);
@@ -938,8 +963,17 @@ export async function syncAuditionAssets(storage: Storage, source: string) {
     throw e;
   }
 }
-/** Offline ancestry is usable only when the complete ancestor graph is already cached. */
-export async function cachedSyncAncestor(storage: Storage, source: string, a: string | string[], b: string) {
+/**
+ * Offline ancestry is usable only when the complete ancestor graph is already cached. null: the versions share no
+ * single older version. undefined: a copy the walk needs was never fetched or was tidied away (sync-prune.ts), so the
+ * comparison waits for a connection (sources-sync.ts) rather than offering no merge or a wrong base.
+ */
+export async function cachedSyncAncestor(
+  storage: Storage,
+  source: string,
+  a: string | string[],
+  b: string,
+): Promise<string | null | undefined> {
   const parents = new Map<string, string[]>();
   async function collect(root: string | string[]) {
     const seen = new Set<string>(),
@@ -967,7 +1001,8 @@ export async function cachedSyncAncestor(storage: Storage, source: string, a: st
     const lowest = [...common].filter(id => !older.has(id));
     return lowest.length === 1 ? lowest[0] : null;
   } catch (error) {
-    if ((error as {code?: string}).code === 'ENOENT') return null;
+    // A copy this walk needs is not on the device: only the service can say which version is shared.
+    if ((error as {code?: string}).code === 'ENOENT') return undefined;
     throw error;
   }
 }

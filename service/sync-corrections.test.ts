@@ -51,6 +51,11 @@ function memory() {
         rm: async (p: string) => {
           files.delete(p);
         },
+        readdir: async (dir: string) => [
+          ...new Set(
+            [...files.keys()].filter(p => p.startsWith(dir + '/')).map(p => p.slice(dir.length + 1).split('/')[0]),
+          ),
+        ],
         stat: async (p: string) => {
           if (!files.has(p)) throw Object.assign(new Error('Missing'), {code: 'ENOENT'});
           return {size: files.get(p)!.length};
@@ -238,6 +243,51 @@ test(
     }),
   20000,
 );
+test(
+  'restoring again and again keeps ten restore points, and their files, per episode',
+  async () =>
+    fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
+      const action = (kind: string, version = '', fingerprint = '') =>
+          invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]),
+        backupFiles = () => [...m.files.keys()].filter((k: string) => k.startsWith('app:/data/sync-backup-'));
+      await action('refresh');
+      await invoke('setGain', [source, '1', 0.9]);
+      const remote = commit(doc, editGain(p, '2', 0.6), 'Remote level'),
+        branch = app.sync.publish(
+          {
+            episode: ep.id,
+            device: crypto.randomUUID(),
+            requestKey: 'cap',
+            base: seed.version,
+            snapshot: snapshot(remote),
+          },
+          false,
+        );
+      await action('compare', branch.version);
+      let view = await invoke('syncStatus', [source, endpoint]);
+      expect((await action('adopt-cloud', branch.version, view.fingerprint)).ok).toBe(true);
+      for (let i = 0; i < 11; i++) {
+        view = await invoke('syncStatus', [source, endpoint]);
+        expect((await action('restore-local', view.backups[0].id)).ok).toBe(true);
+      }
+      view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.backups).toHaveLength(10);
+      expect(new Set(view.backups.map((b: any) => b.id)).size).toBe(10);
+      expect(backupFiles().sort()).toEqual(
+        view.backups.map((b: any) => 'app:/data/sync-backup-' + b.id + '.json').sort(),
+      );
+      // Restoring the oldest point, the one the cap then drops, still works; only listed files remain.
+      const oldest = view.backups[9];
+      expect((await action('restore-local', oldest.id)).ok).toBe(true);
+      view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.backups).toHaveLength(10);
+      expect(view.backups.some((b: any) => b.id === oldest.id)).toBe(false);
+      expect(backupFiles().sort()).toEqual(
+        view.backups.map((b: any) => 'app:/data/sync-backup-' + b.id + '.json').sort(),
+      );
+    }),
+  60000,
+);
 test('one Send with equal original revision numbers retains both heard plans through uncertain delivery and archive reopen', async () => {
   const m = memory(),
     source = 'episode:' + crypto.randomUUID(),
@@ -407,6 +457,158 @@ test.each(['compare', 'reopen'])(
       expect(view.ready).toBe(true);
       expect((await action('adopt-merge', branch.version, view.fingerprint)).ok).toBe(true);
       expect(currentProject(await storedDocument(m.storage)).segments.some(c => c.id === id)).toBe(false);
+    }),
+  20000,
+);
+test.each(['the compared version', 'an older version it traces back to'])(
+  'offline Recompare without %s on the device says it needs a connection, then runs by itself once online',
+  async missing =>
+    fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
+      const action = (kind: string, version = '', fingerprint = '') =>
+        invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]);
+      await action('refresh');
+      await invoke('setGain', [source, '1', 0.4]);
+      await action('share');
+      const branch = app.sync.publish(
+        {
+          episode: ep.id,
+          device: crypto.randomUUID(),
+          requestKey: 'proposal',
+          base: seed.version,
+          snapshot: snapshot(commit(doc, editGain(p, '2', 0.6), 'Agent change')),
+        },
+        false,
+      );
+      expect((await action('compare', branch.version)).ok).toBe(true);
+      let view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.ready).toBe(true);
+      expect(view.recompareWaiting).toBe('');
+      // A local edit makes the comparison stale; then a copy the Recompare needs is not on the device.
+      await invoke('setDirection', [source, '1', 'Warm and conversational']);
+      const copies = [...m.files.keys()].filter((f: string) => f.startsWith('app:/data/sync-branch-')),
+        gone =
+          missing === 'the compared version'
+            ? copies.filter((f: string) => f.includes(branch.version))
+            : copies.filter((f: string) => !f.includes(branch.version));
+      expect(gone.length).toBeGreaterThan(0);
+      for (const f of gone) m.files.delete(f);
+      const original = globalThis.fetch;
+      try {
+        globalThis.fetch = (async () => {
+          throw new Error('Offline');
+        }) as any;
+        const reply = await action('reopen');
+        expect(reply.ok).toBe(true);
+        view = await invoke('syncStatus', [source, endpoint]);
+        // Said plainly, and not as an error; no comparison is guessed without the missing version.
+        expect(view.recompareWaiting).toBe(branch.version);
+        expect(view.error).toBe('');
+        expect(view.ready).toBe(false);
+        // An automatic sync that cannot reach the service leaves it waiting.
+        expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(false);
+        expect((await invoke('syncStatus', [source, endpoint])).recompareWaiting).toBe(branch.version);
+      } finally {
+        globalThis.fetch = original;
+      }
+      // Back online, the next automatic sync builds the comparison by itself.
+      expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(true);
+      view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.recompareWaiting).toBe('');
+      expect(view.version).toBe(branch.version);
+      expect(view.ready).toBe(true);
+      expect(view.hasBase).toBe(true);
+      expect((await action('adopt-merge', branch.version, view.fingerprint)).ok).toBe(true);
+      expect(currentProject(await storedDocument(m.storage)).segments.map((c: any) => c.gain)).toEqual([
+        0.4, 0.6, 1, 1,
+      ]);
+    }),
+  20000,
+);
+test(
+  'a Recompare the service refuses says why, once, instead of waiting for a connection',
+  async () =>
+    fixture(async ({source, invoke, endpoint, m}: any) => {
+      const {markRecompareWaiting} = await import('../studio/sync-workbench'),
+        {serviceBase} = await import('../studio/service-url'),
+        action = (kind: string, version = '', fingerprint = '') =>
+          invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]);
+      await action('refresh');
+      const unknown = 'e'.repeat(64);
+      // Online, a version the service does not have is an error, not a wait.
+      const reply = await action('compare', unknown);
+      expect(reply.ok).toBe(false);
+      expect(reply.error).not.toBe('');
+      expect((await invoke('syncStatus', [source, endpoint])).recompareWaiting).toBe('');
+      // A wait left from offline that the service then refuses: the next online sync gives the reason and stops.
+      await markRecompareWaiting(m.storage, serviceBase(endpoint), source, unknown);
+      expect((await invoke('syncStatus', [source, endpoint])).recompareWaiting).toBe(unknown);
+      expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(true);
+      const view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.recompareWaiting).toBe('');
+      expect(view.error).toStartWith('Recompare couldn’t finish: ');
+      const requests: string[] = [],
+        original = globalThis.fetch;
+      globalThis.fetch = ((input: any, init?: any) => {
+        requests.push(String(input?.url ?? input));
+        return original(input, init);
+      }) as typeof fetch;
+      try {
+        await invoke('autoSync', [source, endpoint, '', false, false]);
+      } finally {
+        globalThis.fetch = original;
+      }
+      expect(requests.some(r => r.includes('/v1/sync/versions/' + unknown))).toBe(false);
+    }),
+  20000,
+);
+
+test(
+  'a background Recompare that a newer compare overtakes writes nothing over it',
+  async () =>
+    fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
+      const {markRecompareWaiting} = await import('../studio/sync-workbench'),
+        {serviceBase} = await import('../studio/service-url'),
+        action = (kind: string, version = '', fingerprint = '') =>
+          invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]);
+      await action('refresh');
+      await invoke('setGain', [source, '1', 0.4]);
+      await action('share');
+      const publish = (key: string, clip: string) =>
+          app.sync.publish(
+            {
+              episode: ep.id,
+              device: crypto.randomUUID(),
+              requestKey: key,
+              base: seed.version,
+              snapshot: snapshot(commit(doc, editGain(p, clip, 0.6), 'Agent ' + key)),
+            },
+            false,
+          ),
+        older = publish('older', '2'),
+        newer = publish('newer', '3');
+      // Recompare of `older` waited offline; once online it starts, and while it fetches, the person compares `newer`.
+      await markRecompareWaiting(m.storage, serviceBase(endpoint), source, older.version);
+      const original = globalThis.fetch;
+      let overtaken = false;
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const url = String(input?.url ?? input);
+        if (!overtaken && url.includes('/v1/sync/versions/' + older.version)) {
+          overtaken = true;
+          globalThis.fetch = original;
+          expect((await action('compare', newer.version)).ok).toBe(true);
+        }
+        return original(input, init);
+      }) as typeof fetch;
+      try {
+        expect((await invoke('autoSync', [source, endpoint, '', false, false])).ok).toBe(true);
+      } finally {
+        globalThis.fetch = original;
+      }
+      expect(overtaken).toBe(true);
+      const view = await invoke('syncStatus', [source, endpoint]);
+      expect(view.version).toBe(newer.version);
+      expect(view.recompareWaiting).toBe('');
+      expect(view.error).toBe('');
     }),
   20000,
 );

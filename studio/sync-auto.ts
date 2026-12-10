@@ -37,8 +37,9 @@ import {
 import {canonicalReview} from './sync-review';
 import {canonicalHistoryAsync} from './sync-origins';
 import {importBranchHistoryAsync} from './sync-history';
-import {removeSyncBackup, writeSyncBackup} from './sync-backup';
+import {withRestorePoint, writeSyncBackup} from './sync-backup';
 import {applySync} from './sync-apply';
+import {removeDroppedRestorePoints} from './sync-prune';
 import {syncPair} from './app-sync';
 import {syncHttp} from './app-service';
 import {readDocument, withSyncProject, installDocument, documentChanged} from './app-document';
@@ -58,7 +59,6 @@ export type AutoSyncAction = 'none' | 'shared' | 'updated' | 'conflict' | 'waiti
 export type AutoSyncReply = {source: string; ok: boolean; error: string; action: AutoSyncAction; incoming: string};
 
 /** Restore points kept when automatic updates add one each. */
-const KEPT_BACKUPS = 10;
 
 export async function autoSync(
   storage: Storage,
@@ -302,10 +302,10 @@ async function fastForward(
         next,
         await canonicalHistoryAsync(next, canonicalReview(imported.review, state.device), state.device),
       );
-      const backups = [
-          {...before, label: `Before ${step} · ${currentProject(document).episode}`.slice(0, 300)},
-          ...(state.backups ?? []).filter(b => b.id !== before.id),
-        ],
+      const backups = withRestorePoint(state.backups, {
+          ...before,
+          label: `Before ${step} · ${currentProject(document).episode}`.slice(0, 300),
+        }),
         all = await reviewDocument(storage);
       all.projects[source] = imported.review;
       await applySync(
@@ -320,7 +320,7 @@ async function fastForward(
             shared,
             sharedDocument: documentPrint(next),
             mergeParents: [],
-            backups: backups.slice(0, KEPT_BACKUPS),
+            backups: backups.kept,
             progress: step.startsWith('Update from') ? 'Updated' + step.slice(6) : 'Updated · ' + step,
             arrival: head?.author
               ? {
@@ -339,7 +339,10 @@ async function fastForward(
         () => documentChanged(storage),
       );
       installDocument(storage, saved.document);
-      for (const dropped of backups.slice(KEPT_BACKUPS)) await removeSyncBackup(storage, dropped.id);
+      await removeDroppedRestorePoints(
+        storage,
+        backups.dropped.map(b => b.id),
+      );
     });
   } finally {
     await syncLock.unlock();
