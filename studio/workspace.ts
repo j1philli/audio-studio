@@ -204,6 +204,17 @@ export function buildWorkspace(project: Project, review: Review, include: (clip:
       () => samples.get(s.assetId)!,
     ),
   );
+  // A note names the script line it is on ("L6"), as notes and agents refer to lines; a split piece or copy names
+  // its line, not its own clip id. Music, the demo and recordings have no line.
+  const lineByClip = new Map<string, string>();
+  const noteLine = (clipId: string) => {
+    if (!clipId) return '';
+    if (!lineByClip.size)
+      for (const c of project.segments)
+        lineByClip.set(c.id, c.role === 'music' ? '' : scriptLineOf(project, assetsById.get(c.assetId) ?? {id: ''}));
+    const line = lineByClip.get(clipId) ?? '';
+    return line && lineLabel(line, line);
+  };
   const step = project.duration > 60 ? Math.ceil(project.duration / 60) * 10 : 5;
   const ticks = Array.from({length: Math.floor(project.duration / step) + 1}, (_, i) => i * step);
   return {
@@ -228,6 +239,7 @@ export function buildWorkspace(project: Project, review: Review, include: (clip:
         previous: projected.previous,
         anchorLabel: projected.anchorLabel,
         clipId: projected.clipId,
+        lineLabel: noteLine(projected.clipId),
         quote: m.anchor?.references.map(r => r.text).join(' / ') || '',
         delivery: noteStatus(review, m, delivered),
         version: m.version || 1,

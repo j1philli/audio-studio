@@ -139,6 +139,7 @@ export const takeSources = {
       directionMode: '',
       episodeId: '',
       lineId: '',
+      lineLabel: '',
       demo: false,
       currentId: '',
       audioRevision: -1,

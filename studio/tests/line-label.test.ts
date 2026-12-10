@@ -3,7 +3,8 @@ import {parseScript, planScript} from '../script';
 import {episodeProject} from '../episode-project';
 import {makeProject, splitClip, duplicateClip, appendAsset, type Project} from '../model';
 import {buildWorkspace, emptyReview} from '../workspace';
-import {contextFor} from '../takes';
+import {capture} from '../review';
+import {contextFor, panelFor} from '../takes';
 import {lineLabel, scriptLineOf} from '../line-label';
 
 const uuid = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
@@ -123,4 +124,49 @@ test('the demo, recordings and imported audio have no line numbers', () => {
   expect(scriptLineOf({src: 'episode:x'}, {id: `12@${uuid(5)}`})).toBe('12');
   expect(scriptLineOf({src: 'episode:x'}, {id: '12@nope'})).toBe('');
   expect(lineLabel('', '4')).toBe('');
+});
+
+// Josh, Dec 9: "I expected it to be like L23 syntax in audio studio": the Review notes list and the Takes panel
+// name the line too. Notes refer to lines the same way (L6 is the line whose audio is asset "6").
+test('review notes name the script line they are on; notes off a line, music and the demo name none', () => {
+  const project = generated(),
+    rows = clips(project),
+    three = rows.find(c => c.line === '3')!,
+    music = rows.find(c => c.speaker === 'Music')!;
+  const note = (id: string, at: number) => ({id, ...capture(project, at, at, at, 'fix', false, false), comment: id});
+  const review = {
+    ...emptyReview(),
+    markers: [note('on-3', (three.start + three.end) / 2), note('on-music', music.start + 0.1)],
+  };
+  const markers = buildWorkspace(project, review).markers;
+  expect(markers.find(m => m.id === 'on-3')?.lineLabel).toBe('L3');
+  expect(markers.find(m => m.id === 'on-music')?.lineLabel).toBe('');
+  // A note with no anchor (an older note at an absolute time) names no line.
+  const loose = buildWorkspace(project, {
+    ...emptyReview(),
+    markers: [{id: 'loose', at: 1, end: 1, kind: 'fix', comment: 'x'}],
+  });
+  expect(loose.markers[0].lineLabel).toBe('');
+  // A note on a split piece still names its line, not the piece's clip id.
+  const split = splitClip(project, three.id, (three.start + three.end) / 2),
+    piece = clips(split).filter(c => c.line === '3')[1];
+  const onPiece = {
+    ...emptyReview(),
+    markers: [{id: 'piece', ...capture(split, piece.start + 0.05, 0, 0, 'fix', false, false)}],
+  };
+  expect(buildWorkspace(split, onPiece).markers[0].lineLabel).toBe('L3');
+  const demo = makeProject(),
+    demoNote = {id: 'd', ...capture(demo, 1, 1, 1, 'fix', false, false)};
+  expect(buildWorkspace(demo, {...emptyReview(), markers: [demoNote]}).markers[0].lineLabel).toBe('');
+});
+
+test('the takes panel names its script line; the demo names none', () => {
+  const project = generated(),
+    empty = {nextRequest: 1, entries: {}};
+  expect(panelFor(project, '3', 3, empty, '').lineLabel).toBe('L3');
+  const line3 = project.segments.find(s => s.id === '3')!,
+    split = splitClip(project, '3', (line3.start + line3.end) / 2),
+    piece = clips(split).filter(c => c.line === '3')[1];
+  expect(panelFor(split, piece.id, 3, empty, '').lineLabel).toBe('L3');
+  expect(panelFor(makeProject(), '1', 3, empty, '').lineLabel).toBe('');
 });

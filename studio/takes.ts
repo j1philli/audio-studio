@@ -6,7 +6,7 @@ import fixture from './fixture.json';
 import alternate from './take-fixture.json';
 import {sha256Hex} from './hash';
 import {DEMO_SOURCE, isDemoSource} from './demo';
-import {scriptJobOf, scriptLineOf} from './line-label';
+import {lineLabel, scriptJobOf, scriptLineOf} from './line-label';
 import {nextTurn} from './turns';
 import {gate} from './gates';
 export type Candidate = {
@@ -534,6 +534,7 @@ export function panelFor(project: Project, id: string, limit: number, cache: Tak
     directionMode: entry.directionMode ?? '',
     episodeId: context.episodeId,
     lineId: context.lineId,
+    lineLabel: context.demo ? '' : lineLabel(context.lineId, context.lineId),
     demo: context.demo,
     currentId: context.currentId,
     audioRevision: entry.audioRevision,
