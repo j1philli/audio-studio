@@ -1180,6 +1180,12 @@ shape NotesPull
   // The review queue's seq on this device after the pull (members-review-queue.contract keys the queue on it).
   reviewSeq: number
 
+// The library brought in from the service (members-live.contract): `changed` 1 when it differed, 0 when not.
+shape LibraryPull
+  ok: bool
+  error: string
+  changed: number
+
 // The live feed (studio/live.ts, members-live.contract): `n` is a topic's change counter on this device; `resets`
 // counts "re-pull everything shown" (a first connection, a reset, another service). `status`: open, down,
 // unsupported (an older service: polling as before) or unauthorized.

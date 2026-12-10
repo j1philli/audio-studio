@@ -171,6 +171,39 @@ test('a renamed hooked method fails at start rather than going quiet', async () 
       journal: app.providerJournal,
       fish: app.fish,
       pairing: app.pairing,
+      noteReviews: app.noteReviews,
     }),
   ).toThrow('setListening is not a method');
+});
+
+test("the review queue's link, address and verdict announce the episode's notes; reads announce nothing", () => {
+  const show = app.production.saveShow({name: 'Show', cast: [{name: 'Maya', voiceId: 'voice', personality: ''}]}),
+    ep = app.production.prepare({requestKey: 'k', showId: show.id, title: 'One', script: 'Maya: Hello.', pause: 0}),
+    entityId = '11111111-1111-4111-8111-111111111111';
+  app.production.feedback(ep.id, {
+    clientId: 'phone',
+    revision: 0,
+    deliveryId: 'd1',
+    notes: [{id: '1', entityId, at: 0, end: 1, kind: 'fix', comment: 'Slower', version: 1}],
+  });
+  const takeId = crypto.randomUUID();
+  app.store.db
+    .query('INSERT INTO episode_takes VALUES (?,?,?,?,?,?)')
+    .run(takeId, ep.id, '1', 'Hello.', '', Date.now());
+  announced();
+  const podbot = {kind: 'agent', id: 'podbot', label: 'Pod Bot'} as const;
+  app.noteReviews.link({episodeId: ep.id, entityId, links: [{kind: 'take', takeId}], requestKey: 'l1'}, podbot);
+  expect(announced()).toEqual([`episode:${ep.id}/notes`]);
+  app.noteReviews.address({episodeId: ep.id, entityIds: [entityId], summary: 'Slowed it', requestKey: 'a1'}, podbot);
+  expect(announced()).toEqual([`episode:${ep.id}/notes`]);
+  app.noteReviews.verdict({episodeId: ep.id, entityId, verdict: 'fixed', requestKey: 'v1'}, {kind: 'owner'});
+  expect(announced()).toEqual([`episode:${ep.id}/notes`]);
+  app.noteReviews.forDevices(ep.id);
+  app.noteReviews.list(ep.id, {});
+  expect(announced()).toEqual([]);
+  // A refused write announces nothing.
+  expect(() =>
+    app.noteReviews.verdict({episodeId: ep.id, entityId, verdict: 'fixed', requestKey: 'v2'}, podbot),
+  ).toThrow();
+  expect(announced()).toEqual([]);
 });

@@ -1,5 +1,5 @@
 // Live sync (docs/LIVE-SYNC.md): the service says what changed, and the app pulls it in the background.
-use LiveFeed, NotesPull, Reply, AgentReply, RequestedAgain from "./shapes.contract"
+use LiveFeed, LibraryPull, Reply, AgentReply, RequestedAgain from "./shapes.contract"
 use liveKey, liveEpisodeKey, liveLibraryKey from "./live-keys.contract"
 
 members Studio
@@ -161,7 +161,7 @@ members Studio
 
   // The library: shows, episodes and generation progress. Live, on every change; on an older service, once at launch
   // and every minute while the app is in front.
-  mutation libraryPulled as shape NotesPull then afterLibraryPulled
+  mutation libraryPulled as shape LibraryPull then afterLibraryPulled
   state liveLibraryDone = ""
   derive liveLibraryWant = `${endpoint}|${live.resets}|${liveLibraryKey(live.topics)}`
   task liveLibraryPull when serviceLinked and liveUp and liveLibraryWant != liveLibraryDone

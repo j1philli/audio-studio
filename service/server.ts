@@ -296,7 +296,7 @@ export function createService(options: ServiceOptions = {}) {
   );
   // Live changes: the writes the apps show announce their topics (live-hooks.ts).
   const pairing = new Pairing(store.db);
-  liveHooks({store, production, agents, sync, journal: providerJournal, fish, pairing});
+  liveHooks({store, production, agents, sync, journal: providerJournal, fish, pairing, noteReviews});
   const auth = new OwnerAuth(token, origin.startsWith('https:'), pairing),
     identify = identifier(auth, agentTokens);
   const mcp = createMcpEndpoint({registry, origin, identify});

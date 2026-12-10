@@ -10,6 +10,7 @@
  */
 import type {Agents} from './agents';
 import type {Fish} from './fish';
+import type {NoteReviews} from './note-reviews';
 import type {Pairing} from './pairing';
 import {topics} from './live';
 import type {Production} from './production';
@@ -27,6 +28,7 @@ export function liveHooks(d: {
   journal: TaskJournal;
   fish: Fish;
   pairing: Pairing;
+  noteReviews: NoteReviews;
 }) {
   const live = d.store.live;
   const after = (target: object, name: string, topicsFor: Topics) => {
@@ -82,6 +84,14 @@ export function liveHooks(d: {
   after(production, 'feedback', ([id]) => [topics.notes(id)]);
   after(production, 'reconcileDelivery', ([id]) => [topics.notes(id)]);
   after(production, 'setListening', ([id]) => [topics.listening(id)]);
+  // The review queue's states ride along with the notes (note-reviews.ts), so a link, an address (Pod Bot's MCP
+  // tools, which no route fallback sees) or a verdict announces the episode's notes.
+  const reviewEpisode = ([raw]: any[]) => [
+    raw && typeof raw === 'object' && typeof raw.episodeId === 'string' && topics.notes(raw.episodeId),
+  ];
+  after(d.noteReviews, 'link', reviewEpisode);
+  after(d.noteReviews, 'address', reviewEpisode);
+  after(d.noteReviews, 'verdict', reviewEpisode);
 
   // Takes: recorded, requested, adopted.
   after(production.takes, 'record', ([id]) => [topics.takes(id)]);
