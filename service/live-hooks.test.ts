@@ -77,7 +77,7 @@ test('notes and the listening place announce their episode topics', () => {
   expect(announced()).toEqual([]);
 });
 
-test('a job announces only real status changes, to its episode', () => {
+test("a job announces only real status changes, to its episode and the console's job list", () => {
   const show = app.production.saveShow({name: 'Show', cast: [{name: 'Maya', voiceId: 'voice', personality: ''}]}),
     ep = app.production.prepare({requestKey: 'k', showId: show.id, title: 'One', script: 'Maya: Hello.', pause: 0});
   const job = 'job-' + crypto.randomUUID();
@@ -87,12 +87,27 @@ test('a job announces only real status changes, to its episode', () => {
   app.store.db.query('INSERT INTO episode_lines VALUES (?,?,?)').run(ep.id, 'line-x', job);
   announced();
   app.store.update(job, 'running');
-  expect(announced()).toEqual([`episode:${ep.id}/status`]);
+  expect(announced()).toEqual([`episode:${ep.id}/status`, 'jobs']);
   // The worker rewrites the same status every few seconds: nothing new.
   app.store.update(job, 'running');
   expect(announced()).toEqual([]);
   app.store.update(job, 'succeeded');
-  expect(announced()).toEqual([`episode:${ep.id}/status`]);
+  expect(announced()).toEqual([`episode:${ep.id}/status`, 'jobs']);
+  // A standalone Fish job (no episode) still reaches the console.
+  const lone = 'job-' + crypto.randomUUID();
+  app.store.db
+    .query("INSERT INTO jobs(id,request_key,args,status,reserved,created) VALUES (?,?,?,'queued',0,0)")
+    .run(lone, lone, '{}');
+  app.store.update(lone, 'succeeded');
+  expect(announced()).toEqual(['jobs']);
+});
+
+test('public and agent-route writes the route fallback cannot see announce themselves', async () => {
+  // A new device pairing: Settings' paired devices.
+  const code = app.pairing.createCode();
+  announced();
+  app.pairing.redeem({code: code.code, deviceName: 'Phone'}, '127.0.0.1');
+  expect(announced()).toEqual(['settings']);
 });
 
 test('a new cloud version and a head move announce the episode sync topic', async () => {
@@ -154,6 +169,8 @@ test('a renamed hooked method fails at start rather than going quiet', async () 
       agents: app.agents,
       sync: app.sync,
       journal: app.providerJournal,
+      fish: app.fish,
+      pairing: app.pairing,
     }),
   ).toThrow('setListening is not a method');
 });

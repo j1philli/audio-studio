@@ -10,6 +10,7 @@ type El = {
   children: unknown[];
   append: () => void;
   replaceChildren: () => void;
+  onclick?: () => unknown;
 };
 const element = (): El => ({
   textContent: '',
@@ -40,11 +41,12 @@ test('the console opens one change feed after sign-in and re-reads on library an
           : {providers: []};
     return {status: 200, ok: true, json: async () => body};
   };
-  const feeds: {url: string; on: Map<string, (e: {data: string}) => void>}[] = [];
+  const feeds: {url: string; on: Map<string, (e: {data: string}) => void>; source: {readyState: number}}[] = [];
   class EventSource {
+    readyState = 1;
     on = new Map<string, (e: {data: string}) => void>();
     constructor(url: string) {
-      feeds.push({url, on: this.on});
+      feeds.push({url, on: this.on, source: this});
     }
     addEventListener(type: string, fn: (e: {data: string}) => void) {
       this.on.set(type, fn);
@@ -72,16 +74,33 @@ test('the console opens one change feed after sign-in and re-reads on library an
   await wait(350);
   expect(libraryReads()).toBe(before);
 
-  // A burst of production changes is one read, a moment later.
+  // A burst of production changes is one read, a moment later. The Fish settings form, which may hold an unsaved
+  // choice, is not read again.
+  const fishReads = () => reads.filter(p => p.startsWith('/v1/providers')).length,
+    fishBefore = fishReads();
   change('library');
   change('episode:e1/status');
   await wait(350);
   expect(libraryReads()).toBe(before + 1);
+  expect(fishReads()).toBe(fishBefore);
+  // A standalone Fish job finishing updates the job list.
+  const statusReads = () => reads.filter(p => p === '/v1/status').length,
+    statusBefore = statusReads();
+  change('jobs');
+  await wait(350);
+  expect(statusReads()).toBe(statusBefore + 1);
   // Reading again opens no second feed.
   expect(feeds.length).toBe(1);
 
   // The service restarted or the feed fell behind: read everything once.
   feeds[0]!.on.get('reset')!({data: '{}'});
   await wait(350);
-  expect(libraryReads()).toBe(before + 2);
+  expect(libraryReads()).toBe(before + 3);
+
+  // The session ended: the service refused the reconnect and the browser gave up. Signing in again reopens it.
+  feeds[0]!.source.readyState = 2;
+  feeds[0]!.on.get('error')!({data: ''});
+  byId.get('status')!.onclick?.();
+  await wait(20);
+  expect(feeds.length).toBe(2);
 });

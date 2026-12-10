@@ -4,7 +4,7 @@ import {afterEach, beforeEach, expect, test} from 'bun:test';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {Database} from 'bun:sqlite';
-import {LiveBus, liveStream, topics, withOrigin} from './live';
+import {detached, LiveBus, liveStream, topics, withOrigin} from './live';
 import {createService} from './server';
 import {sseReader} from './testing/sse';
 import {fallbackTopic} from './http/routes';
@@ -227,4 +227,50 @@ test('the fallback topic is the episode, the show, settings or the library; quie
   expect(fallbackTopic('/v1/provider-tasks/abc/cancel')).toBe('provider-tasks');
   expect(fallbackTopic('/v1/providers/openai')).toBe('settings');
   expect(fallbackTopic('/v1/music/imports')).toBe('library');
+});
+
+test("work a request starts is nobody's own once the request is answered, so it reaches the device that asked", async () => {
+  const bus = new LiveBus(100, 0),
+    phone: unknown[] = [];
+  bus.subscribe(null, 'phone', b => phone.push(b));
+  let finish = () => {};
+  const worker = new Promise<void>(resolve => {
+    finish = resolve;
+  });
+  // The phone asks for a retake: the handler kicks a worker in its own async context and answers at once.
+  await withOrigin('phone', async () => {
+    void worker.then(() => bus.publish('episode:e/takes'));
+    // A kick made detached never carries the origin at all.
+    detached(() => bus.publish('provider-tasks'));
+    bus.publish('episode:e/proposals');
+  });
+  bus.flush();
+  expect(phone.at(-1)).toEqual({
+    seq: 2,
+    changes: [{topic: 'provider-tasks'}, {topic: 'episode:e/proposals', self: true}],
+  });
+  // The take arrives later, after the reply: the phone pulls it.
+  finish();
+  await worker;
+  await Promise.resolve();
+  bus.flush();
+  expect(phone.at(-1)).toEqual({seq: 3, changes: [{topic: 'episode:e/takes'}]});
+});
+
+test('a stream nobody reads is ended rather than holding every change; its client resumes from its cursor', async () => {
+  const bus = new LiveBus(5000, 0),
+    response = liveStream(bus, {cursor: null, device: '', still: () => true});
+  expect(bus.listeners).toBe(1);
+  for (let i = 0; i < 1000; i++) {
+    bus.publish(`provider-task:${i}`);
+    bus.flush();
+  }
+  expect(bus.listeners).toBe(0);
+  // What it had queued still reads, then the stream ends.
+  const sse = sseReader(response.body!);
+  expect((await sse.event())?.event).toBe('hello');
+  let frames = 1;
+  while (await sse.next(500)) frames++;
+  expect(sse.ended).toBe(true);
+  expect(frames).toBeLessThan(300);
 });

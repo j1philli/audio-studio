@@ -5,18 +5,22 @@ use liveKey, liveEpisodeKey, liveLibraryKey from "./live-keys.contract"
 members Studio
   // Every screen stays current without a refresh button. A change stays owed ("want" ≠ "done") until a pull covers
   // it: one arriving while a pull runs, during playback or on Compare is pulled when that ends. While the stream is not
-  // open (offline, the app suspended, an older service) the polls in the other members files run as before.
+  // open (offline, the app suspended, an older service) the polls run as before.
   // The one stream: open while the service is linked, the network is up and the app may run (iOS closes it in the
-  // commit that suspends the app, and it reopens and catches up on return).
-  resource live = liveFeed(endpoint, token) when serviceLinked and page.onLine and not page.frozen as shape LiveFeed else empty()
-  derive liveUp = live.status == "open"
+  // commit that suspends the app, and it reopens and catches up on return). `transient`: a launch never starts from
+  // the last session's "open".
+  derive liveGate = serviceLinked and page.onLine and not page.frozen
+  resource live = liveFeed(endpoint, token) when liveGate as shape LiveFeed else empty() transient
+  // A closed gate keeps the last answer, and a re-ask shows the old one until the new one lands: only a current
+  // answer behind an open gate counts.
+  derive liveUp = liveGate and current(live) and live.status == "open"
   // Said only when the link is broken; silence means current.
   derive liveNotice = not page.onLine ? "Offline" : (serviceLinked and not page.frozen and live.status == "down") ? "Reconnecting…" : ""
 
-  // Exact never reopens a stream that ended: wait 1, 2, 5, 10, then 30 s between tries, and start over once the
-  // stream has stayed open a while.
+  // Exact never reopens a stream that ended: wait 1, 2, 5, 10, then 30 s between tries (never while a try is still
+  // connecting), and start over once the stream has stayed open a while or the gate closed.
   state liveAttempt = 0
-  derive liveDown = serviceLinked and page.onLine and not page.frozen and live.status == "down"
+  derive liveDown = liveGate and current(live) and live.status == "down"
   task liveRetry1 when liveDown and liveAttempt == 0
     after(1000, reconnectLive)
   task liveRetry2 when liveDown and liveAttempt == 1
@@ -31,10 +35,17 @@ members Studio
     if liveDown
       liveAttempt = liveAttempt + 1
       refresh live
-  task liveSettled when liveUp and liveAttempt > 0
+  task liveSettled when (liveUp or not liveGate) and liveAttempt > 0
     after(10000, settleLive)
   action settleLive
     liveAttempt = 0
+  // A 404 is an older service (polling as before), or a proxy answering for one that is restarting: ask again now and
+  // then.
+  task liveRetryOld when liveGate and current(live) and live.status == "unsupported"
+    every(300000, reopenLive)
+  action reopenLive
+    if liveGate
+      refresh live
 
   // The open episode's versions: a GET of the head first (autoSync's probe); only a moved head runs the cycle. An
   // edit this device has not shared yet always gets the whole cycle, so a wake never stands in for sharing it.
@@ -70,7 +81,7 @@ members Studio
       takeSpot()
 
   // The open line's takes: all of them when the takes open (a retake that went missing is settled then), then
-  // quietly as new ones arrive.
+  // quietly as new ones arrive, or every 15 s while the stream is not open.
   mutation takesPulled as shape Reply queue refreshes takePanel
   derive canPullTakes = project.src.startsWith("episode:") and focusedClip != "" and takesExpanded
   task takesOnOpen when canPullTakes and serviceLinked key=`${project.src}|${focusedClip}`
@@ -83,13 +94,15 @@ members Studio
   derive liveTakesWant = `${focusedClip}|${liveEpisodeKey(live, project.src, "takes")}`
   task liveTakesPull when canPullTakes and liveUp and liveTakesWant != liveTakesDone
     every(400, pullLiveTakes)
+  task pollTakes when canPullTakes and serviceLinked and not liveUp
+    every(15000, pullLiveTakes)
   action pullLiveTakes
     if canPullTakes and not pending(takesPulled) and not pending(takeAction)
       liveTakesDone = liveTakesWant
       send takesPulled = refreshTakes(project.src, focusedClip, endpoint, token, true)
 
-  // Agent proposals and assistant replies (which arrive as provider tasks): read only. Approving automatically stays
-  // with the Agents tab's own sync.
+  // Agent proposals and assistant replies (which arrive as provider tasks). Off the Agents tab: read only. On it: the
+  // tab's own sync, which also approves automatically as the person's rules allow.
   mutation proposalsPulled as shape AgentReply queue refreshes agentInbox, assistantInbox
   state liveProposalsDone = ""
   derive liveProposalsWant = `${liveEpisodeKey(live, project.src, "proposals")}|${liveKey(live, "provider-tasks")}`
@@ -99,15 +112,18 @@ members Studio
     if not pending(proposalsPulled) and not pending(agentSynced) and not pending(agentDecided)
       liveProposalsDone = liveProposalsWant
       if top(nav).name == "agent"
-        syncAgent()
+        send agentSynced = syncAgentInbox(project.src, endpoint, token, clientStamp, false)
       else
         send proposalsPulled = syncAgentInbox(project.src, endpoint, token, clientStamp, true)
-  // The Agents tab shares this version and reads its proposals when it opens (approving automatically as the
-  // person's rules allow), so it is current without "Check for proposals".
-  task agentOnOpen when top(nav).name == "agent" and project.src.startsWith("episode:") and documentReady and serviceLinked key=project.src
+  // The Agents tab syncs when it opens, and every 30 s while the stream is not open.
+  derive canSyncAgents = top(nav).name == "agent" and project.src.startsWith("episode:") and documentReady and serviceLinked
+  task agentOnOpen when canSyncAgents key=project.src
     after(300, syncAgentOnOpen)
+  task pollAgents when canSyncAgents and not liveUp
+    every(30000, syncAgentOnOpen)
   action syncAgentOnOpen
     if top(nav).name == "agent" and not pending(agentSynced) and not pending(agentDecided)
+      liveProposalsDone = liveProposalsWant
       syncAgent()
 
   // A provider task's receipt, Background work and the provider and connection settings re-read on a change.
@@ -148,19 +164,9 @@ members Studio
   task pollLibrary when serviceLinked and not liveUp and page.visibilityState != "hidden"
     every(60000, pullLiveLibrary)
   action pullLiveLibrary
-    if serviceLinked and not pending(libraryPulled) and not pending(productionAction) and not pending(serviceConnected)
+    if serviceLinked and not pending(libraryPulled) and not pending(productionAction) and not pending(serviceConnected) and not pending(generationChecked)
       liveLibraryDone = liveLibraryWant
       send libraryPulled = pullLibrary(endpoint, token, clientStamp)
-  // The generation checklist (voice services connected, their limits) is read when its tab opens and again when the
-  // service's settings change, in place of "Check again".
-  state liveGenerationDone = ""
-  derive liveGenerationWant = `${top(nav).id}|${liveKey(live, "settings")}`
-  task liveGenerationPull when top(nav).name == "production" and productionTab == "generate" and serviceLinked and liveGenerationWant != liveGenerationDone
-    every(400, pullLiveGeneration)
-  action pullLiveGeneration
-    if not pending(serviceConnected) and not pending(productionAction)
-      liveGenerationDone = liveGenerationWant
-      send serviceConnected = refreshProduction(endpoint, token, clientStamp)
   // Pull-to-refresh on the library lists: the same quiet pull, with the list's spinner.
   state libraryPulling = false
   action pullLibraryNow
@@ -169,20 +175,54 @@ members Studio
       if not pending(libraryPulled)
         liveLibraryDone = liveLibraryWant
         send libraryPulled = pullLibrary(endpoint, token, clientStamp)
-  // A pull that failed is tried again in 5 s while the stream is open (when it is not, the minute poll does).
-  state libraryFailures = 0
-  task libraryRetry when liveUp and libraryFailures > 0 key=libraryFailures
-    after(5000, retryLibrary)
-  action retryLibrary
-    liveLibraryDone = ""
   action afterLibraryPulled
     libraryPulling = false
     match libraryPulled
       case some(r)
-        libraryFailures = r.ok ? 0 : libraryFailures + 1
         if r.changed > 0
           refresh production
           refresh navigation
           refresh castSync
           refresh episodeStatus
       case none
+
+  // The generation checklist (voice services connected, their limits) is read when its tab opens and again when the
+  // service's settings change, in place of "Check again". Its own mutation: `serviceConnected` is the Connect check,
+  // which `serviceLinked` reads.
+  mutation generationChecked as shape Reply queue refreshes castSync, production, navigation
+  state liveGenerationDone = ""
+  derive liveGenerationWant = `${top(nav).id}|${liveKey(live, "settings")}`
+  task liveGenerationPull when top(nav).name == "production" and productionTab == "generate" and serviceLinked and liveGenerationWant != liveGenerationDone
+    every(400, pullLiveGeneration)
+  action pullLiveGeneration
+    if not pending(generationChecked) and not pending(productionAction) and not pending(serviceConnected)
+      liveGenerationDone = liveGenerationWant
+      send generationChecked = refreshProduction(endpoint, token, clientStamp)
+
+  // While the stream is open nothing polls, so a pull that failed (the service briefly unreachable) is owed again in
+  // 30 s, until one succeeds.
+  derive libraryFailed = match libraryPulled { case some(r) => not r.ok, case none => false }
+  derive notesFailed = match notesPulled { case some(r) => not r.ok, case none => false }
+  derive takesFailed = match takesPulled { case some(r) => not r.ok, case none => false }
+  derive proposalsFailed = match proposalsPulled { case some(r) => r.source == project.src and not r.ok, case none => false } or agentSyncError != ""
+  derive generationFailed = match generationChecked { case some(r) => not r.ok, case none => false }
+  derive livePullFailed = libraryFailed or notesFailed or takesFailed or proposalsFailed or generationFailed or taskError != "" or providerWorkError != "" or settingsError != ""
+  task liveRetryFailed when liveUp and livePullFailed
+    every(30000, retryFailedPulls)
+  action retryFailedPulls
+    if libraryFailed
+      liveLibraryDone = ""
+    if notesFailed
+      liveNotesDone = ""
+    if takesFailed
+      liveTakesDone = ""
+    if proposalsFailed
+      liveProposalsDone = ""
+    if generationFailed
+      liveGenerationDone = ""
+    if taskError != ""
+      liveTaskDone = ""
+    if providerWorkError != ""
+      liveWorkDone = ""
+    if settingsError != ""
+      liveSettingsDone = ""

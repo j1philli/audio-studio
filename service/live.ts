@@ -45,18 +45,33 @@ export const topics = {
   providerTask: (id: string) => `provider-task:${id}`,
   /** Providers, agent connections and paired devices (Settings). */
   settings: 'settings',
+  /** Any job's status, standalone Fish jobs included (the web console's job list). */
+  jobs: 'jobs',
 } as const;
 
 /**
  * The request whose writes are being published: the paired device that made them ("" for the master token, the
  * console or background work) and whether anything published (the route fallback, http/routes.ts).
  */
-type Origin = {device: string; published: boolean};
+type Origin = {device: string; published: boolean; open: boolean};
 const origin = new AsyncLocalStorage<Origin>();
+/**
+ * Runs a request's handler as `device`. Background work the request starts (a worker the request kicked, a provider
+ * task) keeps the async context after the handler returns; once it has, what that work changes is nobody's own, so
+ * the requesting device takes its results as any other change.
+ */
 export function withOrigin<T>(device: string, run: (request: Origin) => T): T {
-  const request = {device, published: false};
-  return origin.run(request, () => run(request));
+  const request = {device, published: false, open: true},
+    result = origin.run(request, () => run(request));
+  if (result instanceof Promise)
+    return result.finally(() => {
+      request.open = false;
+    }) as T;
+  request.open = false;
+  return result;
 }
+/** Runs background work outside any request: its changes are announced as the server's own. */
+export const detached = <T>(run: () => T): T => origin.exit(run);
 
 export class LiveBus {
   /** Random per process start: a cursor from another epoch is reset. */
@@ -89,7 +104,7 @@ export class LiveBus {
   /** Announce that `topic` changed. Safe inside a transaction; the batch goes out after the current task. */
   publish(topic: string) {
     if (!topic) return;
-    const request = origin.getStore();
+    const request = origin.getStore()?.open ? origin.getStore() : undefined;
     if (request) request.published = true;
     if (!this.staged.size) queueMicrotask(() => this.flush());
     this.staged.set(topic, merge(this.staged.get(topic), request?.device ?? ''));
@@ -206,6 +221,8 @@ export class LiveBus {
 
 /** Seconds between `: keep-alive` comments: under Bun's 120 s idle timeout and Cloudflare's 100 s. */
 export const HEARTBEAT_MS = 20_000;
+/** Frames a stream may hold unread before it is ended. */
+const MAX_QUEUED = 256;
 const encoder = new TextEncoder();
 const frame = (event: string, data: unknown, id?: string) =>
   encoder.encode(`${id ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -225,6 +242,9 @@ export function liveStream(
       let open = true;
       const write = (bytes: Uint8Array) => {
         if (!open) return;
+        // A client that stopped reading (a suspended app whose socket stayed up) would hold every frame in memory:
+        // end its stream instead; it resumes from its cursor when it reads again.
+        if ((controller.desiredSize ?? 0) < -MAX_QUEUED) return end(true);
         try {
           controller.enqueue(bytes);
         } catch {

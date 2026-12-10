@@ -292,9 +292,9 @@ export function createService(options: ServiceOptions = {}) {
     resources,
   );
   // Live changes: the writes the apps show announce their topics (live-hooks.ts).
-  liveHooks({store, production, agents, sync, journal: providerJournal});
-  const pairing = new Pairing(store.db),
-    auth = new OwnerAuth(token, origin.startsWith('https:'), pairing),
+  const pairing = new Pairing(store.db);
+  liveHooks({store, production, agents, sync, journal: providerJournal, fish, pairing});
+  const auth = new OwnerAuth(token, origin.startsWith('https:'), pairing),
     identify = identifier(auth, agentTokens);
   const mcp = createMcpEndpoint({registry, origin, identify});
   const routes = [
@@ -333,6 +333,7 @@ export function createService(options: ServiceOptions = {}) {
     router: http.router,
     registry,
     worker,
+    fish,
     background,
     startBackground,
     stopBackground,

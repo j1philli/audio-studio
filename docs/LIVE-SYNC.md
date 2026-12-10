@@ -49,7 +49,10 @@ background. **Conflict handling does not change.** Autosync keeps today's rebase
   transactions are synchronous).
   - Deduplicated, and each topic goes out at most once a second (trailing edge), so a generation run is not hundreds of
     pokes.
-  - Each change carries `self` when the subscriber's own paired device made it.
+  - Each change carries `self` when the subscriber's own paired device made it while its request was being answered.
+    Work the request started that finishes later (a kicked worker, a provider task) is nobody's own, so it reaches the
+    device that asked.
+  - A stream whose client stops reading is ended after 256 unread frames; the client resumes from its cursor.
 - **In memory, no migration:**
   - The latest `seq` per topic, bounded.
   - `epoch` is random per process start. A cursor from another epoch, from the future, or older than what is kept gets
@@ -71,29 +74,37 @@ background. **Conflict handling does not change.** Autosync keeps today's rebase
   - The cursor and counters live in module state, not in the arguments, because new arguments would reopen the stream.
   - The mapper returns a cumulative `{status, resets, topics: [{topic, n}]}` with local tick counters, so a burst that
     commits once loses nothing.
-  - An old server's 404 maps to `unsupported`: polling exactly as today, with no retries.
-  - Reconnect backs off from 1 s to 30 s.
+  - An old server's 404 maps to `unsupported`: polling as today, and the stream is tried again every 5 minutes (a proxy
+    can answer 404 while the service restarts).
+  - Reconnect backs off from 1 s to 30 s, never while a try is still connecting. The resource is `transient`, and
+    `liveUp` needs an open gate and a current answer, so a closed gate or a launch never reads a stale "open".
+  - The cursor moves only with a replay, a reset or a live change, never with `hello`, so a drop between `hello` and
+    its replay asks again from the same place. Forgetting a topic (over 128 kept) counts as a reset.
   - `exactStream` does not change the app's compatibility id (Fable checked `bake/src/compat.rs`).
 - **Want/done per topic** (Sol, Fable): each consumer derives `want` from its topic's tick plus `resets`. It marks
   `done = want` when it sends its pull, and a follow task retries while `want != done`. A poke that arrives while a pull
   is in flight, during playback, or while Compare is open stays owed until a pull covers it.
-  - `episode:<open>/sync` → `runAutoSync`, read-only first: one GET of the version page. Only a moved head runs the full
-    cycle. Self events stay eligible, since DEV-44 can return a merged head this device must still take. Playback
-    still defers the fast-forward; the pull retries on pause for every author, not only agents.
+  - `episode:<open>/sync` → `runAutoSync`, read-only first: one GET of the version page, which also keeps Versions'
+    list current. Only a moved head, or a local edit not yet shared, runs the full cycle. Self events stay eligible,
+    since DEV-44 can return a merged head this device must still take. Playback still defers the fast-forward; the
+    pull retries on pause for every author, not only agents.
   - `…/notes` → `pullCloudNotes`. Self events are skipped.
-  - `…/listening` → `takeSpot` while paused. Self events are skipped.
+  - `…/listening` → `takeSpot` while paused. Self events are skipped. (Only these two skip self.)
   - `…/takes` → a quiet, GET-only take reload. Today's reload POSTs a retake resolve and says "Take list refreshed."
   - `…/proposals` → a quiet, GET-only proposal read. Today's `syncAgentInbox` POSTs the whole project and re-arms
-    auto-accept.
+    auto-accept. On the Agents tab the tab's own sync runs instead (it approves automatically); the tab also syncs when
+    it opens.
   - `library`, `show:*`, `…/status` → a quiet library pull, `GET /v1/library` only.
     - Its own mutation: no "Up to date." notice, no scroll, no list spinner (Grok).
     - A show change never overwrites a draft being edited; the existing "The shared cast changed" card shows instead.
   - `provider-task:*`, `provider-tasks`, `settings` → re-read what is on screen.
 - **Reconnect or `reset`:** every topic counts as changed once. That is one catch-up pull of what is shown. Launch
   pulls the library once.
-- **Fallback:** while the stream is not open, today's polls run unchanged. While it is open, the remote-discovery polls
-  stop (5 s notes, 10 s listening, 30 s sync, 5 s assistant/provider). Outbox retries, edit debounce and pending
-  publishes keep their timers.
+- **Fallback:** while the stream is not open, today's polls run unchanged, plus an open takes panel every 15 s and the
+  Agents tab every 30 s (their buttons went). While it is open, the remote-discovery polls stop (5 s notes, 10 s
+  listening, 30 s sync, 5 s assistant/provider). Outbox retries, edit debounce and pending publishes keep their timers.
+- **Failures:** a pull that fails while the stream is open is owed again every 30 s until one succeeds (nothing polls
+  then); a failed sync cycle is retried every 30 s.
 
 ### Never lag
 
