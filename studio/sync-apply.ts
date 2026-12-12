@@ -18,6 +18,7 @@ import {storeChanged} from './store-events';
 import {reviewRows} from './review-store';
 import {documentChanges, persistPacked} from './document-store';
 import {database, sql} from './db';
+import {nextTurn} from './turns';
 import {syncRow, type SyncState} from './sync-client';
 
 export type SyncCommit = {
@@ -26,6 +27,8 @@ export type SyncCommit = {
   saved: {packed: PackedDocument; document: Document};
   review: Review;
   sync: SyncState;
+  /** Navigation can supersede an opening while preparing the transaction, even under the project gate. */
+  beforeCommit?: () => void;
 };
 
 /**
@@ -54,14 +57,15 @@ function check(source: string, document: Document, review: Review, syncSource: s
 
 /** Commits the document, the notes and the sync state of a sync together. Caller holds the episode's gates. */
 export async function applySync(storage: Storage, commit: SyncCommit, published: () => void) {
+  // Each step reads the whole review or document: on a long episode, one turn each (studio/turns.ts).
   const review = repaired(commit.review);
+  await nextTurn();
   check(commit.source, commit.saved.document, review, commit.sync.source);
-  const doc = documentChanges(storage, commit.saved.packed);
-  await (await database(storage)).transaction([
-    ...doc.commands,
-    ...reviewRows(commit.source, review),
-    syncRow(commit.sync),
-  ]);
+  await nextTurn();
+  const doc = documentChanges(storage, commit.saved.packed),
+    db = await database(storage);
+  commit.beforeCommit?.();
+  await db.transaction([...doc.commands, ...reviewRows(commit.source, review), syncRow(commit.sync)]);
   doc.committed();
   storeChanged(storage, 'review');
   published();

@@ -2,38 +2,66 @@
 import type {Document, Project} from './model';
 import type {Review} from './review';
 import {sha256HexJSON} from './hash';
+import {isEditingProject} from './document-codec';
+import {textHashAsync} from './sync-hash';
+import {stableJSON} from './stable-json';
+import {nextTurn} from './turns';
 const digest = sha256HexJSON;
 const contents = new WeakMap<object, string>();
+/** What a version's content identity covers: the project without its revision, show, or waveform bins. */
+function contentOf(project: Project) {
+  const {revision, showId, bins, assets, ...rest} = project;
+  return {...rest, assets: assets.map(({bins, ...asset}) => asset)};
+}
 export function historyContent(project: Project) {
   const known = contents.get(project);
   if (known) return known;
-  const {revision, showId, bins, assets, ...rest} = project,
-    identity = digest({...rest, assets: assets.map(({bins, ...asset}) => asset)});
-  if (Object.isFrozen(project)) contents.set(project, identity);
+  const identity = digest(contentOf(project));
+  if (isEditingProject(project)) contents.set(project, identity);
   return identity;
 }
-declare const scheduler: {yield(): Promise<void>};
-function originBuilder(document: Document, review: Review, device: string) {
+/**
+ * The same identity in a turn of its own, hashed by the runtime. A whole episode's project is tens of kilobytes of
+ * canonical JSON, and hashing it in script, in one turn, can alone exceed the data module's budget on a phone
+ * (studio/turns.ts). The JSON is written in one step, so nothing can change the project half-way through it.
+ */
+export async function historyContentAsync(project: Project) {
+  const known = contents.get(project);
+  if (known) return known;
+  await nextTurn();
+  const identity = await textHashAsync(stableJSON(contentOf(project)));
+  if (isEditingProject(project)) contents.set(project, identity);
+  return identity;
+}
+function originBuilder(
+  document: Document,
+  review: Review,
+  device: string,
+  content: (project: Project) => string = historyContent,
+) {
   const origins = {...review.origins},
     states = new Map(document.states.map(s => [s.id, s])),
     covered = new Set(Object.values(origins));
   for (const [key, revision] of Object.entries(origins))
     if (!/^[a-f0-9]{64}$/.test(key) || !states.has(revision))
       throw new Error('A history identity is outside its retained archive.');
+  const parentOf = (state: Document['states'][number]) =>
+    state.parent === undefined ? undefined : states.get(state.parent);
   return {
+    needs: (state: Document['states'][number]) => !covered.has(state.id),
+    parentOf,
     state: (state: Document['states'][number]) => {
-      if (covered.has(state.id)) return false;
-      const parent = state.parent === undefined ? undefined : states.get(state.parent),
+      if (covered.has(state.id)) return;
+      const parent = parentOf(state),
         key = digest([
           device,
           state.project.src,
           state.id,
-          historyContent(state.project),
-          parent ? historyContent(parent.project) : null,
+          content(state.project),
+          parent ? content(parent.project) : null,
           state.label,
         ]);
       origins[key] = state.id;
-      return true;
     },
     finish: () => ({...review, origins}),
   };
@@ -44,20 +72,17 @@ export function canonicalHistory(document: Document, review: Review, device: str
   return builder.finish();
 }
 export async function canonicalHistoryAsync(document: Document, review: Review, device: string) {
-  const builder = originBuilder(document, review, device);
+  // Projects outside the editing decoder are not cached across calls, so this call keeps the identities it hashed.
+  const hashed = new Map<Project, string>(),
+    builder = originBuilder(document, review, device, project => hashed.get(project)!);
   for (const state of document.states) {
-    if (builder.state(state) && typeof scheduler !== 'undefined') await scheduler.yield();
+    if (!builder.needs(state)) continue;
+    for (const project of [state.project, builder.parentOf(state)?.project])
+      if (project && !hashed.has(project)) hashed.set(project, await historyContentAsync(project));
+    builder.state(state);
   }
   return builder.finish();
 }
-export async function warmHistory(document: Document) {
-  for (const state of document.states) {
-    const known = contents.has(state.project);
-    historyContent(state.project);
-    if (!known && typeof scheduler !== 'undefined') await scheduler.yield();
-  }
-}
-
 /** Reidentify a snapshot without eagerly retaining every lazy clip layout. */
 export function identifyProject(
   project: Project,

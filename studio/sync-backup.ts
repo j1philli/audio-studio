@@ -8,16 +8,20 @@ import {syncValueHashAsync} from './sync-client';
 import type {Review} from './review';
 import {canonicalHistoryAsync} from './sync-origins';
 import {touchSyncFile} from './sync-prune';
+import {nextTurn} from './turns';
 const hash = z.string().regex(/^[a-f0-9]{64}$/),
   path = (id: string) => 'app:/data/sync-backup-' + hash.parse(id) + '.json';
 export async function writeSyncBackup(storage: Storage, document: Document, review: Review, device: string) {
   review = await canonicalHistoryAsync(document, review, device);
-  const id = await syncValueHashAsync([archiveForSync(document), review]),
+  const archive = archiveForSync(document),
+    id = await syncValueHashAsync([archive, review]),
     project = currentProject(document);
+  // Marked in the turn that issues the write (sync-prune.ts, rule 3).
+  await nextTurn();
   touchSyncFile(storage, `sync-backup-${id}.json`, true);
   await storage.fs.atomicWriteFile(
     path(id),
-    new TextEncoder().encode(JSON.stringify({id, source: project.src, document: archiveForSync(document), review})),
+    new TextEncoder().encode(JSON.stringify({id, source: project.src, document: archive, review})),
   );
   return {id, label: 'Before adoption · ' + project.episode, revision: project.revision};
 }
