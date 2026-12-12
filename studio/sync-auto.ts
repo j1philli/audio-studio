@@ -90,6 +90,31 @@ export async function autoSync(
   return reply;
 }
 
+/**
+ * Archive prune (docs/archive-prune/PLAN.md): shares a saved copy, an episode not open on this device, before its
+ * copy is removed. The same cycle as an open episode's, on the saved document and its notes, except that a saved copy
+ * is never updated from the cloud (nothing here to take it into) and a copy the service can't merge stays for Compare.
+ */
+export async function shareSavedCopy(
+  storage: Storage,
+  store: SecretStore,
+  native: NativeModule | null | undefined,
+  source: string,
+  endpoint: string,
+  token: string,
+  saved: SyncPair,
+): Promise<AutoSyncReply> {
+  if (!/^episode:[a-f0-9-]{36}$/i.test(source)) return {source, ok: true, error: '', action: 'none', incoming: ''};
+  let connection: Awaited<ReturnType<typeof syncHttp>>;
+  try {
+    connection = await syncHttp(endpoint, token, store);
+  } catch (error) {
+    return {source, ok: false, error: errorMessage(error), action: 'waiting', incoming: ''};
+  }
+  return syncOnce(storage, native, source, serviceBase(endpoint), connection.http, false, false, saved);
+}
+type SyncPair = Awaited<ReturnType<typeof syncPair>>;
+
 async function syncOnce(
   storage: Storage,
   native: NativeModule | null | undefined,
@@ -98,6 +123,7 @@ async function syncOnce(
   http: SyncHttp,
   playing: boolean,
   probe = false,
+  saved?: SyncPair,
 ): Promise<AutoSyncReply> {
   const done = (action: AutoSyncAction, error = '', incoming = ''): AutoSyncReply => ({
     source,
@@ -110,7 +136,7 @@ async function syncOnce(
     const waiting = await readSync(storage, service, source);
     // An earlier publication is settled first (the same request key, so a lost reply never duplicates it).
     if (waiting.pending) return done(await settlePending(storage, service, source, http, native, waiting));
-    const pair = await syncPair(storage, source),
+    const pair = saved ?? (await syncPair(storage, source)),
       local = await documentPrintAsync(pair.document);
     // A live wake for a head this device already took (its own publish, a change elsewhere in the episode), with
     // nothing here left to share: done, with no prepare (a server write) and no branch read. A moved head, or an
@@ -120,6 +146,7 @@ async function syncOnce(
       waiting.base &&
       waiting.head === waiting.base &&
       local === waiting.sharedDocument &&
+      !publicationOwed(waiting) &&
       (await probeCloud(storage, service, source, http, waiting.base))
     )
       return done('none');
@@ -134,8 +161,12 @@ async function syncOnce(
         s.base === state.base ? {...s, sharedDocument: shared} : s,
       );
     }
-    if (local !== shared) {
-      if (state.head) {
+    // After an adoption (Compare's Adopt cloud or merge) the local states it kept in history are owed to the
+    // service: the next publication carries them, with the adopted version as a parent, even when the timeline now
+    // equals the cloud's. Josh (2026-12-11): those local edits are synced to the service, even if Adopt cloud is chosen.
+    const owed = publicationOwed(state);
+    if (local !== shared || owed) {
+      if (state.head && !owed) {
         // Already the cloud's edit (both made it, or a comparison adopted it): nothing to publish.
         const head = await branch(storage, source, state.head, http);
         await nextTurn();
@@ -161,9 +192,10 @@ async function syncOnce(
       const prepared = await readSync(storage, service, source);
       if (!prepared.pending) return done('none');
       const settled = await settlePending(storage, service, source, http, native, prepared);
+      if (saved) return done(settled);
       return done(settled === 'shared' ? await followMerge(storage, service, source, http, native, playing) : settled);
     }
-    if (!state.head || state.head === state.base) return done('none');
+    if (saved || !state.head || state.head === state.base) return done('none');
     const author = state.items.find(i => i.version === state.head)?.author,
       incoming = author?.kind === 'agent' ? author.name || 'The agent' : '';
     if (playing) return done('waiting', '', incoming);
@@ -176,6 +208,16 @@ async function syncOnce(
     return done('waiting', errorMessage(error));
   }
 }
+
+/**
+ * An adoption whose local ancestry (`mergeParents`) is not on the service yet: the parents name the version it adopted,
+ * which is still the head (or the head is the base it publishes onto). A copy the service refused to merge also
+ * carries `mergeParents`, its own version, while the head is another: that one waits for Compare.
+ */
+export const publicationOwed = (state: Pick<SyncState, 'base' | 'head' | 'mergeParents'>) =>
+  (state.mergeParents?.length ?? 0) > 0 &&
+  !!state.base &&
+  (!state.head || state.head === state.base || state.mergeParents!.includes(state.head));
 
 /**
  * DEV-44: whether this device's edits on an older version go to the service to merge onto live: the service

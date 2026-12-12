@@ -87,6 +87,8 @@ export const syncTouchCount = () => touches;
  * (sources-storage.ts) stops when one did, since the new file may name a recording it planned to remove.
  */
 export const syncWrittenSince = (storage: object, since: number) => (lastWrite.get(storage) ?? -1) > since;
+/** Whether a flow marked the named branch copy or restore point after touch number `since` (archive prune). */
+export const syncFileTouchedSince = (storage: object, name: string, since: number) => isTouched(storage, name, since);
 /** Whether a flow marked any branch copy after touch number `since`. */
 function branchTouchedSince(storage: object, since: number) {
   for (const [name, at] of touched.get(storage) ?? []) if (at > since && BRANCH.test(name)) return true;

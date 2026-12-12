@@ -22,6 +22,7 @@ import {editingSources} from './sources-editing';
 import {playbackSources} from './sources-playback';
 import {pairingSources} from './sources-pairing';
 import {mediaSources} from './sources-media';
+import {pruneSources} from './sources-prune';
 export {repairEpisodeMedia} from './app-activation';
 export {unreachable} from './app-service';
 export const grants =
@@ -48,6 +49,7 @@ const sources: Sources = {
   ...playbackSources,
   ...pairingSources,
   ...mediaSources,
+  ...pruneSources,
   ...liveSources,
 };
 // A spread silently keeps the last of two handlers with one name. Each part's handlers must all reach
@@ -73,6 +75,7 @@ const parts = [
   playbackSources,
   pairingSources,
   mediaSources,
+  pruneSources,
   liveSources,
 ];
 if (parts.reduce((n, part) => n + Object.keys(part).length, 0) !== Object.keys(sources).length)

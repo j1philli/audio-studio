@@ -593,6 +593,17 @@ export class Production {
     } | null;
     return row ? {...row, released: JSON.parse(row.released) as string[]} : null;
   }
+  /**
+   * The ids of every deleted episode, newest first. `/v1/library` lists them so each device prunes its own copy
+   * (docs/archive-prune/PLAN.md): a device never infers a delete from an episode missing from the list.
+   */
+  deletedIds(): string[] {
+    return (
+      this.store.db.query('SELECT episode FROM episode_tombstones ORDER BY deleted DESC,rowid DESC').all() as {
+        episode: string;
+      }[]
+    ).map(r => r.episode);
+  }
   /** Tombstones, newest first, for the owner's audit view. */
   deletedEpisodes() {
     return (

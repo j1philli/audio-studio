@@ -1,0 +1,149 @@
+// Archive prune (docs/archive-prune/PLAN.md) on the native runtime, against the stand-in service
+// studio/tools/long-open-fixture.ts with ARCHIVE=1 SYNC=1: it archives, deletes, keeps the device's shared versions
+// and answers the sweep's repair check. Contract tests have no service, so this is not in the default suite. One
+// The tests run in order: the stand-in's state (the episode's versions, its archive) carries from one to the next.
+// Run: ARCHIVE=1 SYNC=1 sh tools/long-open-repro.sh <manifest.json> macos archive-prune   (or ios)
+
+test "archived while open: it closes and leaves this device, reopens from Archived, and closes at launch"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "long-open-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "catalog-episode:40000000-0000-4000-8000-000000000001"
+  clock data
+  clock +60000
+  clock data
+  clock settle
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"
+  // Autosync shares the episode first, so the service holds all of it (the fixture log says "publish").
+  clock +30000
+  clock data
+  clock settle
+  // Archived (here; another device's archive arrives the same way, in the library): the open episode closes.
+  back
+  clock data
+  clock settle
+  tap "episode-row-40000000-0000-4000-8000-000000000001-archive"
+  clock data
+  clock +2000
+  clock data
+  clock settle
+  expect state project.src == "assets/trial.wav"
+  expect state pruneNotice != ""
+  expect tree has "prune-notice"
+  expect state nav.tabs.0 .stack.length == 1
+  // The sweep a minute later removes its files and, once the service confirms them, its recordings (the fixture
+  // log says "repair <hash> ready" for each).
+  clock +65000
+  clock data
+  clock settle
+  clock +5000
+  clock data
+  clock settle
+  expect state sweepOwed == false
+  // The notice has cleared itself (30 s). Opened again from its show's Archived list: it downloads again and stays
+  // open.
+  expect state pruneNotice == ""
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "show-archived"
+  clock data
+  clock settle
+  // The row's own button (chooseArchived), inside archived-row-….
+  tap "catalog-episode:40000000-0000-4000-8000-000000000001"
+  expect state archivedOpen == "episode:40000000-0000-4000-8000-000000000001"
+  expect state openingEpisode == "40000000-0000-4000-8000-000000000001"
+  clock data
+  clock +60000
+  clock data
+  clock settle
+  expect state episodeOpened.error == ""
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"
+  clock +40000
+  clock data
+  clock settle
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"
+  expect state archivedOpen == "episode:40000000-0000-4000-8000-000000000001"
+  // At the next launch it is not reopened: it closes, and the Library says why.
+  reload
+  clock data
+  clock +2000
+  clock data
+  clock settle
+  expect state project.src == "assets/trial.wav"
+  expect state pruneNotice != ""
+  // Unarchived (for the next test: the stand-in keeps its state between tests). No Back after it: on iOS the menu
+  // stays up and a Back only closes it (seen Dec 8 2026).
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "show-archived"
+  clock data
+  clock settle
+  tap "archived-row-40000000-0000-4000-8000-000000000001" contextmenu
+  clock settle
+  tap "archived-menu-unarchive"
+  clock data
+  clock settle
+  expect state navigation.pruned.length == 0
+  expect no failures
+
+test "a deleted episode closes; the episode has a cloud version from the test before"
+  size 402x874
+  at "/shows"
+  clock data
+  clock settle
+  tap "library-settings"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  type "token" "long-open-only"
+  type "token" key "Enter"
+  tap "connect-service"
+  clock data
+  clock settle
+  back
+  clock data
+  clock settle
+  tap "show-remote:40000000-0000-4000-8000-000000000002"
+  clock data
+  clock settle
+  tap "catalog-episode:40000000-0000-4000-8000-000000000001"
+  clock data
+  clock +60000
+  clock data
+  clock settle
+  expect state project.src == "episode:40000000-0000-4000-8000-000000000001"
+  back
+  clock data
+  clock settle
+  tap "episode-row-40000000-0000-4000-8000-000000000001" contextmenu
+  clock settle
+  tap "episode-menu-delete"
+  clock settle
+  tap "delete-episode-confirm"
+  clock data
+  clock +2000
+  clock data
+  clock settle
+  expect state project.src == "assets/trial.wav"
+  expect tree missing "episode-row-40000000-0000-4000-8000-000000000001"
+  expect no failures

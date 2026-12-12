@@ -144,13 +144,11 @@ async function databaseReferences(storage: Storage) {
   }
   return [...found].sort();
 }
-export async function retentionPlan(
-  storage: Storage,
-  cache: TakeCache,
-  keep: number,
-  now: number,
-  active: string[] = [],
-) {
+/**
+ * Every recording a retained file or row names (`active` too), with what `validateRetentionScan` checks to prove
+ * nothing changed since: the reference files' names and signatures, and the database's references.
+ */
+export async function scanRetainedReferences(storage: Storage, active: string[] = []) {
   const names = (await storage.fs.readdir('app:/data')).filter(metadata).sort();
   if (names.length > MAX_REFERENCE_FILES)
     throw new Error(
@@ -180,6 +178,16 @@ export async function retentionPlan(
   }
   const stored = await databaseReferences(storage);
   for (const src of stored) refs.add(src);
+  return {refs, names, signatures, stored};
+}
+export async function retentionPlan(
+  storage: Storage,
+  cache: TakeCache,
+  keep: number,
+  now: number,
+  active: string[] = [],
+) {
+  const {refs, names, signatures, stored} = await scanRetainedReferences(storage, active);
   const paths = [
       ...new Set(
         Object.values(cache.entries).flatMap(e =>
@@ -205,7 +213,10 @@ export async function retentionPlan(
   }
   return {...candidateRetention(cache, keep, refs, stats, now), names, signatures, stored};
 }
-export async function validateRetentionScan(storage: Storage, plan: Awaited<ReturnType<typeof retentionPlan>>) {
+export async function validateRetentionScan(
+  storage: Storage,
+  plan: Pick<Awaited<ReturnType<typeof scanRetainedReferences>>, 'names' | 'signatures' | 'stored'>,
+) {
   // The database first, then the files: a file saved while the database is read is still seen.
   if (JSON.stringify(await databaseReferences(storage)) !== JSON.stringify(plan.stored))
     throw new Error('Saved work changed during cleanup. Nothing else was removed; scan again.');

@@ -288,6 +288,8 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
         // DEV-44: every edit lands on one live version per episode (GET /v1/sync/episodes/:id/live, /restore).
         liveEditing: true,
         shows: production.shows(),
+        // Archive prune: the deleted episodes, so every device drops its local copy (docs/archive-prune/PLAN.md).
+        deleted: production.deletedIds(),
         episodes: (list => {
           // Review queue: how many of each episode's notes wait for the owner to listen (addressed).
           const toCheck = d.noteReviews.toCheck(list.map(ep => ep.id));

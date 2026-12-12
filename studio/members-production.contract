@@ -94,6 +94,7 @@ members Studio
   action openEpisode(id: string)
     // A second tap on the row that is already opening waits for the first; its downloads continue.
     if not (pending(episodeOpened) and openingEpisode == id)
+      markChosen(`episode:${id}`)
       let intent = activationIntent + 1
       activationIntent = intent
       openingEpisode = id

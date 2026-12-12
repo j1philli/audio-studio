@@ -77,3 +77,15 @@ export async function saveListening(
     await lock.unlock();
   }
 }
+/** Archive prune: drops an episode's listening place (docs/archive-prune/PLAN.md). */
+export async function forgetListening(storage: Storage, source: string) {
+  const lock = await gate(storage, 'app:/data/listening.lock');
+  try {
+    const all = await states(storage);
+    if (!Object.hasOwn(all, source)) return;
+    delete all[source];
+    await stateFs(storage).atomicWriteFile(FILE, new TextEncoder().encode(JSON.stringify(all)));
+  } finally {
+    await lock.unlock();
+  }
+}

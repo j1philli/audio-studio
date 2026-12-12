@@ -244,6 +244,45 @@ test(
   20000,
 );
 test(
+  'archive prune: after Adopt cloud, the next automatic sync puts the local states it kept on the service',
+  async () =>
+    fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
+      const action = (kind: string, version = '', fingerprint = '') =>
+        invoke('syncAction', [source, endpoint, '', kind, version, fingerprint]);
+      await action('refresh');
+      await invoke('setGain', [source, '1', 0.9]);
+      const remote = commit(doc, editGain(p, '2', 0.6), 'Remote level'),
+        branch = app.sync.publish(
+          {
+            episode: ep.id,
+            device: crypto.randomUUID(),
+            requestKey: 'adopt',
+            base: seed.version,
+            snapshot: snapshot(remote),
+          },
+          true,
+        );
+      await action('compare', branch.version);
+      const view = await invoke('syncStatus', [source, endpoint]);
+      expect((await action('adopt-cloud', branch.version, view.fingerprint)).ok).toBe(true);
+      const before = app.sync.versions.head(ep.id),
+        cycle = await invoke('autoSync', [source, endpoint, '', false, false]);
+      expect(cycle.ok).toBe(true);
+      const head = app.sync.versions.head(ep.id);
+      expect(head).not.toBe(before);
+      // The service's version holds the local edit the adoption replaced, in its history.
+      const shared = unpackDocument(app.sync.versions.get(head).snapshot.document);
+      expect(currentProject(shared).segments.find((c: any) => c.id === '2')!.gain).toBe(0.6);
+      expect(shared.states.some((s: any) => s.project.segments.find((c: any) => c.id === '1')?.gain === 0.9)).toBe(
+        true,
+      );
+      // And the next cycle has nothing left to send.
+      expect((await invoke('autoSync', [source, endpoint, '', false, false])).action).toBe('none');
+      expect(app.sync.versions.head(ep.id)).toBe(head);
+    }),
+  20000,
+);
+test(
   'restoring again and again keeps ten restore points, and their files, per episode',
   async () =>
     fixture(async ({app, ep, source, p, doc, snapshot, seed, invoke, endpoint, m}: any) => {
