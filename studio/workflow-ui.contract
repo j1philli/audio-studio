@@ -111,6 +111,8 @@ shape TransportFacts
   activeDuration: number
   baseReady: bool
   markReady: bool
+  // A mark's note is on its way and will take the caret (members-mark.contract).
+  markLanding: bool
   textEditing: bool
   controlFocused: bool
   keyboardUp: bool
@@ -164,7 +166,8 @@ component RouteFooter
   derive shortPlayer = viewport.height > 0 and viewport.height < 600
   derive label = mode == "preview" ? transport.auditionLabel : (not paused and transport.speaker != "" ? transport.speaker : transport.episode)
   derive progress = `${floor(min(1, max(0, at / duration)) * 1000) / 10}%`
-  derive playKeys = not active or transport.textEditing ? "" : (transport.controlFocused ? "Meta+Shift+Space" : "Space Meta+Shift+Space")
+  // A bare Space also waits while a mark's note is on its way: it is the first word's space, not Play.
+  derive playKeys = not active or transport.textEditing ? "" : (transport.controlFocused or transport.markLanding ? "Meta+Shift+Space" : "Space Meta+Shift+Space")
   // A bare F, like a bare Space, only while no control holds the focus: a shortcut takes its key before a
   // field does, so in any text field (not only the `edit-` ones textEditing knows) F stays a letter.
   derive markKeys = not active or transport.textEditing ? "" : (transport.controlFocused ? "Meta+Shift+f" : "Meta+Shift+f f")
@@ -191,7 +194,7 @@ component RouteFooter
     else if k == " "
       preventDefault()
       transportToggle()
-    else if k == "f" and not (e.shiftKey or e.metaKey or e.ctrlKey or e.altKey) and mode == "full" and transport.markReady
+    else if (k == "f" or k == "F") and not (e.shiftKey or e.metaKey or e.ctrlKey or e.altKey or e.repeat) and mode == "full" and transport.markReady
       preventDefault()
       transportMark("fix")
   view

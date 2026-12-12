@@ -92,6 +92,9 @@ component Studio
   action fieldEntered(e: FocusEvent)
     controlFocused = true
     textEditing = e.target.startsWith("edit-")
+    // Focus the person moved while a mark's note was on its way stays where they put it.
+    if e.target != "edit-marker-comment"
+      markFocusWanted = false
   action fieldDeparted(e: FocusEvent)
     if serviceAddress(endpoint) != endpoint
       endpoint = serviceAddress(endpoint)
@@ -382,7 +385,7 @@ component Studio
   members "./members-takes.contract"
   members "./members-pairing.contract"
   provide
-    transport = TransportFacts(source=project.src, show=owner, documentReady=documentReady, available=(project.src != ""), episode=project.episode, speaker=listeningSpeaker, auditionActive=auditionActive, auditionLabel=auditionLabel, previewOwner=previewOwner, previewError=previewError, paused=paused, activePaused=activePaused, at=at, parkedAt=parkedAt, activeAt=activeAt, duration=project.duration, activeDuration=activeDuration, baseReady=(project.src != "" and not (pending(saved) or autoBusy) and not pending(auditionPlanned) and not pending(previewParked)), markReady=(mixReady and not auditionActive and not pending(auditionPlanned) and not pending(previewParked) and not pending(gainPreview) and not (pending(saved) or autoBusy) and current(episodeStatus) and episodeStatus.ok), textEditing=textEditing, controlFocused=controlFocused, keyboardUp=(viewport.keyboardHeight > 0), keyboardPlay=keyboardPlaybackAllowed, expanded=transportExpanded, error=transportError, notice=(pending(previewParked) or pending(auditionPlanned) ? "Preparing preview…" : (auditionActive ? "" : noteNotice)), repairReady=(documentReady and not pending(mediaRepaired)), repairBusy=pending(mediaRepaired), importFailure=(importError != "" and transportError == importError), scrubAt=scrubAt)
+    transport = TransportFacts(source=project.src, show=owner, documentReady=documentReady, available=(project.src != ""), episode=project.episode, speaker=listeningSpeaker, auditionActive=auditionActive, auditionLabel=auditionLabel, previewOwner=previewOwner, previewError=previewError, paused=paused, activePaused=activePaused, at=at, parkedAt=parkedAt, activeAt=activeAt, duration=project.duration, activeDuration=activeDuration, baseReady=(project.src != "" and not (pending(saved) or autoBusy) and not pending(auditionPlanned) and not pending(previewParked)), markReady=markReady, markLanding=markFocusWanted, textEditing=textEditing, controlFocused=controlFocused, keyboardUp=(viewport.keyboardHeight > 0), keyboardPlay=keyboardPlaybackAllowed, expanded=transportExpanded, error=transportError, notice=(pending(previewParked) or pending(auditionPlanned) ? "Preparing preview…" : (auditionActive ? "" : noteNotice)), repairReady=(documentReady and not pending(mediaRepaired)), repairBusy=pending(mediaRepaired), importFailure=(importError != "" and transportError == importError), scrubAt=scrubAt)
     transportToggle = toggle
     transportScrub = scrub
     transportSeek = seek

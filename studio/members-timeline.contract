@@ -104,9 +104,14 @@ members Studio
       transportTicket = transportTicket + 1
   action endSelect
     scrubbing = false
-  action timelineKey(k: string)
+  action timelineKey(k: string, e: KeyboardEvent)
     if k == " " or k == "Space"
       toggle()
+      preventDefault()
+    // The focused timeline holds the focus, so the bare F shortcut is off; F marks here as on the scrubber
+    // ("F" without Shift is Caps Lock's).
+    if (k == "f" or k == "F") and not (e.shiftKey or e.metaKey or e.ctrlKey or e.altKey or e.repeat) and markReady
+      addReview("fix")
       preventDefault()
     if k == "ArrowLeft"
       seek(at - 0.1)
@@ -149,14 +154,17 @@ members Studio
     seekTarget = start
     seekRequest = seekRequest + 1
     selectionOnly = false
+  // Until a mark's note has landed and taken the caret no other mark starts: a second F would take it from the first.
+  derive markReady = mixReady and not auditionActive and not pending(auditionPlanned) and not pending(previewParked) and not pending(gainPreview) and not (pending(saved) or autoBusy) and not markingNote and not markFocusWanted and current(episodeStatus) and episodeStatus.ok
   action addReview(kind: string)
-    markAt(kind, at, not paused)
-    markFocusWanted = viewport.hover == "hover"
+    markAt(kind, at, not paused, viewport.hover == "hover")
   // Mark at `t`, heard while playing or not: the transport's Mark, and a Live Activity's Fix link.
-  action markAt(kind: string, t: number, playing: bool)
+  // `write`: the note is written at once (a pointer device's transport mark), so it takes the caret, and a mark
+  // made while playing in a section with no composer (Produce, Agents) opens Review too; playback carries on.
+  action markAt(kind: string, t: number, playing: bool, write: bool)
     send saved = captureNote(project.src, project.revision, t, rangeStart, rangeEnd, kind, playing, reviewRange, soloForProject, focusedClip)
     markingNote = true
-    markFocusWanted = false
+    markFocusWanted = write
     noteIntent = kind
     noteWasPlaying = playing
     noteWasRange = reviewRange
@@ -164,7 +172,7 @@ members Studio
     markerSelected = ""
     markComposerSource = project.src
     markComposerFloor = sum(sortBy(workspace.markers.map(m => markerNumber(m.id)), n => n).slice(-1))
-    if not playing and not markComposerRoute(top(nav).name)
+    if (write or not playing) and not markComposerRoute(top(nav).name)
       openSection(path("review", owner, project.src))
   action pickMarker(id: string, start: number, end: number)
     let nextTicket = transportTicket + 1

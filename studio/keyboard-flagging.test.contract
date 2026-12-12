@@ -14,22 +14,22 @@ test "F flags with the caret in the note, Shift+Return files it, then Space play
   expect state textEditing == true
   type "marker-comment" "Too loud"
   type "marker-comment" key "Shift+Enter"
-  clock +600
-  clock data
   clock settle
   expect tree missing "mark-composer"
   expect state textEditing == false
   expect state controlFocused == false
-  expect state workspace.markers.length == 1
-  expect state workspace.markers.0 .kind == "fix"
-  expect state workspace.markers.0 .comment == "Too loud"
   type "root" key "Space"
   clock data
   expect state paused == false
   type "root" key "Space"
   clock data
   expect state paused == true
+  clock +600
+  clock data
+  clock settle
   expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .kind == "fix"
+  expect state workspace.markers.0 .comment == "Too loud"
   expect no failures
 
 test "a click on the flag puts the caret in the note; Return keeps writing and Escape hands Space back" on macos
@@ -53,6 +53,7 @@ test "a click on the flag puts the caret in the note; Return keeps writing and E
   clock data
   clock settle
   expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .comment == "First line\nf "
   expect state paused == true
   type "marker-comment" key "Escape"
   clock +600
@@ -101,14 +102,84 @@ test "F is a letter in the script search, and flags from the scrubber" on macos
   type "score-query" key "f"
   clock data
   clock settle
+  expect focused "score-query"
+  expect state scoreQuery == "f"
   expect tree missing "mark-composer"
   expect state workspace.markers.length == 0
   type "score-query" ""
   clock settle
+  type "playback-scrubber" key "ArrowRight"
+  clock data
+  expect focused "playback-scrubber"
+  expect state controlFocused == true
   type "playback-scrubber" key "f"
   clock data
   clock settle
   expect tree has "mark-composer"
   expect focused "marker-comment"
   expect state workspace.markers.length == 1
+  expect no failures
+
+test "F while playing in Produce opens Review with the caret in the note, and playback carries on" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "section-produce"
+  clock data
+  clock settle
+  type "root" key "Space"
+  clock data
+  expect state paused == false
+  type "root" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state paused == false
+  expect state workspace.markers.length == 1
+  expect no failures
+
+test "F on the focused timeline flags" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  type "timeline" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state workspace.markers.length == 1
+  expect no failures
+
+test "a field chosen while the note is on its way keeps the caret" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  type "root" key "f"
+  type "score-query" "Eli"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "score-query"
+  expect state scoreQuery == "Eli"
+  expect state workspace.markers.length == 1
+  expect no failures
+
+test "a phone's tap on the flag leaves the keyboard down" on ios
+  size 402x874
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect state markFocusWanted == false
+  expect state textEditing == false
   expect no failures

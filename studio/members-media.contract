@@ -112,7 +112,7 @@ members Studio
     fixSource = ""
     paused = true
     seek(t)
-    markAt("fix", t, wasPlaying)
+    markAt("fix", t, wasPlaying, false)
   // A Fix link whose episode never became ready (a missing download, a refusal) is dropped,
   // so a later visit to that episode does not open a composer nobody asked for.
   task expireFix when fixSource != "" key=fixRequest
