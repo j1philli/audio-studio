@@ -840,3 +840,34 @@ test('edited loop pieces cannot silently flatten different gains or fill holes',
     expect(() => musicBed(project, {clip: pieces[0].id})).toThrow('separate piece edits');
   }
 });
+
+test('minimum-length loop regions cover the whole cue with editable pieces and valid crossfades', () => {
+  const track = app.creative.music.record(SERENADE)!;
+  for (const [seconds, region] of [
+    [2, 0.050001],
+    [2, 0.05],
+    [0.051, 0.05],
+    [0.099, 0.05],
+    [0.1, 0.05],
+    [0.100002, 0.050001],
+    [2.05, 0.067],
+    [2.001, 0.115],
+  ]) {
+    const one = {...music(main.project)[0], start: 0, end: seconds, sourceEnd: seconds, mix: {fadeIn: 0, fadeOut: 0}};
+    const {project} = replaceMusic({...main.project, segments: [one]}, [one], track, track.duration - region, 1);
+    const pieces = music(project);
+    expect(span(pieces)).toEqual({start: 0, end: seconds});
+    for (const [i, piece] of pieces.entries()) {
+      expect(piece.sourceEnd - piece.sourceStart).toBeGreaterThanOrEqual(0.05);
+      expect(piece.sourceEnd).toBeLessThanOrEqual(track.duration);
+      expect(piece.end - piece.start).toBeCloseTo(piece.sourceEnd - piece.sourceStart, 9);
+      expect(clipMix.safeParse(piece.mix).success).toBe(true);
+      if (i) {
+        const overlap = pieces[i - 1].end - piece.start;
+        expect(overlap).toBeGreaterThan(1e-9);
+        expect(overlap).toBeCloseTo(piece.mix!.splice!.in, 9);
+        expect(overlap).toBeCloseTo(pieces[i - 1].mix!.splice!.out, 9);
+      }
+    }
+  }
+});

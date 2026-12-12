@@ -78,31 +78,51 @@ export function musicBed(project: Project, target: {clip?: string; at?: number; 
   return bed;
 }
 
+const MIN_PIECE = 0.05;
+
+function placement(project: Project, start: number, seconds: number, available: number) {
+  if (seconds <= available + 1e-9) return {seam: 0, offsets: [{offset: 0}]};
+  // Leave room for both fades even when a gap moves a join earlier.
+  const seam = Math.min(loopCrossfade(available), (available * (1 - CUE_MUSIC_DEFAULTS.seamWindowShare)) / 2);
+  if (seam < MIN_PIECE) {
+    // The usual trimmed tail can be shorter than the editor allows. Space full plays evenly
+    // from the first to the last start, with no more than half a play overlapping on either side
+    // of a middle piece. Two plays alone can overlap for longer.
+    const distance = seconds - available,
+      joins = Math.min(
+        Math.ceil(distance / (available - seam)),
+        Math.max(1, Math.floor((2 * distance + 1e-9) / available)),
+      ),
+      step = distance / joins;
+    return {seam: available - step, offsets: Array.from({length: joins + 1}, (_, i) => ({offset: i * step}))};
+  }
+  const offsets = seamPlan(
+    seconds,
+    available,
+    seam,
+    mergedSpeech(project).map(v => [v.start - start, v.end - start]),
+    (project.markers ?? []).filter(m => m.kind === 'gap').map(m => [m.at - start, m.at - start + (m.gap ?? 0)]),
+  );
+  return {seam, offsets};
+}
+
 /** Replace only this placement. Keep the original envelope clock even for a trimmed or split clip. */
 export function replaceMusic(project: Project, bed: Segment[], track: Track, trackStart: number, gain: number) {
   const first = bed[0],
     start = first.start,
     end = bed.at(-1)!.end,
     seconds = end - start,
-    available = loopRegion({inPoint: trackStart}, track).end - trackStart;
-  if (available < 0.05)
+    sourceLimit = loopRegion({inPoint: trackStart}, track).end,
+    // Subtracting the requested last 50 ms can leave e.g. 0.04999999999999982 seconds.
+    sourceStart = sourceLimit - trackStart < MIN_PIECE ? Math.max(0, trackStart - 1e-12) : trackStart,
+    available = sourceLimit - sourceStart;
+  if (available < MIN_PIECE)
     throw new Invalid('Leave at least 0.05 seconds of track after trackStart.', {code: 'invalid_track_start'});
   const capacity = MAX_CLIPS - project.segments.length + bed.length;
   const tooMany = () =>
     new Invalid('This track would exceed the episode clip limit. Choose a longer region.', {code: 'too_many_clips'});
   if (seconds > capacity * available + 1e-9) throw tooMany();
-  // Leave room for both fades even when a gap moves a join earlier.
-  const seam = Math.min(loopCrossfade(available), (available * (1 - CUE_MUSIC_DEFAULTS.seamWindowShare)) / 2),
-    offsets =
-      seconds <= available + 1e-9
-        ? [{offset: 0}]
-        : seamPlan(
-            seconds,
-            available,
-            seam,
-            mergedSpeech(project).map(v => [v.start - start, v.end - start]),
-            (project.markers ?? []).filter(m => m.kind === 'gap').map(m => [m.at - start, m.at - start + (m.gap ?? 0)]),
-          );
+  const {seam, offsets} = placement(project, start, seconds, available);
   if (offsets.length > capacity) throw tooMany();
   const looped = offsets.length > 1,
     origin = first.mix?.clock?.offset ?? 0,
@@ -119,8 +139,8 @@ export function replaceMusic(project: Project, bed: Segment[], track: Track, tra
       gain,
       start: start + offset,
       end: next ? start + stop : end,
-      sourceStart: trackStart,
-      sourceEnd: trackStart + (stop - offset),
+      sourceStart,
+      sourceEnd: stop - offset >= available - 1e-9 ? sourceLimit : sourceStart + (stop - offset),
       mix: {
         ...envelope(first),
         ...(keepClock ? {clock: {offset: origin + offset, span}} : {}),
