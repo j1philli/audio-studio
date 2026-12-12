@@ -422,6 +422,10 @@ shape Navigation
   // DEV-43: the open episode's id when it is archived (else ""), and its archived line.
   openArchived: string
   openArchivedNote: string
+  // Archive prune: the episodes the service archived or deleted (`episode:<id>`), which this device keeps no copy of
+  // and never opens by route; `pruneKey` changes whenever they do.
+  pruned: string[]
+  pruneKey: string
 
 shape NavigationShow
   id: string
@@ -1188,6 +1192,32 @@ shape LibraryPull
   ok: bool
   error: string
   changed: number
+
+// Archive prune (studio/episode-prune.ts). `closed`: the open episode's title when it closed (and `closedKind`,
+// archived or deleted); `waiting`: archived copies kept until their work is shared; `choice`: kept until the person
+// compares; `sweep`: files are left for the background sweep.
+shape EpisodeTidy
+  ok: bool
+  error: string
+  closed: string
+  closedKind: string
+  pruned: number
+  waiting: number
+  choice: number
+  sweep: bool
+
+shape ArchivedShare
+  ok: bool
+  error: string
+  shared: number
+
+// `left`: ledger entries still waiting (-1 when the sweep failed).
+shape PruneSweep
+  ok: bool
+  error: string
+  removed: number
+  bytes: number
+  left: number
 
 // The live feed (studio/live.ts, members-live.contract): `n` is a topic's change counter on this device; `resets`
 // counts "re-pull everything shown" (a first connection, a reset, another service). `status`: open, down,

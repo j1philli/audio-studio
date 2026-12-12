@@ -1,0 +1,117 @@
+// Archive prune (docs/archive-prune/PLAN.md, episode-prune.ts): archived or deleted episodes leave this device; the open one closes and the Library says why.
+use EpisodeTidy, ArchivedShare, PruneSweep from "./shapes.contract"
+
+members Studio
+  mutation episodesTidied as shape EpisodeTidy queue then afterEpisodesTidied
+  mutation archivedShared as shape ArchivedShare then afterArchivedShared
+  mutation prunedSwept as shape PruneSweep then afterPrunedSwept
+  // The episode opened from an Archived list (or a search row of an archived one): kept open until left.
+  state archivedOpen = ""
+  state archivedOpenLanded = false
+  // Launch restores the last place only after the first tidy (or 10 s without an answer), so it never reopens a pruned one.
+  state launchTidied = false
+  state tidyDone = ""
+  state tidyWaiting = 0
+  state sweepOwed = false
+  state pruneNotice = ""
+  state pruneLanding = false
+  derive tidyKey = `${endpoint}|${project.src}|${archivedOpen}|${navigation.pruneKey}`
+  derive tidyReady = current(navigation) and project.src != ""
+  task tidyOnChange when tidyReady and tidyKey != tidyDone key=tidyKey
+    after(300, runTidy)
+  // A tidy put off (a comment or an edit still saving, another tidy running) runs once that lands.
+  task retryPutOffTidy when tidyReady and tidyKey != tidyDone
+    every(1000, runTidy)
+  // An archived copy waiting on its share (autosync for the open one, a background share for a saved one), or a
+  // tidy that failed.
+  task retryTidy when tidyReady and tidyWaiting > 0
+    every(30000, runTidy)
+  task launchTidyFallback when not launchTidied
+    after(10000, markLaunchTidied)
+  action markLaunchTidied
+    launchTidied = true
+  action runTidy
+    // A comment still saving, or an edit not yet written, goes first: the tidy runs again when it lands.
+    if not pending(episodesTidied) and unsavedKey == "" and not pending(commentSaved) and not (pending(saved) or autoBusy)
+      tidyDone = tidyKey
+      send episodesTidied = tidyEpisodes(endpoint, archivedOpen)
+  action afterEpisodesTidied
+    launchTidied = true
+    match episodesTidied
+      case some(r)
+        tidyWaiting = r.ok ? r.waiting : r.waiting + 1
+        if r.pruned > 0 or r.closed != ""
+          refresh production
+          refresh navigation
+          refresh project
+          refresh workspace
+        if r.sweep
+          sweepOwed = true
+        if r.waiting > 0 and serviceLinked and not pending(archivedShared)
+          send archivedShared = shareArchived(endpoint, token, clientStamp)
+        if r.closed != ""
+          pruneNotice = r.closedKind == "deleted" ? `“${r.closed}” was deleted, so it was removed from this device.` : `“${r.closed}” was archived, so it was removed from this device. Open it from its show’s Archived list to listen again.`
+          nav = go(nav, path("shows"))
+          pruneLanding = true
+      case none
+  task landPrune when pruneLanding and not pending(project) and not pending(workspace)
+    after(1, landPrune)
+  action landPrune
+    pruneLanding = false
+    playbackReset = playbackReset + 1
+    paused = true
+    transportTicket = transportTicket + 1
+    previewPlaying = false
+    previewId = ""
+  task clearPruneNotice when pruneNotice != "" key=pruneNotice
+    after(30000, dismissPruneNotice)
+  action dismissPruneNotice
+    pruneNotice = ""
+  action afterArchivedShared
+    match archivedShared
+      case some(r)
+        if r.shared > 0
+          runTidy()
+      case none
+  // The sweep removes files a minute after a delist, then every 10 minutes while anything is left.
+  task sweepSoon when sweepOwed and launchTidied key=sweepOwed
+    after(60000, runSweep)
+  task sweepLater when sweepOwed and launchTidied
+    every(600000, runSweep)
+  action runSweep
+    if not pending(prunedSwept)
+      send prunedSwept = sweepPruned(endpoint, token)
+  action afterPrunedSwept
+    match prunedSwept
+      case some(r)
+        if r.ok and r.left == 0
+          sweepOwed = false
+      case none
+  // An archived episode chosen from its Archived list (or search) opens as usual and is kept while open.
+  action chooseArchived(kind: string, show: string, source: string, draft: string, episode: string)
+    archivedOpen = source
+    archivedOpenLanded = false
+    chooseCatalog(kind, show, source, draft, episode)
+  // Any open the person asks for (a job's or a receipt's Open, an episode row) keeps an archived episode open too.
+  action markChosen(source: string)
+    if navigation.pruned.filter(s => s == source).length > 0
+      archivedOpen = source
+      archivedOpenLanded = false
+  // A Library search row: an archived episode found there is kept open like one chosen from its Archived list.
+  action chooseFound(kind: string, show: string, source: string, draft: string, episode: string)
+    if source != "" and navigation.pruned.filter(s => s == source).length > 0
+      chooseArchived(kind, show, source, draft, episode)
+    else
+      chooseCatalog(kind, show, source, draft, episode)
+  task noteArchivedOpen when archivedOpen != "" and project.src == archivedOpen and not archivedOpenLanded
+    after(1, noteArchivedOpenLanded)
+  action noteArchivedOpenLanded
+    archivedOpenLanded = true
+  task leaveArchivedOpen when archivedOpenLanded and project.src != archivedOpen
+    after(1, leaveArchivedOpen)
+  action leaveArchivedOpen
+    archivedOpen = ""
+    archivedOpenLanded = false
+  // A route to a pruned episode (back history, a stale link) never reopens it, unless it is the one being opened
+  // from Archived.
+  derive routePruned = top(nav).params.source != "" and top(nav).params.source != archivedOpen and navigation.pruned.filter(s => s == top(nav).params.source).length > 0

@@ -31,6 +31,7 @@ import {
   writeComparison,
 } from './sync-workbench';
 import {canonicalReview} from './sync-review';
+import {deliveryIndex, noteContent, noteDeliveries, noteStatus, type Marker} from './review';
 import {activationReply, beginActivation, completeActivation} from './app-activation';
 import {readSnapshotPair, selectedSync, syncPair} from './app-sync';
 import {syncHttp, holdServiceCredential} from './app-service';
@@ -68,6 +69,47 @@ import {
   type EditOutcome,
 } from './sync-edits';
 import {gate} from './gates';
+/**
+ * Adopt cloud's notes: the cloud's review, with every note this device has not delivered as it stands here (written
+ * here and never sent, edited or deleted here since it was sent) taking its place in it. Josh (2026-12-11): local work
+ * reaches the service even when Adopt cloud is chosen; the notes channel delivers these (the receipts this device
+ * holds come along, so an edit or a deletion is delivered as one, by its entity).
+ */
+export function withUnsentNotes(cloud: Review, local: Review): Review {
+  const index = deliveryIndex(local),
+    mine = local.markers.filter(m => {
+      if (noteStatus(local, m, index) === 'Sent') return false;
+      // A note written and deleted here before it was ever sent has nothing to deliver.
+      return !m.deleted || noteDeliveries(local, m, index).length > 0;
+    });
+  if (!mine.length) return cloud;
+  const byEntity = new Map(mine.filter(m => m.entityId).map(m => [m.entityId!, m])),
+    ids = new Set<string>(),
+    markers: Marker[] = [];
+  for (const m of cloud.markers) {
+    const here = m.entityId ? byEntity.get(m.entityId) : undefined;
+    if (here) byEntity.delete(m.entityId!);
+    // The local note keeps the cloud's id for its place; its content is this device's.
+    const next = here && noteContent(here) !== noteContent(m) ? {...here, id: m.id} : m;
+    ids.add(next.id);
+    markers.push(next);
+  }
+  let free = Math.max(0, ...cloud.markers.map(m => Number(m.id) || 0)) + 1;
+  for (const m of mine) {
+    if (m.entityId && !byEntity.has(m.entityId)) continue;
+    if (ids.has(m.id)) {
+      while (ids.has(String(free))) free++;
+      markers.push({...m, id: String(free)});
+      ids.add(String(free++));
+    } else {
+      markers.push(m);
+      ids.add(m.id);
+    }
+  }
+  const receipts = new Map((cloud.receipts ?? []).map(r => [r.id, r]));
+  for (const r of local.receipts ?? []) if (!receipts.has(r.id)) receipts.set(r.id, r);
+  return {...cloud, markers, receipts: [...receipts.values()]};
+}
 function mergeAncestry(
   state: {base: string | null; mergeParents?: string[]},
   version: string,
@@ -489,7 +531,13 @@ export const syncSources = {
             if (kind === 'adopt-merge' && !comparison.ready)
               throw new Error('Choose an answer for every conflict first.');
             const incoming = kind === 'adopt-cloud' ? comparison.remote.project : comparison.timeline!.project,
-              notes = kind === 'adopt-cloud' ? comparison.remote.snapshot.review : comparison.notes!.review;
+              // Josh (2026-12-11): adopting the cloud never loses local work on the service. The timeline's local
+              // states stay in history (importBranchHistoryAsync) and go up with the next share; notes not yet sent
+              // stay too, and the notes channel delivers them.
+              notes =
+                kind === 'adopt-cloud'
+                  ? withUnsentNotes(comparison.remote.snapshot.review, review)
+                  : comparison.notes!.review;
             const imported = await importBranchHistoryAsync(
               document,
               comparison.remote.document,

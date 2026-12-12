@@ -24,6 +24,7 @@ import {api, holdServiceCredential, saveProviderAvailability, syncHttp} from './
 import {downloadAudioFiles} from './sync-client';
 import {cacheMusicImport} from './music';
 import {serviceBase} from './service-url';
+import {ledgerDeletedCopies} from './episode-prune';
 import {downloadRecordings, recordingId} from './recording-download';
 import {z} from 'zod';
 import {navigationLibrary, ownerOf, remoteOwner} from './navigation';
@@ -169,7 +170,7 @@ export const productionSources = {
         api(endpoint, '/v1/providers', token, store),
       ]);
       await saveProviderAvailability(storage, providers);
-      return changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen));
+      return changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen, endpoint));
     } catch (e) {
       return refuse(e);
     }
@@ -186,9 +187,9 @@ export const productionSources = {
         api(endpoint, '/v1/library', token, store),
         api(endpoint, '/v1/status', token, store),
       ]);
-      const next = mergeCloudLibrary(before, remote, status, seen);
+      const next = mergeCloudLibrary(before, remote, status, seen, endpoint);
       if (sameCloudLibrary(before, next)) return {ok: true, error: '', changed: 0};
-      const changed = await changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen));
+      const changed = await changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen, endpoint));
       return {...changed, changed: changed.ok ? 1 : 0};
     } catch (e) {
       return {...refuse(e), changed: 0};
@@ -218,12 +219,20 @@ export const productionSources = {
         const opened = await activateDocument(storage, DEMO_SOURCE, openDocument());
         if (!opened?.ok) throw new Error(opened?.error || 'The episode could not be closed. Try again.');
       }
-      const removed = (await readLibrary(storage)).sessions.filter(s => s.showId === show).map(s => s.path);
+      const removed = (await readLibrary(storage)).sessions.filter(s => s.showId === show);
       const changed = await changeLibrary(storage, stamp, l => {
         const next = deleteLocalShow(l, show);
         return sampleGoes ? {...next, sampleRemoved: true} : next;
       });
-      if (changed.ok) for (const path of removed) await storage.fs.rm(path).catch(() => {});
+      // Archive prune: the sweep removes the copies and the recordings only they name (episode-prune.ts). A copy
+      // that is not a cloud episode (the sample, a local session) goes at once, as before.
+      if (changed.ok) {
+        await ledgerDeletedCopies(
+          storage,
+          removed.filter(s => s.src.startsWith('episode:')),
+        );
+        for (const s of removed) if (!s.src.startsWith('episode:')) await storage.fs.rm(s.path).catch(() => {});
+      }
       return changed;
     } catch (e) {
       return refuse(e);
@@ -246,13 +255,15 @@ export const productionSources = {
         const opened = await activateDocument(storage, DEMO_SOURCE, openDocument());
         if (!opened?.ok) throw new Error(opened?.error || 'The episode could not be closed. Try again.');
       }
-      const removed = (await readLibrary(storage)).sessions.filter(s => s.src === source).map(s => s.path);
+      const removed = (await readLibrary(storage)).sessions.filter(s => s.src === source);
       const changed = await changeLibrary(storage, stamp, l => ({
         ...l,
         episodes: l.episodes.filter(e => e.id !== id),
         sessions: l.sessions.filter(s => s.src !== source),
       }));
-      if (changed.ok) for (const path of removed) await storage.fs.rm(path).catch(() => {});
+      // Archive prune: the sweep removes the copy and the recordings only it names; its notes and sync state go
+      // with the next tidy, once the service lists it as deleted (episode-prune.ts).
+      if (changed.ok) await ledgerDeletedCopies(storage, removed);
       return changed;
     } catch (e) {
       return refuse(e);
@@ -624,9 +635,12 @@ export const productionSources = {
 } satisfies Partial<Sources>;
 
 /** The service's library and status merged into this device's (refreshProduction, pullLibrary). */
-function mergeCloudLibrary(l: Library, remote: any, status: any, seen: number): Library {
+function mergeCloudLibrary(l: Library, remote: any, status: any, seen: number, endpoint: string): Library {
   return {
     ...l,
+    // Archive prune: whose library this is, and the episodes it says were deleted (an older service sends none).
+    service: serviceBase(endpoint),
+    deleted: Array.isArray(remote.deleted) ? remote.deleted.filter((id: unknown) => typeof id === 'string') : undefined,
     // DEV-43: set on every refresh, so a service rolled back to one without archiving clears it.
     archiving: remote.archiving === true,
     liveEditing: remote.liveEditing === true,
@@ -649,6 +663,16 @@ function mergeCloudLibrary(l: Library, remote: any, status: any, seen: number): 
 /** Whether a pull changed nothing this device shows from the service. */
 function sameCloudLibrary(a: Library, b: Library) {
   const view = (l: Library) =>
-    JSON.stringify([l.archiving, l.liveEditing, l.cloudShows, l.episodes, l.remoteOwners, l.connected, l.remaining]);
+    JSON.stringify([
+      l.archiving,
+      l.liveEditing,
+      l.cloudShows,
+      l.episodes,
+      l.remoteOwners,
+      l.connected,
+      l.remaining,
+      l.service,
+      l.deleted,
+    ]);
   return view(a) === view(b);
 }

@@ -85,7 +85,7 @@ members Studio
       liveBuffered = r.buffered
       livePeak = r.peak
       liveClipped = r.clipped
-  task restorePlace when listeningState.source == project.src and workspace.source == project.src and workspace.clips.length > 0 and project.src != "" key=project.src
+  task restorePlace when launchTidied and listeningState.source == project.src and workspace.source == project.src and workspace.clips.length > 0 and project.src != "" key=project.src
     after(1, restoreListeningPlace)
   action restoreListeningPlace
     let destination = top(nav)

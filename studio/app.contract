@@ -109,6 +109,7 @@ component Studio
   state routeBeforeSource = ""
   members "./members-library.contract"
   members "./members-cleanup.contract"
+  members "./members-prune.contract"
   state bootstrapped = false
   state locating = false
   state scoreKey = "intro"
@@ -134,7 +135,8 @@ component Studio
   state scriptPickerShow = ""
   state scriptPickerDraft = ""
   derive focusedClip = clipIdentity(top(nav).params.source, top(nav).params.show, top(nav).params.clip, project.src, owner, selected)
-  task bootstrap when not bootstrapped and listeningLoadedSource == project.src and project.src != ""
+  // Archive prune: launch waits for the first tidy (members-prune.contract), so it never lands in a pruned episode.
+  task bootstrap when not bootstrapped and launchTidied and listeningLoadedSource == project.src and project.src != ""
     after(1, bootstrap)
   action bootstrap
     if not bootstrapped
@@ -142,6 +144,12 @@ component Studio
   task hydrateRoute when top(nav).params.source != "" and (top(nav).params.source != project.src or top(nav).params.show != owner) key=top(nav).url
     after(1, hydrateRoute)
   action hydrateRoute
+    // Archive prune: a route to an archived or deleted episode goes to the Library instead (members-prune.contract).
+    if routePruned
+      nav = go(nav, path("shows"))
+    else
+      openRoute()
+  action openRoute
     let intent = activationIntent + 1
     activationIntent = intent
     refresh episodeStatus
@@ -195,6 +203,7 @@ component Studio
   action openArchived(id: string)
     visit(path("archived", id))
   action chooseEpisode(show: string, source: string, cached: bool)
+    markChosen(source)
     if cached
       browseEpisode(show, source)
     else
@@ -305,7 +314,8 @@ component Studio
     else
       nav = replace(go(nav, shellURL), url)
   action restoreLaunchPlace
-    if stack(nav).length == 1 and top(nav).name == "shows" and listeningState.location != ""
+    // Archive prune: not when launch just closed a pruned episode, nor into one.
+    if stack(nav).length == 1 and top(nav).name == "shows" and listeningState.location != "" and pruneNotice == "" and navigation.pruned.filter(s => listeningState.location.includes(s.slice(8))).length == 0
       follow(listeningState.location)
     else
       follow(top(nav).url)
@@ -463,6 +473,12 @@ component Studio
               EmptyState(symbol="symbol:search", title="No results", message=`Nothing in your library matches “${libraryQuery.trim()}”.`)
             else
               list id=routeControl(e.id, top(nav).id, "shows-list") flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" background-color="ground.page" refresh=pullLibraryNow refreshing=libraryPulling
+                if pruneNotice != ""
+                  section class=(hostCards ? HostCard : GroupedCard)
+                    row
+                      text pruneNotice role="status" flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "prune-notice")
+                      button press=dismissPruneNotice aria-label="Dismiss" min-width=44 min-height=44 testId=routeControl(e.id, top(nav).id, "prune-notice-dismiss")
+                        image "symbol:close"
                 if failed(project) or failed(listeningState) or failed(navigation)
                   section class=(hostCards ? HostCard : GroupedCard)
                     text "Your saved workspace couldn’t be opened. Your files are safe." role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "workspace-load-error")
@@ -497,7 +513,7 @@ component Studio
                       text "Episodes & drafts"
                     for item in navigation.items.filter(item => `${item.title} ${item.showName}`.toLowerCase().includes(libraryQuery.toLowerCase())) key=item.id
                       // Drafts are deleted from their show (swipe or long press): iOS cannot present the confirmation over the active system search here.
-                      EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=`${item.title} · ${item.showName}`, showId=item.showId, status=(item.archived ? item.archivedNote : item.status), draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                      EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=`${item.title} · ${item.showName}`, showId=item.showId, status=(item.archived ? item.archivedNote : item.status), draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseFound)
                 if openedError != "" or draftDeleteError != ""
                   section class=(hostCards ? HostCard : GroupedCard)
                     if openedError != ""
@@ -634,13 +650,13 @@ component Studio
                 for item in navigation.items.filter(item => item.showId == e.params.show and item.archived) key=item.id
                   // Long press (right click) for Unarchive.
                   row contextmenu=aimEpisode(item.episodeId, item.title) contextPopover=routeControl(e.id, top(nav).id, "archived-row-menu") padding=0 testId=routeControl(e.id, top(nav).id, `archived-row-${item.episodeId}`)
-                    EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.archivedNote, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseCatalog)
+                    EpisodeLibraryRow(controlsActive=(e.id == top(nav).id), id=item.id, kind=item.kind, source=item.source, title=item.title, showId=item.showId, status=item.archivedNote, draftId=item.draftId, episodeId=item.episodeId, progress=item.progress, duration=item.duration, cached=item.cached, current=item.current, opens=openProgress.items.filter(o => o.id != "" and o.id == item.episodeId), choose=chooseArchived)
                 if navigation.items.filter(item => item.showId == e.params.show and item.archived).length == 0
                   text "No archived episodes." font="-exact-subheadline" color="-exact-secondary-label" testId=routeControl(e.id, top(nav).id, "archived-empty")
                 if episodeArchiveError != ""
                   text episodeArchiveError role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "archived-error")
                 footer
-                  text "Archived episodes stay on your service with all their audio and history, and you can open and play them. Nothing new can be generated for them, and agents can’t change them, until you unarchive."
+                  text "Archived episodes stay on your service with all their audio and history, and leave this device once its edits are shared. Open one to download and play it again; it leaves when you open another episode. Nothing new can be generated for them, and agents can’t change them, until you unarchive."
             column id=routeControl(e.id, top(nav).id, "archived-row-menu") popover="auto" role="menu" aria-label=deleteEpisodeTitle
               button press=unarchiveEpisode(deleteEpisodeAim) disabled=pending(episodeArchived) popovertarget=routeControl(e.id, top(nav).id, "archived-row-menu") popovertargetaction="hide" testId=routeControl(e.id, top(nav).id, "archived-menu-unarchive")
                 image "symbol:sf/tray.and.arrow.up"

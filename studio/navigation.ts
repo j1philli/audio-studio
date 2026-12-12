@@ -224,7 +224,16 @@ export function navigationIndex(project: Project, library: Library) {
     archiving: !!library.archiving,
     openArchived: open?.episodeId ?? '',
     openArchivedNote: open?.archivedNote ?? '',
+    ...prunedOf(library),
   };
+}
+/** Archive prune: the archived and deleted episodes (docs/archive-prune/PLAN.md), as the view guards routes with. */
+function prunedOf(library: Library) {
+  const archived = library.episodes.filter(e => e.archived === true).map(e => `episode:${e.id}`),
+    deleted = (library.deleted ?? []).map(id => `episode:${id}`),
+    pruned = [...new Set([...archived, ...deleted])].sort();
+  // Each kind on its own, so an archived episode deleted later is tidied again (deleted goes without proof).
+  return {pruned, pruneKey: `${library.service ?? ''}|${archived.sort().join(',')}|${deleted.sort().join(',')}`};
 }
 export const episodePath = (show: string, source: string) =>
   `/shows/${encodeURIComponent(show)}/episodes/${encodeURIComponent(source)}`;

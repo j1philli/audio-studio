@@ -82,6 +82,12 @@ export type Library = {
    */
   archiveSeq?: number;
   archiveEdits?: Record<string, number>;
+  /**
+   * Archive prune (docs/archive-prune/PLAN.md): the service (`serviceBase`) that sent the last library, and the
+   * episodes it says were deleted (absent from older services). A device prunes only on its paired service's word.
+   */
+  service?: string;
+  deleted?: string[];
   connected: boolean;
   remaining: number;
   sessions: Session[];

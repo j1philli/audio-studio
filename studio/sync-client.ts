@@ -722,7 +722,25 @@ const PART = 4 * 1024 * 1024;
  * native module's batch downloads (`http.direct`), the parts of every recording are fetched several at
  * a time and each recording is assembled once its parts are in; otherwise one part at a time.
  */
+const downloading = new WeakMap<object, number>();
+/** Recording downloads running now, per storage: the archive-prune sweep removes nothing while one runs. */
+export const downloadsInFlight = (storage: object) => downloading.get(storage) ?? 0;
 export async function downloadAudioFiles(
+  storage: Storage,
+  media: CloudSnapshot['media'],
+  http: SyncHttp,
+  native?: NativeModule | null,
+  progress?: DownloadProgress,
+  guard?: DownloadGuard,
+) {
+  downloading.set(storage, downloadsInFlight(storage) + 1);
+  try {
+    return await downloadAudioFilesNow(storage, media, http, native, progress, guard);
+  } finally {
+    downloading.set(storage, downloadsInFlight(storage) - 1);
+  }
+}
+async function downloadAudioFilesNow(
   storage: Storage,
   media: CloudSnapshot['media'],
   http: SyncHttp,

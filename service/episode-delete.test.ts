@@ -84,10 +84,12 @@ test('deleting an episode removes its copy here, open or kept', async () => {
     const listed = async () => (await phone.call('navigation', [])).items.map((i: {source: string}) => i.source);
     expect(await listed()).toContain('episode:' + kept);
 
-    // The kept copy goes from the list and its file is removed.
+    // The kept copy goes from the list at once; its file goes with the archive-prune sweep (episode-prune.ts), which
+    // first lists the recordings only it names.
     const before = new Set(phone.files.keys());
     expect(await phone.call('deleteCloudEpisode', [endpoint, TOKEN, kept, 'a'])).toMatchObject({ok: true});
     expect(await listed()).not.toContain('episode:' + kept);
+    expect(await phone.call('sweepPruned', [endpoint, TOKEN])).toMatchObject({ok: true});
     expect([...before].filter(p => !phone.files.has(p)).length).toBeGreaterThan(0);
 
     // The open episode closes; the sample opens in its place.

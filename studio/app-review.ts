@@ -3,6 +3,7 @@
 import type {Storage, Store as SecretStore} from './app.contract.d.ts';
 import {emptyReview, type Review} from './workspace';
 import {read, withNotes} from './app-document';
+import type {Project} from './model';
 import {assertSource} from './navigation';
 import {changeLibrary, readLibrary} from './production';
 import {
@@ -78,10 +79,11 @@ export async function changeReview(storage: Storage, source: string, change: (re
     await lock.unlock();
   }
 }
-export async function stageReview(storage: Storage, source: string, stamp: string) {
+export async function stageReview(storage: Storage, source: string, stamp: string, saved?: Project) {
   try {
     return await withNotes(storage, async () => {
-      const project = await read(storage);
+      // A saved copy (an episode not open here) sends its notes against its own timeline (archive prune).
+      const project = saved ?? (await read(storage));
       assertSource(project, source);
       if (!source.startsWith('episode:')) throw new Error('Open a generated episode before sending notes.');
       const initialized = await changeLibrary(storage, stamp, l => l);
@@ -229,6 +231,7 @@ export async function sendReviewPackage(
   token: string,
   store: SecretStore,
   id: string,
+  saved = false,
 ) {
   try {
     // Local failures cannot imply a request was sent.
@@ -237,7 +240,7 @@ export async function sendReviewPackage(
     let pending: NonNullable<Review['pending']> | undefined,
       previouslyUncertain = false;
     await withNotes(storage, async () => {
-      assertSource(await read(storage), source);
+      if (!saved) assertSource(await read(storage), source);
       await changeReview(storage, source, review => {
         if (!review.pending || review.pending.id !== id)
           throw new Error('This review package changed. Reopen its preflight before sending.');
@@ -267,7 +270,7 @@ export async function sendReviewPackage(
       if (rejected && /belongs to a different review package/.test(String(result.error))) {
         const fresh = `${String(sent.payload.clientId).slice(0, 90)}-review-${crypto.randomUUID()}`;
         await changeReview(storage, source, r => (r.pending?.id === id ? rekeyPackage(r, r.pending, fresh) : r));
-        return await sendReviewPackage(storage, source, endpoint, token, store, fresh);
+        return await sendReviewPackage(storage, source, endpoint, token, store, fresh, saved);
       }
       // A later rejection does not erase an earlier possibly committed attempt.
       if (rejected && !previouslyUncertain)
@@ -289,12 +292,13 @@ export async function resolveReviewPackage(
   token: string,
   store: SecretStore,
   id: string,
+  saved = false,
 ) {
   try {
     const connection = await reviewConnection(endpoint, token, store);
     let sent: NonNullable<Review['pending']> | undefined;
     await withNotes(storage, async () => {
-      assertSource(await read(storage), source);
+      if (!saved) assertSource(await read(storage), source);
       const review = await readReview(storage, source);
       if (!review.pending || review.pending.id !== id)
         throw new Error('This review package changed. Reopen its preflight.');
@@ -333,6 +337,7 @@ export async function deliverNotes(
   token: string,
   store: SecretStore,
   stamp: string,
+  saved?: Project,
 ) {
   if (!source.startsWith('episode:')) return {ok: true, error: ''};
   // At most: settle one earlier package, send one new one, and one more if the first was cut by its size limit.
@@ -341,10 +346,10 @@ export async function deliverNotes(
     let result: {ok: boolean; error: string};
     if (review.pending) {
       result = review.pending.attempted
-        ? await resolveReviewPackage(storage, source, endpoint, token, store, review.pending.id)
-        : await sendReviewPackage(storage, source, endpoint, token, store, review.pending.id);
+        ? await resolveReviewPackage(storage, source, endpoint, token, store, review.pending.id, !!saved)
+        : await sendReviewPackage(storage, source, endpoint, token, store, review.pending.id, !!saved);
     } else if (pendingCount(review) > 0) {
-      result = await stageReview(storage, source, stamp);
+      result = await stageReview(storage, source, stamp, saved);
     } else return {ok: true, error: ''};
     if (!result.ok) return result;
   }

@@ -699,3 +699,22 @@ test('review fixes: a repeated generate on an archived episode whose lines are a
     await t.close();
   }
 });
+
+test('archive prune: the library names deleted episodes, so each device drops its copy', async () => {
+  const t = setup();
+  try {
+    const a = await t.prepare('a'),
+      b = await t.prepare('b'),
+      c = await t.prepare('c');
+    expect((await t.http('/v1/library')).body.deleted).toEqual([]);
+    // An archive is not a delete: the episode stays listed (marked) and out of `deleted`.
+    expect((await t.http(`/v1/episodes/${c}/archive`, {})).status).toBe(200);
+    t.app.production.deleteEpisode(a, {actor: {owner: true}});
+    t.app.production.deleteEpisode(b, {actor: {owner: true}});
+    const library = (await t.http('/v1/library')).body;
+    expect(library.deleted.toSorted()).toEqual([a, b].toSorted());
+    expect(library.episodes.map((e: any) => [e.id, e.archived])).toEqual([[c, true]]);
+  } finally {
+    await t.close();
+  }
+});
