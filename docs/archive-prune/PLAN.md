@@ -215,7 +215,50 @@ Still open:
 - A failed open from Archived leaves the mark set until the next open. That only exempts that episode's routes from the Library redirect.
 - A comment typed in the instant between the tidy's guard and the close still loses its draft.
 - **Not built yet:**
+  - the copy for the delete dialog;
+  - an Archived-row "needs a choice" status (the tidy counts `choice`, but the row doesn't say it yet);
+  - `passage-controls-*` and `transcription-group-*`/`-binding-*` files: they are keyed by ids, not the source, and are left (small, no recordings).
+
+Fixed after the code reviews:
+- **Adopt cloud uploads the local states.** After an adoption, `mergeParents` names the adopted version. Autosync's "already the cloud's edit" shortcut used to mark that as shared, so the local states it kept in history never reached the service. `publicationOwed` now sends that publication (test: `sync-corrections.test.ts`, "archive prune: after Adopt cloud"). Until it is sent, the archived copy counts as unshared. A copy the service refused to merge, or one that conflicts, waits for a Compare (`choice`) instead of retrying every cycle.
+- **Adopt cloud keeps every undelivered note.** A note written here and never sent, edited here since sent, or deleted here since sent replaces the cloud's copy, along with this device's receipts. The notes channel then delivers it.
+- **Resuming a delist.** The ledger record keeps the saved copy's file signature. A delist resumes without proof only while the copy is not back: not open, no notes, and no saved copy other than the one it found. Otherwise the copy is proved again. A resume keeps the record's `base` and `media` and only adds missing entries. A takes shard already in the ledger no longer counts as a local copy.
+- **Gates.** The delist takes the episode's sync gate, then the project and review gates. The saved-copy row is removed under the project gate, and so is the legacy `sync-<hash>.json`. The session signature is taken before the document is read. The sweep re-checks, under the gates, whether an episode is back before scanning and removing each of its files.
+- **Back during the sweep.** An archived copy that is back waits in the ledger. It leaves the ledger once it is no longer archived. A copy's sync state alone doesn't count as back, since a cycle in flight can write it back. Only archived entries are checked this way, so a deleted episode's files always go.
+- **Recordings.** A recording more than one episode names keeps the strictest check: archived, then a cached take, then deleted. A recording is also kept while the files of an archived copy still waiting (its media unread) name it. Takes shards are read one by one, and one that vanished doesn't skip the rest. The shards are read again under the gates just before removal.
+- **Closing.** Closing checks under the project gate that the episode is still the open one. If the person opened another meanwhile, that one stays.
+- **Retries.** A tidy that was put off (a comment or an edit saving) runs again each second until it runs. A failed tidy retries every 30 s, the same as one waiting on a share. `pruneKey` lists archived and deleted separately, so an archived episode deleted later is tidied again. Production, navigation, project and workspace refresh only when something was pruned or closed. The launch fallback is 10 s.
+
+Still open:
+- Unsent notes on an archived episode with no saved copy count as `choice` forever: `shareArchived` needs a document to stage them.
+- If the service's copy of a recording is corrupt, the repair call marks it not ready. Nothing then re-uploads the good local copy, so the recording stays here and the sweep retries every 10 minutes.
+- No measured bound on the gate hold of the final `validateRetentionScan` (Teferi 3 in the staging rehearsal), and the ledger is read whole rather than in pages.
+- A failed open from Archived leaves the mark set until the next open. That only exempts that episode's routes from the Library redirect.
+- A comment typed in the instant between the tidy's guard and the close still loses its draft.
+- **Not built yet:**
   - the native contract tests and the staging rehearsal;
   - the copy for the delete dialog;
   - an Archived-row "needs a choice" status (the tidy counts `choice`, but the row doesn't say it yet);
   - `passage-controls-*` and `transcription-group-*`/`-binding-*` files: they are keyed by ids, not the source, and are left (small, no recordings).
+
+
+## Rehearsed (2026-12-12)
+
+**Native, Mac and iOS simulator.** `ARCHIVE=1 SYNC=1 sh tools/long-open-repro.sh .tools/long-open/jace3.json macos|ios archive-prune` (`studio/tools/archive-prune.repro.contract`) passes on both, with the real Jace 3 manifest (74 lines). The stand-in service (`studio/tools/long-open-fixture.ts`) now deletes, lists `deleted`, answers the repair check and the episode draft, and serves the line recordings it handed out by hash. The repro covers this sequence:
+1. Autosync shares the open episode.
+2. Archiving it closes it, the Library says why, and the app lands on the Library.
+3. The sweep a minute later confirms all 74 recordings with the service and finishes.
+4. Opening it from Archived downloads it again, and it stays open.
+5. A relaunch closes it at launch.
+6. After an unarchive, a new device opens it and deletes it, and it closes.
+
+**Real Mac data.** The data module ran over an APFS clone of the Mac's data with no network: fetch was stubbed, and the service's repair answer was simulated from the cached branch copies. The library was marked with its service, as the first pull by this build does. The script is in the session scratchpad (`rehearse-prune.ts`). Results:
+- The 3 archived saved copies left: Jace 2, Teferi 1 and Teferi 3. All of their work was on the service.
+- The open Strixhaven 1 stayed.
+- The sweep removed 305 recordings, 874 MB, plus their normalized copies: 3.60 GB went to 2.19 GB, and the ledger ended empty.
+- A second tidy and later sweeps found nothing.
+
+**Turn budget.** Each turn's CPU was counted as Exact counts it (a turn ends at every host call), in Bun with the JIT off, where Hermes costs about 1.8×:
+- The tidy computed a long episode's print (`documentPrint`, 32–39 ms) twice in one turn, which made turns of 46–58 ms. It now computes it once, in a turn of its own (`printOf`), the same cost autosync pays each cycle. The worst tidy turn is now 35–44 ms.
+- The sweep's worst turn is 18–25 ms, in the existing branch-copy check.
+- The check held under the gates before removal (`validateRetentionScan`) takes 7–9 ms.

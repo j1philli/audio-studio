@@ -12,7 +12,9 @@
  * MUSIC_CHANNELS (a MANIFEST's beds: 8000 Hz mono by default; 48000 and 2 serve them at their real size),
  * STREAM_MBPS (each reply's body is paced to this many MB/s per connection, 0 = unpaced).
  * ARCHIVE=1 serves a service that archives (DEV-43): the library says so and carries archive fields, and
- * `POST /v1/episodes/{id}/archive` and `/unarchive` answer as the service does (nothing held).
+ * `POST /v1/episodes/{id}/archive` and `/unarchive` answer as the service does (nothing held). It also deletes
+ * (`POST /v1/episodes/{id}/delete`; the library then lists the id in `deleted`), and answers the archive prune's
+ * `POST /v1/sync/audio/{hash}/repair` for any audio it served (ready, with its bytes).
  * `GET /control/counts` and the log's last line say when the first and the last audio request were
  * answered (`spanMs`): the open's download time as the service saw it.
  *
@@ -167,7 +169,7 @@ const library = {
       ...(ARCHIVE ? {archived: false, archivedAt: null as number | null, archivedBy: null as string | null} : {}),
     },
   ],
-  ...(ARCHIVE ? {archiving: true} : {}),
+  ...(ARCHIVE ? {archiving: true, deleted: [] as string[]} : {}),
 };
 
 const counts = {lines: 0, meta: 0, parts: 0, manifest: 0, feedback: 0, other: 0, firstAudio: 0, lastAudio: 0, spanMs: 0};
@@ -364,6 +366,12 @@ const connections = () =>
       autoApply: c.auto_apply !== 0,
     }),
   );
+/** A line recording this fixture served (`/v1/audio/{job}`), by hash, as the sync audio routes answer it: a device's
+ * shared version names its line recordings by hash, and reopening an episode downloads them that way (ARCHIVE). */
+function servedLine(hash: string): Bed | undefined {
+  for (const body of lineCache.values()) if (sha(body) === hash) return bedOf(hash, body, 24000, 1);
+  return undefined;
+}
 const server = Bun.serve({
   hostname: '127.0.0.1',
   port: 4318,
@@ -395,6 +403,21 @@ const server = Bun.serve({
       parts = 0;
       return Response.json(library);
     }
+    const removal = ARCHIVE && req.method === 'POST' ? /^\/v1\/episodes\/([a-f0-9-]{36})\/delete$/.exec(path) : null;
+    if (removal) {
+      const at = library.episodes.findIndex(e => e.id === removal[1]);
+      if (at < 0) return Response.json({error: 'Episode not found', code: 'not_found'}, {status: 404});
+      library.episodes.splice(at, 1);
+      library.deleted!.unshift(removal[1]);
+      log(`delete ${removal[1]}`);
+      return Response.json({deleted: true, released: []});
+    }
+    const repair = ARCHIVE && req.method === 'POST' ? /^\/v1\/sync\/audio\/([a-f0-9]{64})\/repair$/.exec(path) : null;
+    if (repair) {
+      const body = [...beds.map(b => b.body), ...lineCache.values()].find(b => sha(b) === repair[1]);
+      log(`repair ${repair[1].slice(0, 8)} ${body ? 'ready' : 'missing'}`);
+      return Response.json(body ? {ready: true, bytes: body.length} : {ready: false, bytes: 0});
+    }
     const archive = ARCHIVE && req.method === 'POST' ? /^\/v1\/episodes\/([a-f0-9-]{36})\/(archive|unarchive)$/.exec(path) : null;
     if (archive) {
       const episode = library.episodes.find(e => e.id === archive[1]);
@@ -406,6 +429,15 @@ const server = Bun.serve({
       const {archivedAt, archivedBy} = episode;
       return Response.json({episodeId: episode.id, archived, archivedAt, archivedBy, changed, heldCredits: 0, heldProviderMicroUSD: 0});
     }
+    // The episode's draft (its script and show), which opening an episode that has a cloud version reads.
+    if (path === `/v1/sync/drafts/${EPISODE}`)
+      return Response.json({
+        id: EPISODE,
+        title: manifest.title,
+        script: manifest.lines.map((l: {speaker: string; text: string}) => `${l.speaker}: ${l.text}`).join('\n'),
+        pause: manifest.pause ?? 0,
+        show: {id: SHOW, revision: 1, name: manifest.show.name, cast: []},
+      });
     if (path === '/v1/status') return Response.json({connected: true, budget: 10000, reserved: 0});
     if (path === '/v1/providers') return Response.json({providers: []});
     if (SYNC && path.startsWith('/v1/sync/') && !/\/v1\/sync\/audio\//.test(path)) {
@@ -466,7 +498,7 @@ const server = Bun.serve({
     }
     const part = /^\/v1\/sync\/audio\/([a-f0-9]{64})\/parts\/(\d+)$/.exec(path);
     if (part) {
-      const bed = beds.find(b => b.hash === part[1]);
+      const bed = beds.find(b => b.hash === part[1]) ?? servedLine(part[1]);
       if (!bed) return Response.json({error: 'No such audio'}, {status: 404});
       const n = ++parts,
         index = Number(part[2]);
@@ -482,7 +514,7 @@ const server = Bun.serve({
     }
     const meta = /^\/v1\/sync\/audio\/([a-f0-9]{64})$/.exec(path);
     if (meta) {
-      const bed = beds.find(b => b.hash === meta[1]);
+      const bed = beds.find(b => b.hash === meta[1]) ?? servedLine(meta[1]);
       if (!bed) return Response.json({error: 'No such audio'}, {status: 404});
       counts.meta++;
       return Response.json({hash: bed.hash, bytes: bed.body.length, duration: bed.duration, chunks: bed.chunks});

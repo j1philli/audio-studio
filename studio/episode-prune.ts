@@ -183,6 +183,8 @@ export async function unsharedWork(
   service: string,
   source: string,
   document: Document | undefined,
+  /** The document's print, when the caller has it (`printOf`). */
+  print?: string,
 ): Promise<Unshared> {
   const review = await readReview(storage, source);
   if (review.pending || pendingCount(review) > 0) return 'notes';
@@ -193,9 +195,20 @@ export async function unsharedWork(
   if (!state.base) return 'choice';
   // An adoption's local states go up with the next share; a copy the service refused to merge waits for Compare.
   if ((state.mergeParents?.length ?? 0) > 0) return publicationOwed(state) ? 'timeline' : 'choice';
-  if (state.sharedDocument === undefined || documentPrint(document) !== state.sharedDocument)
+  if (state.sharedDocument === undefined || (print ?? (await printOf(document))) !== state.sharedDocument)
     return conflicts(storage).has(source) ? 'choice' : 'timeline';
   return '';
+}
+
+/**
+ * A document's print (a SHA-256 of its canonical JSON: 30–40 ms of CPU for a long episode in Bun with the JIT off,
+ * about twice that on the device) in a turn of its own, so no turn holds two (the runtime ends a turn over 100 ms).
+ */
+async function printOf(document: Document) {
+  await nextTurn();
+  const print = documentPrint(document);
+  await nextTurn();
+  return print;
 }
 
 /** In-memory, per window: the episode the person opened from the Archived list, kept open until they leave it. */
@@ -273,7 +286,8 @@ async function tidyOnce(
         const session = await sessionSignature(storage, source),
           document =
             source === open ? current : await registeredDocument(storage, source, current, await readLibrary(storage));
-        const why = await unsharedWork(storage, service, source, document);
+        const print = document ? await printOf(document) : '',
+          why = await unsharedWork(storage, service, source, document, print);
         if (why === 'choice' || (why === 'notes' && !document)) {
           reply.choice++;
           continue;
@@ -282,11 +296,15 @@ async function tidyOnce(
           reply.waiting++;
           continue;
         }
-        proof = {print: document ? documentPrint(document) : '', session: source === open ? null : session};
+        proof = {print, session: source === open ? null : session};
       }
       if (source === open) {
         if (native?.available) await native.later({op: 'live', command: 'pause', source}).catch(() => null);
         const print = proof?.print ?? '';
+        // The check runs up to three times on one project: its print is worked out once (the proof's, for the
+        // project proved).
+        const printed = new WeakMap<object, string>();
+        if (print) printed.set(currentProject(current), print);
         let opened;
         try {
           opened = await activateDocument(storage, DEMO_SOURCE, openDocument(), undefined, {
@@ -295,7 +313,10 @@ async function tidyOnce(
               // The person opened another episode meanwhile: that one stays.
               if (project.src !== source) throw new Error(MOVED_ON);
               // An edit made since the proof keeps the episode open: the next tidy proves it again.
-              if (print && historyContent(project) !== print)
+              if (
+                print &&
+                (printed.get(project) ?? printed.set(project, historyContent(project)).get(project)) !== print
+              )
                 throw new Error('This episode changed while it was being closed. It stays open; try again.');
             },
           });
@@ -489,7 +510,7 @@ export async function shareArchived(
       if (!library.sessions.some(s => s.src === source)) continue;
       const document = await registeredDocument(storage, source, current, library);
       if (!document) continue;
-      const why = await unsharedWork(storage, service, source, document);
+      const why = await unsharedWork(storage, service, source, document, await printOf(document));
       if (why === 'notes') {
         const sent = await deliverNotes(storage, source, endpoint, token, store, stamp, currentProject(document));
         if (sent.ok) shared++;
