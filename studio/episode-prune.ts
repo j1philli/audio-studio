@@ -33,7 +33,7 @@ import {scanReferences} from './reference-scan';
 import {scanRetainedReferences, validateRetentionScan} from './retention';
 import {syncTouchCount, syncWrittenSince, syncFileTouchedSince} from './sync-prune';
 import {
-  documentPrint,
+  documentPrintAsync,
   downloadsInFlight,
   fetchSyncBranch,
   readCloudBranch,
@@ -200,16 +200,8 @@ export async function unsharedWork(
   return '';
 }
 
-/**
- * A document's print (a SHA-256 of its canonical JSON: 30–40 ms of CPU for a long episode in Bun with the JIT off,
- * about twice that on the device) in a turn of its own, so no turn holds two (the runtime ends a turn over 100 ms).
- */
-async function printOf(document: Document) {
-  await nextTurn();
-  const print = documentPrint(document);
-  await nextTurn();
-  return print;
-}
+/** A document's print, hashed in chunks across turns (a long episode's is 30–40 ms of CPU in one piece). */
+const printOf = (document: Document) => documentPrintAsync(document);
 
 /** In-memory, per window: the episode the person opened from the Archived list, kept open until they leave it. */
 const keptOpen = new WeakMap<object, string>();

@@ -16,7 +16,7 @@
 import {z} from 'zod';
 import type {Storage} from './app.contract.d.ts';
 import type {Document} from './model';
-import {documentPrint, readSync, type SyncEntry, type SyncHttp} from './sync-client';
+import {documentPrintAsync, readSync, type SyncEntry, type SyncHttp} from './sync-client';
 import {sha256Hex} from './hash';
 import {stableJSON} from './stable-json';
 import {nextTurn} from './turns';
@@ -487,7 +487,7 @@ export async function editsView(storage: Storage, service: string, source: strin
 
   // Current: the head, its author and when; this device's state.
   const head = state.items.find(i => i.version === state.head),
-    local = state.head ? documentPrint(document) : '';
+    local = state.head ? await documentPrintAsync(document) : '';
   await nextTurn();
   const deviceState = !state.head
     ? state.pending

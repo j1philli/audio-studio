@@ -48,6 +48,8 @@ type Certificate = {states: Set<StoredState>; expanded: [string, Segment[]][]};
 // Every compact save rebinds project getters to its new decoder: old reader closures
 // and their full pool dictionaries must not accumulate across editing generations.
 const editingProjects = new WeakMap<Project, {context: EditingContext; stored: StoredState}>();
+/** Only projects issued by the immutable editing decoder can share cached content across turns. */
+export const isEditingProject = (project: Project) => editingProjects.has(project);
 const segmentRecords = new WeakMap<Segment, {content: Content; ref: string}>();
 const canonicalRecords = new WeakMap<PackedDocument, Map<string, string[]>>();
 const nextRef = (records: object) => Object.keys(records).length;
@@ -408,6 +410,11 @@ function decoder(v: PackedDocument, editing = false, certificate?: Certificate) 
     const result = {...get(v.clips, entry[0]), start: entry[1], end: entry[2]};
     if (result.mix) {
       const parsed = clipMix.parse(result.mix);
+      if (editing && parsed.automation) {
+        for (const point of parsed.automation) Object.freeze(point);
+        Object.freeze(parsed.automation);
+      }
+      if (editing && parsed.splice) Object.freeze(parsed.splice);
       result.mix = Object.freeze({
         ...parsed,
         ...(parsed.duck ? {duck: Object.freeze(parsed.duck)} : {}),

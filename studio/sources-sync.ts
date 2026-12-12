@@ -340,6 +340,7 @@ export const syncSources = {
             source: target,
             saved,
             review: all.projects[target],
+            beforeCommit: () => context.guard.check(),
             sync: {...state, progress: 'Cloud session created · share your audio and edits when ready'},
           },
           () => documentChanged(storage),

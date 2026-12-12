@@ -53,6 +53,8 @@ test('an edit on one device reaches the other with its notes kept, and nothing l
     expect(mac.ops.some(op => op === 'live:pause')).toBe(false);
     const status = await mac.call('syncStatus', [f.source, endpoint]);
     expect(status.backups).toHaveLength(1);
+    // The update left nothing to share: the Versions screen says what arrived, not that edits wait.
+    expect(status.progress).toStartWith('Updated');
 
     // No loop: neither device publishes again or takes anything.
     expect(await auto(mac)).toMatchObject({ok: true, action: 'none'});

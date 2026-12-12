@@ -116,3 +116,17 @@ test('a journal an older build left is replayed into the database once, keeping 
   await recoverSyncApply(m.storage, () => published++);
   expect(published).toBe(1);
 });
+
+test('superseding navigation can still cancel a prepared sync before it issues the transaction', async () => {
+  const m = memory(),
+    {source, doc, review} = episode(),
+    saved = await prepareDocumentSave(doc),
+    sync = await readSync(m.storage, SERVICE, source),
+    beforeCommit = () => {
+      throw new Error('Superseded');
+    };
+  await expect(applySync(m.storage, {source, saved, review, sync, beforeCommit}, () => {})).rejects.toThrow(
+    'Superseded',
+  );
+  expect(await loadPacked(m.storage)).toBeNull();
+});
