@@ -19,7 +19,7 @@ import {
   decodeCloudBranch,
   amendSync,
   probeCloud,
-  documentPrint,
+  documentPrintAsync,
   downloadBranchAudio,
   fetchSyncBranch,
   prepareSync,
@@ -35,7 +35,6 @@ import {
   type SyncState,
 } from './sync-client';
 import {canonicalReview} from './sync-review';
-import {canonicalHistoryAsync} from './sync-origins';
 import {importBranchHistoryAsync} from './sync-history';
 import {withRestorePoint, writeSyncBackup} from './sync-backup';
 import {applySync} from './sync-apply';
@@ -112,7 +111,7 @@ async function syncOnce(
     // An earlier publication is settled first (the same request key, so a lost reply never duplicates it).
     if (waiting.pending) return done(await settlePending(storage, service, source, http, native, waiting));
     const pair = await syncPair(storage, source),
-      local = documentPrint(pair.document);
+      local = await documentPrintAsync(pair.document);
     // A live wake for a head this device already took (its own publish, a change elsewhere in the episode), with
     // nothing here left to share: done, with no prepare (a server write) and no branch read. A moved head, or an
     // edit an earlier cycle did not get out, runs the whole cycle below.
@@ -130,7 +129,7 @@ async function syncOnce(
     let shared = state.sharedDocument;
     // A state from before automatic sync: the base branch says what was last shared.
     if (shared === undefined && state.base) {
-      shared = documentPrint((await branch(storage, source, state.base, http)).document);
+      shared = await documentPrintAsync((await branch(storage, source, state.base, http)).document);
       state = await amendSync(storage, service, source, s =>
         s.base === state.base ? {...s, sharedDocument: shared} : s,
       );
@@ -140,7 +139,7 @@ async function syncOnce(
         // Already the cloud's edit (both made it, or a comparison adopted it): nothing to publish.
         const head = await branch(storage, source, state.head, http);
         await nextTurn();
-        if (documentPrint(head.document) === local) {
+        if ((await documentPrintAsync(head.document)) === local) {
           await amendSync(storage, service, source, s =>
             s.head === state.head && !s.pending ? {...s, base: s.head, sharedDocument: local} : s,
           );
@@ -277,7 +276,7 @@ async function fastForward(
       assertSource(currentProject(document), source);
       const review = await readReview(storage, source),
         state = await readSync(storage, service, source);
-      if (state.pending || state.head !== version || documentPrint(document) !== state.sharedDocument)
+      if (state.pending || state.head !== version || (await documentPrintAsync(document)) !== state.sharedDocument)
         throw new Error('This episode changed while the newer edit downloaded. The next sync tries again.');
       // The undo step names who made the change: "Grokbot · Name retakes and master −6 dB".
       const head = state.items.find(i => i.version === version),
@@ -298,10 +297,11 @@ async function fastForward(
       await nextTurn();
       const before = await writeSyncBackup(storage, document, review, state.device);
       await nextTurn();
-      const shared = await syncFingerprintAsync(
-        next,
-        await canonicalHistoryAsync(next, canonicalReview(imported.review, state.device), state.device),
-      );
+      // Hashed from the saved document, the one later cycles read: it is already packed (`archiveForSync` packs
+      // `next` whole, in one turn), and the identity of its new version is kept for them.
+      // Origins are excluded from the fingerprint, so there is no need to rebuild them.
+      const shared = await syncFingerprintAsync(saved.document, canonicalReview(imported.review, state.device)),
+        print = await documentPrintAsync(saved.document);
       const backups = withRestorePoint(state.backups, {
           ...before,
           label: `Before ${step} · ${currentProject(document).episode}`.slice(0, 300),
@@ -318,7 +318,7 @@ async function fastForward(
             ...state,
             base: version,
             shared,
-            sharedDocument: documentPrint(next),
+            sharedDocument: print,
             mergeParents: [],
             backups: backups.kept,
             progress: step.startsWith('Update from') ? 'Updated' + step.slice(6) : 'Updated · ' + step,

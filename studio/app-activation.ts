@@ -23,7 +23,7 @@ import {assertSource, episodePath, navigationLibrary, ownerOf, remoteOwner} from
 import {readLibrary} from './production';
 import {
   decodeCloudBranch,
-  documentPrint,
+  documentPrintAsync,
   downloadBranchAudio,
   fetchSyncBranch,
   readCloudBranch,
@@ -287,8 +287,8 @@ export async function openPublishedEpisode(
         ...state,
         base: branch.version,
         head: page.head,
-        shared: await syncFingerprintAsync(document, decoded.snapshot.review),
-        sharedDocument: documentPrint(document),
+        shared: await syncFingerprintAsync(saved.document, decoded.snapshot.review),
+        sharedDocument: await documentPrintAsync(saved.document),
         items: page.items,
         hasMore: page.hasMore,
         next: page.next,
@@ -297,8 +297,10 @@ export async function openPublishedEpisode(
         error: '',
       };
     guard?.check(currentProject(current));
-    await applySync(storage, {source: source, saved, review: all.projects[source], sync: sync}, () =>
-      documentChanged(storage),
+    await applySync(
+      storage,
+      {source: source, saved, review: all.projects[source], sync, beforeCommit: () => guard?.check()},
+      () => documentChanged(storage),
     );
     installDocument(storage, saved.document);
     return {ok: true, error: ''};

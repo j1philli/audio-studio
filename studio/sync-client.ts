@@ -2,12 +2,13 @@ import {SYNC_ARCHIVE_BYTES, syncArchiveLimitMessage} from './sync-limits';
 /** Durable native sync requests, bounded audio transport, and immutable offline branch cache. */
 import {z} from 'zod';
 import {stableJSON, freezeArchive, yieldArchive} from './stable-json';
+import {nextTurn} from './turns';
 import {syncHashAsync, cloudVersionHash, bytesHashAsync, syncJSONBytes} from './sync-hash';
 import {currentProject, type Document} from './model';
 import {projectIdentity} from './proposals';
 import {archiveForSync} from './document-codec';
 import {cloudSnapshot, validateCloudSnapshotAsync, snapshotRecordingsAsync, type CloudSnapshot} from './sync-format';
-import {canonicalHistoryAsync, historyContent} from './sync-origins';
+import {canonicalHistoryAsync, historyContent, historyContentAsync} from './sync-origins';
 import {canonicalReview} from './sync-review';
 import type {Review} from './review';
 import type {Storage, NativeModule} from './app.contract.d.ts';
@@ -131,6 +132,8 @@ export const syncValueHashAsync = syncHashAsync;
  * on this alone, so notes (which sync on their own) and imported history never make a device look edited.
  */
 export const documentPrint = (document: Document) => historyContent(currentProject(document));
+/** `documentPrint` in bounded turns. */
+export const documentPrintAsync = (document: Document) => historyContentAsync(currentProject(document));
 export async function syncDevice(storage: Storage) {
   const file = 'app:/data/sync-device.json',
     lock = await gate(storage, 'app:/data/sync-device.lock');
@@ -211,7 +214,11 @@ export async function amendSync(
   return withGate(storage, syncGate(service, source), async () => {
     const before = await readSync(storage, service, source),
       after = change(before);
-    if (after !== before) await writeSync(storage, after);
+    if (after === before) return after;
+    // Reading a state checks all of it, as does writing one, and a pending publication holds the whole episode:
+    // a turn each (studio/turns.ts). The gate is held, so nothing changes the state between them.
+    await nextTurn();
+    await writeSync(storage, after);
     return after;
   });
 }
@@ -423,7 +430,7 @@ export async function refreshSync(
       adopt = {
         base: page.head,
         shared: await syncFingerprintAsync(head.document, head.snapshot.review),
-        sharedDocument: documentPrint(document),
+        sharedDocument: await documentPrintAsync(document),
       };
   }
   if (!adopt && !before.base && prepared?.seed && document) {
@@ -445,7 +452,7 @@ export async function refreshSync(
       adopt = {
         base: prepared.seed,
         shared: await syncFingerprintAsync(decoded.document, decoded.snapshot.review),
-        sharedDocument: documentPrint(decoded.document),
+        sharedDocument: await documentPrintAsync(decoded.document),
       };
   }
   return amendSync(storage, service, source, state => {
@@ -523,7 +530,7 @@ export async function prepareSync(
     const fingerprint = await syncFingerprintAsync(document, normalized),
       media = [];
     if (state.shared === fingerprint) {
-      const print = documentPrint(document),
+      const print = await documentPrintAsync(document),
         now = await amendSync(storage, service, source, s =>
           s.shared === fingerprint && s.sharedDocument !== print ? {...s, sharedDocument: print} : s,
         );
@@ -552,7 +559,8 @@ export async function prepareSync(
     await validateCloudSnapshotAsync(snapshot, source.slice(8));
     const parsed = cloudSnapshot.parse(snapshot),
       total = media.reduce((n, m) => n + m.bytes, 0),
-      parents = JSON.stringify(state.mergeParents ?? []);
+      parents = JSON.stringify(state.mergeParents ?? []),
+      print = await documentPrintAsync(document);
     return amendSync(storage, service, source, current =>
       // Another snapshot was prepared, or the base moved, meanwhile: the next sync prepares again.
       current.pending || current.base !== state.base || JSON.stringify(current.mergeParents ?? []) !== parents
@@ -568,7 +576,7 @@ export async function prepareSync(
               base: current.base,
               label,
               fingerprint,
-              document: documentPrint(document),
+              document: print,
               snapshot: parsed,
               attempted: false,
               parents: current.mergeParents ?? [],

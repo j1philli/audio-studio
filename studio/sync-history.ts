@@ -1,7 +1,13 @@
 /** Keep both complete histories while giving imported states unique local revisions.
  * Heard-note payloads and delivered snapshots stay byte-for-byte unchanged. */
-import {canonicalHistory, canonicalHistoryAsync, warmHistory, historyContent, identifyProject} from './sync-origins';
-import {currentProject, type Document} from './model';
+import {
+  canonicalHistory,
+  canonicalHistoryAsync,
+  historyContentAsync,
+  historyContent,
+  identifyProject,
+} from './sync-origins';
+import {currentProject, type Document, type Project} from './model';
 import type {Review, Marker} from './review';
 import {noteContent, deliveryContextKey} from './review';
 import {stableJSON} from './stable-json';
@@ -27,8 +33,27 @@ export function importBranchHistory(
 ) {
   if (currentProject(local).src !== currentProject(remote).src)
     throw new Error('Histories belong to different episodes.');
-  mine = canonicalHistory(local, mine, device);
-  theirs = canonicalHistory(remote, theirs, 'cloud');
+  const steps = importHistory(
+    local,
+    remote,
+    review,
+    canonicalHistory(local, mine, device),
+    canonicalHistory(remote, theirs, 'cloud'),
+  );
+  let step = steps.next();
+  while (!step.done) step = steps.next(historyContent(step.value));
+  return step.value;
+}
+
+// Only overlapping origins require content checks. Ask the caller for each digest so the app can
+// suspend while the service keeps its synchronous API. Neither trusts an origin without checking its parent.
+function* importHistory(
+  local: Document,
+  remote: Document,
+  review: Review,
+  mine: Review,
+  theirs: Review,
+): Generator<Project, {document: Document; review: Review}, string> {
   let next = local.nextId;
   const ids = new Map<number, number>(),
     show = currentProject(local).showId,
@@ -48,9 +73,9 @@ export function importBranchHistory(
     let mapped: number;
     if (existing !== undefined) {
       const own = localStates.get(existing)!,
-        a = own.parent === undefined ? null : historyContent(localStates.get(own.parent)!.project),
-        b = state.parent === undefined ? null : historyContent(remoteStates.get(state.parent)!.project);
-      if (historyContent(own.project) !== historyContent(state.project) || a !== b)
+        a = own.parent === undefined ? null : yield localStates.get(own.parent)!.project,
+        b = state.parent === undefined ? null : yield remoteStates.get(state.parent)!.project;
+      if ((yield own.project) !== (yield state.project) || a !== b)
         throw new Error('A cloud history identity names different audio. Both archives are retained.');
       mapped = existing;
     } else {
@@ -69,25 +94,49 @@ export function importBranchHistory(
   const contexts = {...mine.contexts},
     content = (m: Marker) => stableJSON({...m, id: ''}),
     remoteRevision = (key: string, revision: number) => ids.get(theirs.contexts?.[key] ?? revision);
+  // A note or receipt this device already holds as it is (the same object, as when its own review is the one kept)
+  // takes nothing from the cloud: the comparisons below, each a canonical JSON of both sides, are skipped for it.
+  const noteId = (n: Marker) => n.entityId ?? 'row:' + n.id,
+    mineById = new Map<string, Marker>(),
+    theirsById = new Map<string, Marker>();
+  for (const n of mine.markers) if (!mineById.has(noteId(n))) mineById.set(noteId(n), n);
+  for (const n of theirs.markers) if (!theirsById.has(noteId(n))) theirsById.set(noteId(n), n);
+  let byContent: Map<string, Marker> | undefined;
   for (const note of review.markers) {
+    if (!note.anchor) continue;
+    const own = mineById.get(noteId(note));
+    if (own === note) continue;
     const key = noteContextKey(note),
-      other =
-        theirs.markers.find(n => (n.entityId ?? 'row:' + n.id) === (note.entityId ?? 'row:' + note.id)) ??
-        theirs.markers.find(n => noteContent(n) === noteContent(note)),
-      own = mine.markers.find(n => (n.entityId ?? 'row:' + n.id) === (note.entityId ?? 'row:' + note.id));
-    if (other && noteContent(other) === noteContent(note) && (!own || content(own) !== content(note)) && note.anchor) {
+      text = noteContent(note);
+    let other = theirsById.get(noteId(note));
+    if (!other) {
+      // Older notes can have different row ids. Preserve the first match for each distinct content.
+      if (!byContent) {
+        byContent = new Map();
+        for (const marker of theirs.markers) {
+          const value = noteContent(marker);
+          if (!byContent.has(value)) byContent.set(value, marker);
+        }
+      }
+      other = byContent.get(text);
+    }
+    if (other && noteContent(other) === text && (!own || content(own) !== content(note))) {
       const id = remoteRevision(noteContextKey(other), note.anchor.revision);
       if (id === undefined) throw new Error('A cloud note lost its heard history.');
       contexts[key] = id;
     }
   }
+  const theirReceipts = new Map<string, NonNullable<Review['receipts']>[number]>(),
+    myReceipts = new Set(mine.receipts);
+  for (const r of theirs.receipts ?? []) if (!theirReceipts.has(r.id)) theirReceipts.set(r.id, r);
+  let mineJSON: Set<string> | undefined;
   for (const receipt of review.receipts ?? []) {
-    const other = theirs.receipts?.find(r => r.id === receipt.id);
-    if (
-      other &&
-      stableJSON(other) === stableJSON(receipt) &&
-      !mine.receipts?.some(r => stableJSON(r) === stableJSON(receipt))
-    )
+    const other = theirReceipts.get(receipt.id);
+    if (!other || myReceipts.has(receipt)) continue;
+    const text = stableJSON(receipt);
+    if (stableJSON(other) !== text) continue;
+    mineJSON ??= new Set((mine.receipts ?? []).map(r => stableJSON(r)));
+    if (!mineJSON.has(text))
       for (const note of receipt.snapshot ?? [])
         if (note.anchor) {
           const key = receiptContextKey(receipt.id, note),
@@ -97,6 +146,7 @@ export function importBranchHistory(
         }
   }
   if (
+    review.pending !== mine.pending &&
     review.pending &&
     theirs.pending &&
     stableJSON(review.pending) === stableJSON(theirs.pending) &&
@@ -130,7 +180,19 @@ export async function importBranchHistoryAsync(
 ) {
   const own = await canonicalHistoryAsync(local, mine, device),
     other = await canonicalHistoryAsync(remote, theirs, 'cloud');
-  await warmHistory(local);
-  await warmHistory(remote);
-  return importBranchHistory(local, remote, review, own, other, device);
+  if (currentProject(local).src !== currentProject(remote).src)
+    throw new Error('Histories belong to different episodes.');
+  const steps = importHistory(local, remote, review, own, other),
+    hashed = new Map<Project, string>();
+  let step = steps.next();
+  while (!step.done) {
+    const project = step.value;
+    let digest = hashed.get(project);
+    if (!digest) {
+      digest = await historyContentAsync(project);
+      hashed.set(project, digest);
+    }
+    step = steps.next(digest);
+  }
+  return step.value;
 }
