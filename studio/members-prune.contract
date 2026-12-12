@@ -17,8 +17,10 @@ members Studio
   state pruneLanding = false
   derive tidyKey = `${endpoint}|${project.src}|${archivedOpen}|${navigation.pruneKey}`
   derive tidyReady = current(navigation) and project.src != ""
+  // A commit later (launch waits on it; a test's `clock settle` runs an after(1) task, not a longer timer), then
+  // on each change of the key.
   task tidyOnChange when tidyReady and tidyKey != tidyDone key=tidyKey
-    after(300, runTidy)
+    after(1, runTidy)
   // A tidy put off (a comment or an edit still saving, another tidy running) runs once that lands.
   task retryPutOffTidy when tidyReady and tidyKey != tidyDone
     every(1000, runTidy)
