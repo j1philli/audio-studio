@@ -151,10 +151,12 @@ members Studio
     selectionOnly = false
   action addReview(kind: string)
     markAt(kind, at, not paused)
+    markFocusWanted = viewport.hover == "hover"
   // Mark at `t`, heard while playing or not: the transport's Mark, and a Live Activity's Fix link.
   action markAt(kind: string, t: number, playing: bool)
     send saved = captureNote(project.src, project.revision, t, rangeStart, rangeEnd, kind, playing, reviewRange, soloForProject, focusedClip)
     markingNote = true
+    markFocusWanted = false
     noteIntent = kind
     noteWasPlaying = playing
     noteWasRange = reviewRange

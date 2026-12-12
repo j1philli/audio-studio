@@ -107,10 +107,15 @@ component MarkComposer
   resource viewport = exactViewport() as shape ComposerViewport
   action change(v: string)
     edit(source, id, v)
-  action key(k: string)
+  // Return starts a new line; Shift+Return (or ⌘Return, Done's) files the note and leaves the field,
+  // so Space plays and pauses again. Escape leaves the field and keeps the note open.
+  action key(k: string, e: KeyboardEvent)
     if k == "Escape"
       blur()
       commit()
+    else if k == "Enter" and e.shiftKey and not e.metaKey and not e.ctrlKey and not e.altKey and not e.isComposing
+      preventDefault()
+      done()
   view
     column gap=8 padding=(docked ? "10px 16px 12px" : "10px 12px 12px") margin=(docked ? "0" : "0 12px 8px") border-radius=(docked ? 0 : 18) background-color=(docked ? "studio.panel" : "studio.raised") border-width=(docked ? 0 : 1) border-top-width=1 border-style="solid" border-color="studio.line" max-width=(docked ? "none" : "40rem") align-self=(docked ? "stretch" : "center") width="100%" box-sizing="border-box" testId=componentControl(controlsActive, "mark-composer")
       row gap=10 align-items="center"

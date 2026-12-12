@@ -1,6 +1,7 @@
 // The Mark composer: comment drafts, the note being written, its kind, saving and pruning.
 use CommentDraft, CommentSave from "./shapes.contract"
 use markerNumber, commentValue, savedVersion from "./format.contract"
+use markComposerRoute from "./policy.contract"
 
 members Studio
   state commentDrafts: CommentDraft[] = []
@@ -12,6 +13,16 @@ members Studio
   derive composerValue = commentValue(commentDrafts, project.src, composerId, composerNote.map(m => m.comment).join(""))
   derive composerError = commentDrafts.filter(d => d.source == project.src and d.id == composerId).map(d => d.error).join("")
   derive composerDrafting = commentDrafts.filter(d => d.source == project.src and d.id == composerId).length > 0
+  // A mark from the transport (F, ⇧⌘F or a click on the flag) on a pointer device (the Mac, an iPad with a
+  // trackpad) puts the caret in its note once the note exists. A phone's tap and a Live Activity's Fix link
+  // leave the keyboard down.
+  state markFocusWanted = false
+  task focusNewMark when markFocusWanted and not markingNote
+    after(1, focusNewMark)
+  action focusNewMark
+    if saveError == "" and composerId != "" and markComposerRoute(top(nav).name)
+      focus("edit-marker-comment")
+    markFocusWanted = false
   // Cancel: the mark goes as if never made (its unsaved words too); Undo delete in Review brings it back.
   action cancelMark(id: string)
     commentDrafts = commentDrafts.filter(d => d.source != project.src or d.id != id)

@@ -165,9 +165,11 @@ component RouteFooter
   derive label = mode == "preview" ? transport.auditionLabel : (not paused and transport.speaker != "" ? transport.speaker : transport.episode)
   derive progress = `${floor(min(1, max(0, at / duration)) * 1000) / 10}%`
   derive playKeys = not active or transport.textEditing ? "" : (transport.controlFocused ? "Meta+Shift+Space" : "Space Meta+Shift+Space")
-  derive markKeys = not active or transport.textEditing ? "" : "Meta+Shift+f"
+  // A bare F, like a bare Space, only while no control holds the focus: a shortcut takes its key before a
+  // field does, so in any text field (not only the `edit-` ones textEditing knows) F stays a letter.
+  derive markKeys = not active or transport.textEditing ? "" : (transport.controlFocused ? "Meta+Shift+f" : "Meta+Shift+f f")
   // The scrubber takes the focus when clicked (its ring shows it), and then the keys move the playhead:
-  // ← → five seconds, with Shift one second, Home and End the ends; Space still plays and pauses.
+  // ← → five seconds, with Shift one second, Home and End the ends; Space still plays and pauses, F still marks.
   state scrubFocused = false
   action scrubFocus
     scrubFocused = true
@@ -189,6 +191,9 @@ component RouteFooter
     else if k == " "
       preventDefault()
       transportToggle()
+    else if k == "f" and not (e.shiftKey or e.metaKey or e.ctrlKey or e.altKey) and mode == "full" and transport.markReady
+      preventDefault()
+      transportMark("fix")
   view
     column flex-shrink=0
       if failure
@@ -256,7 +261,7 @@ component RouteFooter
                   button press=transportLeavePreview min-height=44 buttonStyle="bordered" testId=componentControl(active,"return-episode") aria-label="Stop preview and return to the episode"
                     text "Stop preview" font-size="min(-exact-body, 20px)"
                 else
-                  button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
+                  button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" title="Mark a fix (F)" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
                     image "symbol:sf/flag" font-size="min(-exact-body, 24px)"
                   button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=24 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
                     image "symbol:sf/chevron.up" font-size="min(-exact-caption1, 16px)"
@@ -278,7 +283,7 @@ component RouteFooter
                   button press=transportLeavePreview min-height=44 testId=componentControl(active,"return-episode") aria-label="Stop preview and return to the episode" color="studio.accent"
                     image "symbol:stop-fill" font-size="min(-exact-title3, 26px)"
                 else
-                  button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
+                  button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" title="Mark a fix (F)" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
                     image "symbol:sf/flag" font-size="min(-exact-title3, 26px)"
                   button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=32 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
                     image "symbol:sf/chevron.up" font-size="min(-exact-caption1, 18px)"
@@ -313,7 +318,7 @@ component RouteFooter
                     button press=transportLeavePreview min-height=44 testId=componentControl(active,"return-episode") aria-label="Stop preview and return to the episode" color="studio.accent"
                       text "Stop preview" font="-exact-footnote"
                   else
-                    button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
+                    button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" title="Mark a fix (F)" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
                       image "symbol:sf/flag"
                     button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=24 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
                       image "symbol:sf/chevron.up" font-size="0.75rem"

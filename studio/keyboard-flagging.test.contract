@@ -1,0 +1,114 @@
+// Flagging from the Mac's keyboard alone: F marks a fix with the caret already in its note,
+// Shift+Return files it, and Space then plays and pauses. A click on the flag does the same.
+
+test "F flags with the caret in the note, Shift+Return files it, then Space plays and pauses" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  type "root" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state textEditing == true
+  type "marker-comment" "Too loud"
+  type "marker-comment" key "Shift+Enter"
+  clock +600
+  clock data
+  clock settle
+  expect tree missing "mark-composer"
+  expect state textEditing == false
+  expect state controlFocused == false
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .kind == "fix"
+  expect state workspace.markers.0 .comment == "Too loud"
+  type "root" key "Space"
+  clock data
+  expect state paused == false
+  type "root" key "Space"
+  clock data
+  expect state paused == true
+  expect state workspace.markers.length == 1
+  expect no failures
+
+test "a click on the flag puts the caret in the note; Return keeps writing and Escape hands Space back" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "add-marker"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  type "marker-comment" "First line"
+  type "marker-comment" key "Enter"
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  type "marker-comment" key "f"
+  type "marker-comment" key "Space"
+  clock +600
+  clock data
+  clock settle
+  expect state workspace.markers.length == 1
+  expect state paused == true
+  type "marker-comment" key "Escape"
+  clock +600
+  clock data
+  clock settle
+  expect state textEditing == false
+  expect state controlFocused == false
+  type "root" key "Space"
+  clock data
+  expect state paused == false
+  type "root" key "Space"
+  clock data
+  expect state paused == true
+  expect state workspace.markers.length == 1
+  expect no failures
+
+test "F flags while playing, and Space after Shift+Return pauses" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  type "root" key "Space"
+  clock data
+  expect state paused == false
+  type "root" key "f"
+  clock data
+  clock settle
+  expect focused "marker-comment"
+  type "marker-comment" "Breath"
+  type "marker-comment" key "Shift+Enter"
+  clock +600
+  clock data
+  clock settle
+  expect tree missing "mark-composer"
+  expect state workspace.markers.0 .comment == "Breath"
+  type "root" key "Space"
+  clock data
+  expect state paused == true
+  expect no failures
+
+test "F is a letter in the script search, and flags from the scrubber" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  type "score-query" key "f"
+  clock data
+  clock settle
+  expect tree missing "mark-composer"
+  expect state workspace.markers.length == 0
+  type "score-query" ""
+  clock settle
+  type "playback-scrubber" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state workspace.markers.length == 1
+  expect no failures
