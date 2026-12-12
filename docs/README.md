@@ -11,6 +11,7 @@ documents.
 | Document | What it covers |
 |---|---|
 | [`../README.md`](../README.md) | Product overview, development setup, running locally, deployment |
+| [Music swaps](music-swap/README.md) | Replace a clip on live, hide or restore a library track, and roll out schema 17 |
 | [`../VALIDATION.md`](../VALIDATION.md) | What has been verified, how, and the known limits |
 | [`ui-audit/claude-2026-11-18/resolution.md`](ui-audit/claude-2026-11-18/resolution.md) | **Current UI record.** It covers the app's navigation and placement, the resolved findings, the remaining gaps and validation. |
 | [`architecture-review/claude-2026-11-18/resolution.md`](architecture-review/claude-2026-11-18/resolution.md) | **Current architecture record.** It covers the stages and findings implemented, what remains or is in progress, and the decisions still with the owner. |

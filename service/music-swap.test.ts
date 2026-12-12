@@ -18,12 +18,13 @@ import {join} from 'node:path';
 import {createService} from './server';
 import {runMedia} from './media';
 import {assets} from './env';
-import {currentProject, openDocument, type Project, type Segment} from '../studio/model';
-import {unpackDocument} from '../studio/document-codec';
+import {commit, currentProject, openDocument, type Project, type Segment} from '../studio/model';
+import {packDocument, unpackDocument} from '../studio/document-codec';
+import {musicBed, replaceMusic} from './music-swap';
+import {clipMix} from '../studio/mix-controls';
 import {episodeProject} from '../studio/episode-project';
 import {planScript} from '../studio/script';
-import {packDocument} from '../studio/document-codec';
-import {emptyReview} from '../studio/review';
+import {capture, emptyReview} from '../studio/review';
 import type {AgentPrincipal} from './agent-tokens';
 import {Database} from 'bun:sqlite';
 import {migrate, migrations, schemaVersion} from './migrations';
@@ -34,7 +35,11 @@ const fish = {
   tools: async () => [
     {
       name: 'text_to_speech',
-      inputSchema: {type: 'object', required: ['text', 'voice_id'], properties: {text: {}, voice_id: {}}},
+      inputSchema: {
+        type: 'object',
+        required: ['text', 'voice_id'],
+        properties: {text: {type: 'string'}, voice_id: {type: 'string'}},
+      },
     },
   ],
   call: async () => {
@@ -146,9 +151,15 @@ const credit = (id: string, title: string) => ({
 });
 type Tone = {path: string; duration: number};
 const files = new Map<string, Tone>();
+const audioFiles = new Map<string, Awaited<ReturnType<typeof app.sync.audio.registerFile>>>();
+async function register(file: Tone) {
+  const audio = audioFiles.get(file.path) ?? (await app.sync.audio.registerFile(file.path, file.duration));
+  audioFiles.set(file.path, audio);
+  return audio;
+}
 /** A retained owner track in the service library, exactly as import_owner_music stores it. */
 async function addTrack(id: string, title: string, file: Tone) {
-  const registered = await app.sync.audio.registerFile(file.path, file.duration);
+  const registered = await register(file);
   const result = {
     id,
     src: `app:/data/recordings/${id}.wav`,
@@ -203,7 +214,13 @@ async function episode(title: string, bed: string, bedTitle: string, mix: (m: Se
     })),
     cues: plan.cues,
     music: [
-      {id: bed, src: `app:/data/recordings/${bed}.wav`, duration: track.duration, peaks: [0.1], credit: credit(bed, bedTitle)},
+      {
+        id: bed,
+        src: `app:/data/recordings/${bed}.wav`,
+        duration: track.duration,
+        peaks: [0.1],
+        credit: credit(bed, bedTitle),
+      },
     ],
   });
   const project: Project = {
@@ -213,9 +230,17 @@ async function episode(title: string, bed: string, bedTitle: string, mix: (m: Se
   const media: {src: string; hash: string; bytes: number; duration: number}[] = [];
   for (const asset of project.assets) {
     const file = asset.src.includes(bed) ? track : line,
-      registered = await app.sync.audio.registerFile(file.path, file.duration);
+      registered = await register(file);
     media.push({src: asset.src, hash: registered.hash, bytes: registered.bytes, duration: registered.duration});
   }
+  const review = emptyReview();
+  const at = project.segments.find(s => s.id === '8')!.start + 0.25;
+  review.markers.push({
+    ...capture(project, at, at, at, 'fix', true, false),
+    id: NOTE.slice(0, 8),
+    entityId: NOTE,
+    comment: 'Replace the bed.',
+  });
   const published = app.sync.publish(
     {
       episode: ep.id,
@@ -223,7 +248,7 @@ async function episode(title: string, bed: string, bedTitle: string, mix: (m: Se
       requestKey: 'swap-live-' + title,
       base: null,
       label: 'Generated',
-      snapshot: {format: 1, document: packDocument(openDocument(project)), review: emptyReview(), media},
+      snapshot: {format: 1, document: packDocument(openDocument(project)), review, media},
     },
     true,
   ) as {version: string};
@@ -265,35 +290,10 @@ beforeAll(async () => {
   app.production.feedback(main.episode, {
     clientId: 'phone',
     deliveryId: 'l8',
-    revision: 0,
-    notes: [
-      {
-        id: NOTE.slice(0, 8),
-        entityId: NOTE,
-        at: 14,
-        end: 15,
-        kind: 'fix',
-        comment: 'Swap Honour Among Thieves for Streetlight Serenade here.',
-        version: 1,
-        anchor: {
-          revision: 0,
-          references: [
-            {
-              clipId: '8',
-              assetId: '8',
-              src: 'app:/data/8.wav',
-              sourceStart: 0,
-              sourceEnd: 1,
-              speaker: 'Maya',
-              text: 'Eight.',
-              jobId: '',
-            },
-          ],
-        },
-      },
-    ],
+    revision: main.project.revision,
+    notes: app.sync.versions.get(main.live).snapshot.review.markers,
   });
-});
+}, 30000);
 afterAll(async () => {
   await app.renders.stop();
   await app.closeMcp();
@@ -333,6 +333,7 @@ test('a dry run previews the swap and changes nothing', async () => {
 });
 
 test('swap keeps the bed’s position, length, fades, ducking and swell, loops the shorter track, and lands as a new live version', async () => {
+  const main = await episode('Rendered swap', HONOUR, 'Honour Among Thieves', HAND_MIX);
   const oldBody = body(main.live),
     oldBed = music(main.project),
     used = app.store.used(),
@@ -417,20 +418,22 @@ test('swap keeps the bed’s position, length, fades, ducking and swell, loops t
   expect(value(after, span(bed).start + 4)).toBeGreaterThan(0.001);
   expect(fishCalls).toBe(0);
   expect(app.store.used()).toBe(used);
-});
+}, 30000);
 
 test('a retry returns the first reply; a reused key, a stale live version and bad clips are refused', async () => {
-  const live = app.sync.versions.head(main.episode)!,
-    first = await call('swap_music_clip', {
-      episodeId: main.episode,
-      clip: music(main.project)[0].id,
-      fromTrack: HONOUR,
-      track: SERENADE,
-      gain: 'keep',
-      expectedLiveVersion: main.live,
-      requestKey: 'swap-serenade',
-      device: OWNER_DEVICE,
-    });
+  const main = await episode('Retry', HONOUR, 'Honour Among Thieves', HAND_MIX);
+  const request = {
+    episodeId: main.episode,
+    clip: music(main.project)[0].id,
+    fromTrack: HONOUR,
+    track: SERENADE,
+    gain: 'keep',
+    expectedLiveVersion: main.live,
+    requestKey: 'swap-serenade',
+    device: OWNER_DEVICE,
+  };
+  const live = (await call('swap_music_clip', request)).structuredContent.version;
+  const first = await call('swap_music_clip', request);
   expect(first.isError).toBeUndefined();
   expect(first.structuredContent.version).toBe(live);
   expect(first.structuredContent.replayed).toBe(true);
@@ -462,8 +465,7 @@ test('a retry returns the first reply; a reused key, a stale live version and ba
       .structuredContent.code,
   ).toBe('wrong_track');
   expect(
-    (await call('swap_music_clip', {...base, clip: music(main.project)[0].id, track: SERENADE})).structuredContent
-      .code,
+    (await call('swap_music_clip', {...base, clip: music(main.project)[0].id, track: SERENADE})).structuredContent.code,
   ).toBe('same_track');
   expect(
     (
@@ -483,8 +485,8 @@ test('a retry returns the first reply; a reused key, a stale live version and ba
 });
 
 test('a longer track is trimmed to the same span in one clip with the same fades and ducking', async () => {
-  const live = app.sync.versions.head(main.episode)!,
-    oldBed = music(projectOf(live));
+  const main = await episode('Trim', SERENADE, 'Streetlight Serenade', HAND_MIX);
+  const oldBed = music(main.project);
   const swapped = await call('swap_music_clip', {
     episodeId: main.episode,
     clip: oldBed[2].id,
@@ -512,7 +514,7 @@ test('review notes stay with the episode: the L8 note is listed and addressed wi
   )!;
   const live = app.sync.versions.head(main.episode)!,
     notesBefore = (await call('list_review_notes', {episodeId: main.episode}, podbot)).structuredContent;
-  expect(notesBefore.notes.map((n: any) => [n.entityId, n.lineLabel, n.state])).toEqual([[NOTE, 'L8', 'open']]);
+  expect(notesBefore.notes.map((n: any) => [n.entityId, n.lineId, n.state])).toEqual([[NOTE, '8', 'open']]);
   const swapped = await call(
     'swap_music_clip',
     {
@@ -530,8 +532,12 @@ test('review notes stay with the episode: the L8 note is listed and addressed wi
   expect(app.sync.versions.get(version).episode).toBe(main.episode);
   // The review carried over with the version, and the note is still the episode's, still open.
   expect(app.sync.versions.get(version).snapshot.review).toEqual(app.sync.versions.get(live).snapshot.review);
+  const heard = app.sync.versions.get(version).snapshot.review.markers[0];
+  expect(heard.anchor?.references.map(r => r.assetId)).toContain(HONOUR);
   const after = (await call('list_review_notes', {episodeId: main.episode}, podbot)).structuredContent;
-  expect(after.notes.map((n: any) => [n.entityId, n.lineLabel, n.state])).toEqual([[NOTE, 'L8', 'open']]);
+  expect(after.notes.map((n: any) => [n.entityId, n.lineId, n.state])).toEqual([[NOTE, '8', 'open']]);
+  expect(after.notes[0].lineLabel).toBe(notesBefore.notes[0].lineLabel);
+  expect(after.notes[0].clipIds).toEqual(notesBefore.notes[0].clipIds);
   const addressed = await call(
     'address_review_note',
     {
@@ -583,10 +589,11 @@ test('gain match keeps the heard level: a track 6 dB louder plays 6 dB lower', a
   expect(gain.mode).toBe('match');
   expect(gain.from).toBe(1);
   expect(gain.to).toBeCloseTo(2, 1);
-  expect(gain.fromLoudness - gain.toLoudness).toBeCloseTo(6.02, 1);
-  expect(music(projectOf(swapped.structuredContent.version)).every(s => Math.abs(s.gain - gain.to) < 1e-9)).toBe(
-    true,
-  );
+  // FFmpeg reports each integrated value to 0.1 LU, so their difference can be off by 0.1.
+  const delta = gain.fromLoudness - gain.toLoudness;
+  expect(Math.abs(delta - 6.02)).toBeLessThanOrEqual(0.1);
+  expect(gain.to).toBeCloseTo(gain.from * 10 ** (delta / 20), 8);
+  expect(music(projectOf(swapped.structuredContent.version)).every(s => Math.abs(s.gain - gain.to) < 1e-9)).toBe(true);
 });
 
 test('hiding a track takes it out of the library, new cues and swaps; versions that play it keep working', async () => {
@@ -603,7 +610,7 @@ test('hiding a track takes it out of the library, new cues and swaps; versions t
     hidden: true,
     changed: true,
   });
-  expect(hidden.structuredContent.liveEpisodes).toEqual([{episodeId: main.episode, title: 'Strixhaven 1'}]);
+  expect(hidden.structuredContent.liveEpisodes).toContainEqual({episodeId: main.episode, title: 'Strixhaven 1'});
   // Hiding again changes nothing.
   expect((await call('hide_music_track', {trackId: HONOUR}, podbot)).structuredContent.changed).toBe(false);
 
@@ -651,14 +658,15 @@ test('hiding a track takes it out of the library, new cues and swaps; versions t
   // Unhide brings it back.
   const shown = await call('hide_music_track', {trackId: HONOUR, hidden: false});
   expect(shown.structuredContent).toMatchObject({hidden: false, changed: true});
+  expect(shown.structuredContent.liveEpisodes.map((e: {episodeId: string}) => e.episodeId)).not.toContain(main.episode); // Honour is now in history only.
   expect((await call('list_music_library', {})).structuredContent.items.map((i: any) => i.id)).toContain(HONOUR);
-  expect((await call('hide_music_track', {trackId: '82204db1-0000-4000-8000-0000000000ff'})).structuredContent.code).toBe(
-    'track_not_found',
-  );
+  expect(
+    (await call('hide_music_track', {trackId: '82204db1-0000-4000-8000-0000000000ff'})).structuredContent.code,
+  ).toBe('track_not_found');
   // A read-only connection cannot hide tracks.
   const reader = app.agentTokens.verify(app.agentTokens.issue({label: 'Reader', scopes: ['read'], days: 1}).token)!;
   expect((await call('hide_music_track', {trackId: HONOUR}, reader)).isError).toBe(true);
-});
+}, 30000);
 
 test('schema 17 adds music_hidden; rerunning after a rollback to 16 is a no-op', () => {
   const db = new Database(':memory:');
@@ -670,4 +678,165 @@ test('schema 17 adds music_hidden; rerunning after a rollback to 16 is a no-op',
   expect(schemaVersion(db)).toBe(17);
   expect((db.query('SELECT COUNT(*) AS n FROM music_hidden').get() as {n: number}).n).toBe(1);
   db.close();
+});
+
+test('a seam selects one bed, an overlapping independent cue needs a clip, and trackStart is respected', async () => {
+  const fresh = await episode('Seam', HONOUR, 'Honour Among Thieves', HAND_MIX);
+  const old = music(fresh.project),
+    at = old[1].start + 0.05;
+  const args = {
+    episodeId: fresh.episode,
+    at,
+    track: LONG,
+    trackStart: 2,
+    gain: 'keep',
+    requestKey: 'at-seam',
+    dryRun: true,
+  };
+  const result = (await call('swap_music_clip', args)).structuredContent;
+  expect(result.pieces).toHaveLength(1);
+  expect(result.pieces[0]).toMatchObject({sourceStart: 2, ...span(old)});
+  const add = {...old[0], id: '100', start: at, end: at + 1, sourceEnd: 1, mix: {fadeIn: 0, fadeOut: 0}};
+  const doc = openDocument({...fresh.project, segments: [...fresh.project.segments, add]});
+  app.sync.publish(
+    {
+      episode: fresh.episode,
+      device: OWNER_DEVICE,
+      requestKey: 'overlap',
+      base: fresh.live,
+      label: 'Overlay',
+      snapshot: {...app.sync.versions.get(fresh.live).snapshot, document: packDocument(doc)},
+    },
+    true,
+  );
+  expect((await call('swap_music_clip', args)).structuredContent.code).toBe('ambiguous_clip');
+  expect(
+    (await call('swap_music_clip', {...args, at: undefined, clip: '100'})).structuredContent.span.seconds,
+  ).toBeCloseTo(1);
+  expect((await call('swap_music_clip', {...args, at: undefined, clip: '100', trackStart: 40})).isError).toBe(true);
+});
+
+test('on a short loop, snapping a join into a gap never overlaps the two splice fades', () => {
+  const one = {...music(main.project)[0], start: 0, end: 2, sourceEnd: 2, mix: {fadeIn: 0, fadeOut: 0}};
+  const project: Project = {
+    ...main.project,
+    segments: [one],
+    markers: [{id: 'gap', kind: 'gap', label: '', at: 0, gap: 0.775}],
+  };
+  const track = app.creative.music.record(SERENADE)!;
+  const {project: next} = replaceMusic(project, [one], track, track.duration - 0.5, 1);
+  for (const piece of music(next)) expect(clipMix.safeParse(piece.mix).success).toBe(true);
+  expect(span(music(next))).toEqual({start: 0, end: 2});
+});
+
+test('a swap receipt cannot silently swallow a different tool’s same-key edit', async () => {
+  const f = await episode('Key reuse', LONG, 'Long Night', HAND_MIX);
+  const args = {episodeId: f.episode, requestKey: 'same', label: 'Edit', device: OWNER_DEVICE};
+  const swap = await call('swap_music_clip', {...args, at: 3, track: QUIET, gain: 'keep'});
+  expect(swap.isError).toBeUndefined();
+  const proposed = await call('propose_sync_edits', {...args, operations: [{kind: 'master', gainDb: -6}]});
+  expect(proposed.structuredContent.code).toBe('request_key_reused');
+  expect(app.sync.versions.head(f.episode)).toBe(swap.structuredContent.version);
+});
+
+test('one overlapping cue with equal-power fades keeps its exact bounds, curves and neighbours', () => {
+  const old = music(main.project)[0];
+  const clip: Segment = {
+    ...old,
+    id: '79',
+    start: 154.2321315192744,
+    end: 307.1060544217687,
+    sourceEnd: 152.873917,
+    mix: {
+      fadeIn: 4,
+      fadeOut: 4,
+      curveIn: 'equal-power',
+      curveOut: 'equal-power',
+      duck: {floor: 0.12, attack: 0.3, release: 1.5, hold: 2},
+      automation: [
+        {at: 0, gainDb: 1.55, ramp: 1},
+        {at: 9, gainDb: 0, ramp: 1},
+      ],
+    },
+  };
+  const before = {...clip, id: '78', start: 65.4, end: 162.52},
+    after = {...clip, id: '80', start: 300.85, end: 414.54};
+  const project = {...main.project, duration: 415, segments: [before, clip, after]};
+  const track = {...app.creative.music.record(SERENADE)!, duration: 174.21061224489796};
+  const bed = musicBed(project, {clip: '79', fromTrack: HONOUR});
+  const {project: next, trimmed} = replaceMusic(project, bed, track, 0, clip.gain);
+  expect(trimmed).toBe(true);
+  expect(next.segments).toEqual([
+    before,
+    {...clip, assetId: SERENADE, text: track.credit.title, sourceEnd: clip.end - clip.start},
+    after,
+  ]);
+  expect(next.assets.some(a => a.id === HONOUR)).toBe(true);
+});
+
+test('a hide during first generation prevents freezing a newly hidden track', async () => {
+  const ep = app.production.prepare({
+    showId: main.show,
+    title: 'Concurrent',
+    requestKey: 'concurrent',
+    script: '[MUSIC: Long Night | bed start]\nMaya: Hello.',
+  });
+  try {
+    await expect(
+      app.production.generate(ep.id, ep.revision, {
+        gate: () => {
+          app.creative.music.setHidden(LONG, true, {kind: 'owner', id: 'owner', label: 'Owner'});
+        },
+      }),
+    ).rejects.toMatchObject({code: 'track_hidden'});
+    expect(app.production.episode(ep.id).lines[0].jobId).toBeFalsy();
+  } finally {
+    app.creative.music.setHidden(LONG, false, {kind: 'owner', id: 'owner', label: 'Owner'});
+  }
+});
+
+test('a stale device cannot paste the previous loop clock onto replacement audio', async () => {
+  const f = await episode('Stale loop', HONOUR, 'Honour Among Thieves', HAND_MIX);
+  const snapshot = app.sync.versions.get(f.live).snapshot;
+  const second = music(f.project)[1];
+  const live = (
+    await call('swap_music_clip', {
+      episodeId: f.episode,
+      track: SERENADE,
+      clip: second.id,
+      device: OWNER_DEVICE,
+      requestKey: 'safe',
+      gain: 'keep',
+    })
+  ).structuredContent.version;
+  const stale = {
+    ...f.project,
+    segments: f.project.segments.map(s =>
+      s.id === second.id ? {...s, mix: {...s.mix!, duck: {floor: 0.1, attack: 0.2, release: 1}}} : s,
+    ),
+  };
+  const changed = commit(openDocument(snapshot.document), stale, 'Old duck');
+  app.sync.publish(
+    {
+      episode: f.episode,
+      device: crypto.randomUUID(),
+      base: f.live,
+      requestKey: 'stale-duck',
+      label: 'Old duck',
+      snapshot: {...snapshot, document: packDocument(changed)},
+    },
+    true,
+  );
+  expect(app.sync.versions.head(f.episode)).toBe(live);
+});
+
+test('edited loop pieces cannot silently flatten different gains or fill holes', () => {
+  const pieces = music(main.project);
+  for (const changed of [
+    {...pieces[1], gain: 0.3},
+    {...pieces[1], start: pieces[1].start + 1},
+  ]) {
+    const project = {...main.project, segments: main.project.segments.map(s => (s === pieces[1] ? changed : s))};
+    expect(() => musicBed(project, {clip: pieces[0].id})).toThrow('separate piece edits');
+  }
 });

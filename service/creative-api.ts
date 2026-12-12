@@ -1,3 +1,4 @@
+import {currentProject, openDocument} from '../studio/model';
 import {PronunciationAudio} from './pronunciation-audio';
 /** Agent-discoverable research memory and sourced music, with owner selection. */
 import {BULK_PRONUNCIATION_LIMIT, ShowResources} from './show-resources';
@@ -8,6 +9,7 @@ import type {Production} from './production';
 import type {AudioStore} from './sync-audio';
 import type {HTTPTransport} from './providers/http-result';
 import {Forbidden, NotFound} from './errors';
+import {allowsEpisode, callerScope} from './resource-scope';
 import {newRequestId} from './log';
 import {errorResponse, readJson} from './http/respond';
 import {
@@ -98,6 +100,7 @@ export class CreativeApi {
   readonly music: MusicLibrary;
   readonly reference: PronunciationAudio;
   private readonly production: Production;
+  private readonly store: Store;
   constructor(
     store: Store,
     production: Production,
@@ -109,6 +112,7 @@ export class CreativeApi {
       production.show(id);
     });
     this.production = production;
+    this.store = store;
     this.music = new MusicLibrary(store, audio, transport, download);
     this.reference = new PronunciationAudio(store, this.resources, audio, download);
   }
@@ -154,11 +158,15 @@ export class CreativeApi {
     return {...result, audio: {...result.audio, url: '/v1/sync/audio/' + result.audio.hash + '/file'}};
   }
   /** Retained music usable by [MUSIC: …] cues, optionally filtered by origin and a case-insensitive query. */
-  library(source: 'all' | 'owner' | 'openverse' = 'all', query = ''): {items: MusicLibraryItem[]} {
+  library(
+    source: 'all' | 'owner' | 'openverse' = 'all',
+    query = '',
+    includeHidden = false,
+  ): {items: MusicLibraryItem[]} {
     const q = query.trim().toLocaleLowerCase();
     return {
       items: this.music
-        .library()
+        .library(includeHidden)
         .filter(i => source === 'all' || i.source === source)
         .filter(
           i =>
@@ -167,6 +175,45 @@ export class CreativeApi {
               f.toLocaleLowerCase().includes(q),
             ),
         ),
+    };
+  }
+  /** A version also retains past audio for undo. Only count references in the active timeline. */
+  liveEpisodes(src: string, context: Pick<ToolContext, 'owner' | 'principal'>) {
+    const scope = callerScope(context),
+      rows = this.store.db
+        .query(
+          `SELECT h.episode, json_extract(e.data,'$.title') AS title, json_extract(e.data,'$.show.id') AS show, v.body
+         FROM cloud_heads h JOIN cloud_versions v ON v.id=h.version JOIN episodes e ON e.id=h.episode
+         WHERE instr(v.body,?)>0
+           AND NOT EXISTS (SELECT 1 FROM episode_tombstones t WHERE t.episode=h.episode)
+           AND NOT EXISTS (SELECT 1 FROM show_tombstones s WHERE s.show=json_extract(e.data,'$.show.id'))
+         ORDER BY json_extract(e.data,'$.created'),e.rowid`,
+        )
+        .iterate(src) as IterableIterator<{episode: string; title: string; show: string; body: string}>;
+    const uses = [];
+    for (const row of rows) {
+      if (scope && !allowsEpisode(scope, row.show, row.episode)) continue;
+      const project = currentProject(openDocument(JSON.parse(row.body).document)),
+        assets = new Set(project.assets.filter(a => a.src === src).map(a => a.id));
+      if (project.segments.some(s => assets.has(s.assetId))) uses.push({episodeId: row.episode, title: row.title});
+    }
+    return uses;
+  }
+  /** hide_music_track: soft-hides or unhides a retained track, recording who did it and why. */
+  hide(v: {trackId: string; hidden: boolean; reason?: string}, context: ToolContext) {
+    const by =
+      context.owner || !context.principal
+        ? {kind: 'owner' as const, id: 'owner', label: 'Owner'}
+        : {kind: 'agent' as const, id: context.principal.id, label: context.principal.label};
+    const {record, changed, hiddenAt} = this.music.setHidden(v.trackId, v.hidden, by, v.reason ?? '');
+    return {
+      trackId: record.id,
+      title: record.credit.title,
+      source: record.credit.catalog === 'owner' ? ('owner' as const) : ('openverse' as const),
+      hidden: hiddenAt !== null,
+      changed,
+      hiddenAt,
+      liveEpisodes: this.liveEpisodes(record.src, context),
     };
   }
   /** Openverse search, the owner's own library, or both (owner matches first, on the first page only). */
@@ -223,8 +270,9 @@ export class CreativeApi {
       }
       const license = /^\/v1\/music\/licenses\/([a-f0-9]{64})$/.exec(p);
       if (license && req.method === 'GET') {
+        // Hidden tracks keep their license record: versions that play them still need it.
         const document = this.music
-          .library()
+          .library(true)
           .map(i => i.ownerLicense?.document)
           .find(d => d?.hash === license[1]);
         if (!document) throw new NotFound('No retained music license document has this identity.');
@@ -451,14 +499,54 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
         'List retained music usable in [MUSIC: <id or title> | <action>] script cues: the owner’s own tracks (source "owner", with their license record) and imported Openverse sources (source "openverse"). Each item has loudness {integrated LUFS, truePeak dBTP} at unity, measured at import (older imports are measured on first listing; null until then), which "level auto" cues match to the voices. Optional query filters title, creator, license or licensor.',
       annotations: readOnly,
       input: z
-        .object({source: z.enum(['all', 'owner', 'openverse']).default('all'), query: text(160).optional()})
+        .object({
+          source: z.enum(['all', 'owner', 'openverse']).default('all'),
+          query: text(160).optional(),
+          includeHidden: z
+            .boolean()
+            .default(false)
+            .describe('Also list tracks taken out of the library with hide_music_track (hidden: true).'),
+        })
         .strict(),
-      output: out({items: z.array(out({id: z.string(), source: z.string(), title: z.string()}))}),
+      output: out({
+        items: z.array(out({id: z.string(), source: z.string(), title: z.string(), hidden: z.boolean()})),
+      }),
       handler: async v => {
         // Lazy backfill: imports made before loudness was stored are measured once.
-        await creative.music.backfillLoudness();
-        return creative.library(v.source, v.query ?? '');
+        await creative.music.backfillLoudness(25, v.includeHidden);
+        const hidden = creative.music.hiddenIds();
+        return {
+          items: creative
+            .library(v.source, v.query ?? '', v.includeHidden)
+            .items.map(i => ({...i, hidden: hidden.has(i.id)})),
+        };
       },
+    }),
+    defineTool({
+      name: 'hide_music_track',
+      access: 'generate',
+      archived: 'none',
+      scope: 'global',
+      description:
+        'Take a retained music track out of the library (hidden true, the default) or bring it back (hidden false). A hidden track leaves list_music_library (unless includeHidden), find_music_sources and the tracks new [MUSIC: …] cues and swap_music_clip may pick; nothing is deleted, and every version that already plays it keeps reading and rendering it. Returns the track, whether this call changed anything, when it was hidden, and liveEpisodes: the live episodes (in your scope) whose live version still plays it. Spends no credits.',
+      annotations: idempotent,
+      input: z
+        .object({
+          trackId: uuid().describe('A music library id (list_music_library).'),
+          hidden: z.boolean().default(true),
+          reason: text(500).optional().describe('Why, for the record (for example "Replaced on Strixhaven 1").'),
+        })
+        .strict(),
+      output: out({
+        trackId: z.string(),
+        title: z.string(),
+        source: z.string(),
+        hidden: z.boolean(),
+        changed: z.boolean(),
+        hiddenAt: z.number().nullable(),
+        liveEpisodes: z.array(out({episodeId: z.string(), title: z.string()})),
+      }),
+      handler: (v, c) => creative.hide(v, c),
     }),
     defineTool({
       name: 'get_music_import',

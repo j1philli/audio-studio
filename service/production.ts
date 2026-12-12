@@ -90,6 +90,7 @@ export const DEFAULT_WPM = 150;
 const ESTIMATE_JOB = '00000000-0000-4000-8000-000000000000';
 /** Retained music a script's [MUSIC: …] cues may cite (the creative music library). */
 export type MusicCatalog = {
+  isHidden(id: string): boolean;
   references(): MusicReference[];
   record(id: string): {
     id: string;
@@ -1952,6 +1953,11 @@ export class Production {
         );
         const refs = Object.fromEntries(episode.cues.flatMap(c => (c.music?.id ? [[c.music.ref, c.music.id]] : [])));
         if (!queued.size && Object.keys(refs).length) {
+          // A hide while awaiting the provider schema wins over a new selection.
+          if (Object.values(refs).some(track => this.music?.isHidden(track)))
+            throw new Conflict('A music track was hidden. Refresh the draft before generating.', {
+              code: 'track_hidden',
+            });
           // Freeze music references so later library imports never re-point a generated episode's cues.
           const stored = this.stored(id);
           this.store.db

@@ -339,6 +339,20 @@ export function addNoteReviewTables(db: Database) {
 }
 // ---- end v16 --------------------------------------------------------------------------------------
 
+// ---- v17: hidden music library tracks (music-library.ts) ----------------------------------------
+/**
+ * A soft hide: the track stays retained (existing versions keep playing and rendering it) but leaves the
+ * library list, owner search and new cues. Additive: 0.20.x never reads the table, and unhiding deletes the row.
+ */
+export const musicHiddenTables = [
+  'CREATE TABLE IF NOT EXISTS music_hidden(track TEXT PRIMARY KEY,hidden_at INTEGER NOT NULL,by_kind TEXT NOT NULL,by_id TEXT NOT NULL,by_label TEXT NOT NULL,reason TEXT NOT NULL)',
+];
+/** Idempotent, so `MusicLibrary` can call it on an unmigrated database (unit tests). */
+export function addMusicHiddenTables(db: Database) {
+  for (const sql of musicHiddenTables) db.exec(sql);
+}
+// ---- end v17 --------------------------------------------------------------------------------------
+
 export const migrations: readonly Migration[] = [
   {
     version: 1,
@@ -460,6 +474,12 @@ export const migrations: readonly Migration[] = [
     version: 16,
     description: 'Review queue: note review states, events, links and request replies (note_reviews…).',
     up: addNoteReviewTables,
+  },
+  // v17: hidden music library tracks (see musicHiddenTables above). Additive and re-runnable after a rollback to 16.
+  {
+    version: 17,
+    description: 'Hidden music library tracks (music_hidden).',
+    up: addMusicHiddenTables,
   },
 ];
 

@@ -12,6 +12,8 @@ import {resolveMusic, searchMusic} from './music-discovery';
 import {publicAudioResponse} from './public-audio';
 import {downloadMedia, processMedia} from './media';
 import {LoudnessCache, measureEnvelope, measureSlots} from './loudness';
+import {addMusicHiddenTables} from './migrations';
+import {NotFound, Conflict} from './errors';
 import type {TrackEnvelope} from '../studio/music-loops';
 import type {HTTPTransport} from './providers/http-result';
 import {
@@ -115,6 +117,57 @@ export class MusicLibrary {
     store.db.exec(
       'CREATE TABLE IF NOT EXISTS music_imports(key TEXT PRIMARY KEY,catalog TEXT NOT NULL,id TEXT NOT NULL,status TEXT NOT NULL,result TEXT,error TEXT NOT NULL);',
     );
+    addMusicHiddenTables(store.db);
+  }
+  /** Openverse imports of one catalog recording share the first ready library row. Owner ids are distinct. */
+  private libraryId(id: string) {
+    const row = this.store.db
+      .query(
+        `SELECT id FROM music_imports WHERE status='ready' AND result IS NOT NULL AND catalog NOT LIKE 'owner:%'
+       AND catalog=(SELECT catalog FROM music_imports WHERE id=? LIMIT 1) ORDER BY rowid LIMIT 1`,
+      )
+      .get(id) as {id: string} | null;
+    return row?.id ?? id;
+  }
+  /** Ids of hidden tracks (music_hidden). */
+  hiddenIds(): Set<string> {
+    return new Set(
+      (this.store.db.query('SELECT track FROM music_hidden').all() as {track: string}[]).map(r => r.track),
+    );
+  }
+  /** True when the track was taken out of the library with hide_music_track. */
+  isHidden(id: string): boolean {
+    return this.hiddenAt(this.libraryId(id)) !== null;
+  }
+  /** When the track was hidden (epoch ms), or null when it is listed. */
+  private hiddenAt(id: string): number | null {
+    const row = this.store.db.query('SELECT hidden_at FROM music_hidden WHERE track=?').get(id) as {
+      hidden_at: number;
+    } | null;
+    return row ? row.hidden_at : null;
+  }
+  /**
+   * Soft-hides (or unhides) a retained track: it leaves library(), references() and owner search, while
+   * record() keeps returning it so versions that already play it still read and render. Unknown ids are
+   * refused (track_not_found). `changed` is false when the track was already in that state.
+   */
+  setHidden(
+    id: string,
+    hidden: boolean,
+    by: {kind: 'owner' | 'agent'; id: string; label: string},
+    reason = '',
+    now = Date.now(),
+  ) {
+    const libraryId = this.libraryId(id);
+    const record = this.record(libraryId);
+    if (!record)
+      throw new NotFound('No retained music track has this id. See list_music_library.', {code: 'track_not_found'});
+    const changed = hidden
+      ? this.store.db
+          .query('INSERT OR IGNORE INTO music_hidden VALUES(?,?,?,?,?,?)')
+          .run(libraryId, now, by.kind, by.id, by.label, reason).changes > 0
+      : this.store.db.query('DELETE FROM music_hidden WHERE track=?').run(libraryId).changes > 0;
+    return {record, changed, hiddenAt: this.hiddenAt(libraryId)};
   }
   async search(value: unknown) {
     const now = Date.now();
@@ -122,13 +175,24 @@ export class MusicLibrary {
     if (this.searches.length >= 30)
       throw new Error('Music search reached its per-minute limit. Saved sources remain available.');
     this.searches.push(now);
-    return searchMusic(value, this.transport);
+    const result = await searchMusic(value, this.transport);
+    const hidden = new Set(
+      (
+        this.store.db.query('SELECT catalog FROM music_imports JOIN music_hidden ON id=track').all() as {
+          catalog: string;
+        }[]
+      ).map(r => r.catalog),
+    );
+    return {...result, items: result.items.filter(i => !hidden.has(i.id))};
   }
   async import(value: unknown) {
     const v = input.parse(value),
       owned = this.record(v.id);
     // The owner's own tracks are already retained: importing one by its id just returns it (the app's preview path).
-    if (owned?.credit.catalog === 'owner') return owned;
+    if (owned?.credit.catalog === 'owner') {
+      if (this.isHidden(v.id)) throw new Conflict('This track is hidden.', {code: 'track_hidden'});
+      return owned;
+    }
     const row = this.store.db
       .transaction(() => {
         const prior = this.store.db.query('SELECT * FROM music_imports WHERE key=?').get(v.requestKey) as {
@@ -140,6 +204,8 @@ export class MusicLibrary {
           if (prior.catalog !== v.id) throw new Error('This import request already names a different music source.');
           return prior;
         }
+        if (this.store.db.query('SELECT 1 FROM music_imports JOIN music_hidden ON id=track WHERE catalog=?').get(v.id))
+          throw new Conflict('This music source is hidden. Unhide the retained track first.', {code: 'track_hidden'});
         if ((this.store.db.query('SELECT COUNT(*) AS n FROM music_imports').get() as {n: number}).n >= 1000)
           throw new Error('The service music library reached 1,000 retained imports. Existing sources are preserved.');
         const retained = this.retainedBytes();
@@ -293,9 +359,9 @@ export class MusicLibrary {
     return loudness;
   }
   /** Backfills up to `limit` retained items that have no loudness yet (list_music_library calls it). */
-  async backfillLoudness(limit = 25) {
+  async backfillLoudness(limit = 25, includeHidden = false) {
     let measured = 0;
-    for (const item of this.library())
+    for (const item of this.library(includeHidden))
       if (!item.loudness && measured < limit) {
         await this.ensureLoudness(item.id);
         measured++;
@@ -318,9 +384,13 @@ export class MusicLibrary {
       /\.(raw|wav)$/.test(name),
     );
   }
-  /** Every retained music item (Openverse imports and owner tracks), oldest first, one per source. */
-  library(): MusicLibraryItem[] {
-    const rows = this.store.db
+  /**
+   * Every retained music item (Openverse imports and owner tracks), oldest first, one per source. Hidden
+   * tracks are left out unless `includeHidden` (record() still returns them).
+   */
+  library(includeHidden = false): MusicLibraryItem[] {
+    const hidden = includeHidden ? new Set<string>() : this.hiddenIds(),
+      rows = this.store.db
         .query("SELECT result FROM music_imports WHERE result IS NOT NULL AND status='ready' ORDER BY rowid")
         .all() as {result: string}[],
       seen = new Set<string>(),
@@ -338,6 +408,7 @@ export class MusicLibrary {
         catalog = source === 'owner' ? value.id : credit.id;
       if (seen.has(catalog)) continue;
       seen.add(catalog);
+      if (hidden.has(value.id)) continue;
       items.push({
         id: value.id,
         source,
