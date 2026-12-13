@@ -18,18 +18,17 @@ test "F flags with the caret in the note, Shift+Return files it, then Space play
   expect tree missing "mark-composer"
   expect state textEditing == false
   expect state controlFocused == false
+  // Shift+Return saves at once, not on the 500 ms typing pause.
+  clock data
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .kind == "fix"
+  expect state workspace.markers.0 .comment == "Too loud"
   type "root" key "Space"
   clock data
   expect state paused == false
   type "root" key "Space"
   clock data
   expect state paused == true
-  clock +600
-  clock data
-  clock settle
-  expect state workspace.markers.length == 1
-  expect state workspace.markers.0 .kind == "fix"
-  expect state workspace.markers.0 .comment == "Too loud"
   expect no failures
 
 test "a click on the flag puts the caret in the note; Return keeps writing and Escape hands Space back" on macos
