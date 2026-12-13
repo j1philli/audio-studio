@@ -9,7 +9,7 @@ import type {Production} from './production';
 import type {AudioStore} from './sync-audio';
 import type {HTTPTransport} from './providers/http-result';
 import {Forbidden, NotFound} from './errors';
-import {allowsEpisode, callerScope} from './resource-scope';
+import {callerScope, outOfScope} from './resource-scope';
 import {newRequestId} from './log';
 import {errorResponse, readJson} from './http/respond';
 import {
@@ -178,29 +178,33 @@ export class CreativeApi {
     };
   }
   /** A version also retains past audio for undo. Only count references in the active timeline. */
-  liveEpisodes(src: string, context: Pick<ToolContext, 'owner' | 'principal'>) {
-    const scope = callerScope(context),
-      rows = this.store.db
-        .query(
-          `SELECT h.episode, json_extract(e.data,'$.title') AS title, json_extract(e.data,'$.show.id') AS show, v.body
+  private liveEpisodes(sources: Set<string>) {
+    const rows = this.store.db
+      .query(
+        `SELECT h.episode, json_extract(e.data,'$.title') AS title, v.body
          FROM cloud_heads h JOIN cloud_versions v ON v.id=h.version JOIN episodes e ON e.id=h.episode
-         WHERE instr(v.body,?)>0
+         WHERE EXISTS (SELECT 1 FROM json_each(?) AS src WHERE instr(v.body,src.value)>0)
            AND NOT EXISTS (SELECT 1 FROM episode_tombstones t WHERE t.episode=h.episode)
            AND NOT EXISTS (SELECT 1 FROM show_tombstones s WHERE s.show=json_extract(e.data,'$.show.id'))
          ORDER BY json_extract(e.data,'$.created'),e.rowid`,
-        )
-        .iterate(src) as IterableIterator<{episode: string; title: string; show: string; body: string}>;
+      )
+      .iterate(JSON.stringify([...sources])) as IterableIterator<{episode: string; title: string; body: string}>;
     const uses = [];
     for (const row of rows) {
-      if (scope && !allowsEpisode(scope, row.show, row.episode)) continue;
       const project = currentProject(openDocument(JSON.parse(row.body).document)),
-        assets = new Set(project.assets.filter(a => a.src === src).map(a => a.id));
+        assets = new Set(project.assets.filter(a => sources.has(a.src)).map(a => a.id));
       if (project.segments.some(s => assets.has(s.assetId))) uses.push({episodeId: row.episode, title: row.title});
     }
     return uses;
   }
   /** hide_music_track: soft-hides or unhides a retained track, recording who did it and why. */
   hide(v: {trackId: string; hidden: boolean; reason?: string}, context: ToolContext) {
+    const scope = callerScope(context);
+    if (scope)
+      throw outOfScope(
+        'Changing shared music visibility requires access to all shows. Ask the owner to hide or restore this track.',
+        scope,
+      );
     const by =
       context.owner || !context.principal
         ? {kind: 'owner' as const, id: 'owner', label: 'Owner'}
@@ -213,7 +217,7 @@ export class CreativeApi {
       hidden: hiddenAt !== null,
       changed,
       hiddenAt,
-      liveEpisodes: this.liveEpisodes(record.src, context),
+      liveEpisodes: this.liveEpisodes(this.music.recordingSources(record.id)),
     };
   }
   /** Openverse search, the owner's own library, or both (owner matches first, on the first page only). */
@@ -528,7 +532,7 @@ export function creativeTools(creative: CreativeApi): ToolDefinition[] {
       archived: 'none',
       scope: 'global',
       description:
-        'Take a retained music track out of the library (hidden true, the default) or bring it back (hidden false). A hidden track leaves list_music_library (unless includeHidden), find_music_sources and the tracks new [MUSIC: …] cues and swap_music_clip may pick; nothing is deleted, and every version that already plays it keeps reading and rendering it. Returns the track, whether this call changed anything, when it was hidden, and liveEpisodes: the live episodes (in your scope) whose live version still plays it. Spends no credits.',
+        'Hide a shared track (hidden true, the default) or restore it (hidden false). Agents need generate access without show or episode restrictions. Once the owner hides a track, even one an agent already hid, only the owner can restore it. Hidden tracks stay available for existing versions and usage history. New cues, swaps, search and library listings exclude them unless the listing requests includeHidden. Returns changed, hiddenAt and liveEpisodes covering all imports of this recording. Spends no credits.',
       annotations: idempotent,
       input: z
         .object({

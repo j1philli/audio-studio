@@ -590,3 +590,26 @@ test('the guard never fails the call that asked: an error reports unavailable in
     unavailable: 'boom',
   });
 });
+
+test('a hidden recording keeps its title in frozen and legacy usage without becoming selectable', async () => {
+  const t = setup();
+  try {
+    const show = await t.show('History');
+    const old = await t.prepare(show.id, 'Earlier', bed('Signal Theme'));
+    const frozen = await t.prepare(show.id, 'Later', bed(THEME));
+    t.app.store.db
+      .query("UPDATE episodes SET data=json_set(data,'$.musicRefs',json(?)) WHERE id=?")
+      .run(JSON.stringify({[THEME]: THEME}), frozen.id);
+    expect((await t.owner('hide_music_track', {trackId: THEME})).structuredContent.hidden).toBe(true);
+    const page = (await t.agent('list_music_usage', {query: 'Signal Theme'})).structuredContent;
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({title: 'Signal Theme', trackId: THEME, resolved: true});
+    expect(page.items[0].uses.map((u: {episodeId: string}) => u.episodeId).sort()).toEqual([old.id, frozen.id].sort());
+    expect(t.app.production.musicReuse(frozen.id).warnings[0]?.title).toBe('Signal Theme');
+    expect(t.app.creative.music.references().some(r => r.id === THEME)).toBe(false);
+    // A proposed script only sees selectable tracks, including in its warnings.
+    expect(t.app.production.musicUsage.reuse({showId: show.id, script: bed(THEME)}).warnings).toEqual([]);
+  } finally {
+    t.close();
+  }
+});

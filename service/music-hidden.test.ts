@@ -71,12 +71,12 @@ function addTrack() {
   mkdirSync(join(app.store.dir, 'music-licenses'), {recursive: true});
   writeFileSync(app.creative.music.licensePath(licenseHash), licenseText);
 }
-async function liveEpisode(showId: string, title: string) {
+async function liveEpisode(showId: string, title: string, src = SRC) {
   const id = (await call('prepare_episode', {requestKey: 'p-' + title, showId, title, script: 'Maya: One.'}))
     .structuredContent.id as string;
   const file = join(dir, 'trial.wav');
   await Bun.write(file, Bun.file('studio/assets/trial.wav'));
-  const project = makeProject(undefined, SRC),
+  const project = makeProject(undefined, src),
     audio = await app.sync.audio.registerFile(file, project.assets[0].duration);
   app.sync.publish(
     {
@@ -88,7 +88,7 @@ async function liveEpisode(showId: string, title: string) {
         format: 1,
         document: packDocument(openDocument({...project, src: 'episode:' + id})),
         review: emptyReview(),
-        media: [{src: SRC, hash: audio.hash, bytes: audio.bytes, duration: audio.duration}],
+        media: [{src, hash: audio.hash, bytes: audio.bytes, duration: audio.duration}],
       },
     },
     true,
@@ -96,7 +96,7 @@ async function liveEpisode(showId: string, title: string) {
   return id;
 }
 
-test('a scoped agent sees only its own shows’ live episodes; hidden tracks keep their record and license', async () => {
+test('only unrestricted agents can change shared visibility; hidden tracks keep their record and license', async () => {
   addTrack();
   const cast = [{name: 'Maya', voiceId: 'maya', personality: ''}];
   const mine = app.production.saveShow({name: 'Mine', cast}),
@@ -107,21 +107,29 @@ test('a scoped agent sees only its own shows’ live episodes; hidden tracks kee
     app.agentTokens.issue({label: 'Scoped', scopes: ['generate'], days: 1, resources: {shows: [mine.id]}}).token,
   )!;
   expect(app.creative.music.isHidden(TRACK)).toBe(false);
-  const hidden = await call('hide_music_track', {trackId: TRACK, reason: 'Replaced'}, scoped);
+  const agent = app.agentTokens.verify(app.agentTokens.issue({label: 'Library', scopes: ['generate'], days: 1}).token)!;
+  expect((await call('hide_music_track', {trackId: TRACK}, scoped)).structuredContent.code).toBe('out_of_scope');
+  expect(app.creative.music.isHidden(TRACK)).toBe(false);
+  const hidden = await call('hide_music_track', {trackId: TRACK, reason: 'Replaced'}, agent);
   expect(hidden.isError).toBeUndefined();
   expect(hidden.structuredContent).toMatchObject({trackId: TRACK, source: 'owner', hidden: true, changed: true});
   expect(typeof hidden.structuredContent.hiddenAt).toBe('number');
-  expect(hidden.structuredContent.liveEpisodes).toEqual([{episodeId: a, title: 'Mine 1'}]);
-  // The owner sees every live episode that plays it.
-  const again = (await call('hide_music_track', {trackId: TRACK})).structuredContent;
-  expect(again.changed).toBe(false);
-  expect(again.hiddenAt).toBe(hidden.structuredContent.hiddenAt);
-  expect(again.liveEpisodes.map((e: any) => e.episodeId).sort()).toEqual([a, b].sort());
-  expect(app.store.db.query('SELECT reason,by_kind FROM music_hidden WHERE track=?').get(TRACK)).toEqual({
-    reason: 'Replaced',
-    by_kind: 'agent',
-  });
-
+  expect(hidden.structuredContent.liveEpisodes.map((e: {episodeId: string}) => e.episodeId).sort()).toEqual(
+    [a, b].sort(),
+  );
+  const limited = app.agentTokens.verify(
+    app.agentTokens.issue({
+      label: 'Limited',
+      scopes: ['generate'],
+      days: 1,
+      resources: {shows: [mine.id], episodes: [a]},
+    }).token,
+  )!;
+  const restore = {trackId: TRACK, hidden: false};
+  expect((await call('hide_music_track', restore, limited)).structuredContent.code).toBe('out_of_scope');
+  expect((await call('hide_music_track', restore, agent)).structuredContent.changed).toBe(true);
+  await call('hide_music_track', {trackId: TRACK, reason: 'Expired'});
+  expect((await call('hide_music_track', restore, agent)).structuredContent.code).toBe('owner_hidden');
   expect(app.creative.music.isHidden(TRACK)).toBe(true);
   expect(app.creative.music.record(TRACK)?.id).toBe(TRACK);
   expect(app.creative.music.library().map(i => i.id)).not.toContain(TRACK);
@@ -140,4 +148,50 @@ test('a scoped agent sees only its own shows’ live episodes; hidden tracks kee
   expect(app.creative.music.isHidden(TRACK)).toBe(false);
   expect((await call('hide_music_track', {trackId: TRACK, hidden: false})).structuredContent.changed).toBe(false);
   expect((await call('hide_music_track', {trackId: 'not-a-uuid'})).isError).toBe(true);
+});
+
+test('an owner can take responsibility for an agent hide without resetting the timestamp', async () => {
+  const id = crypto.randomUUID();
+  app.store.db
+    .query('INSERT INTO music_imports VALUES(?,?,?,?,?,?)')
+    .run(
+      'owner-' + id,
+      'owner:' + id,
+      id,
+      'ready',
+      JSON.stringify({id, src: 'recording/' + id, credit: {catalog: 'owner', title: 'Old track'}}),
+      '',
+    );
+  const agent = app.agentTokens.verify(app.agentTokens.issue({label: 'Bot', scopes: ['generate'], days: 1}).token)!;
+  const first = (await call('hide_music_track', {trackId: id, reason: 'Old'}, agent)).structuredContent;
+  const claim = {trackId: id, reason: 'Expired'};
+  const owner = (await call('hide_music_track', claim)).structuredContent;
+  expect(owner).toMatchObject({hidden: true, changed: true, hiddenAt: first.hiddenAt});
+  expect((await call('hide_music_track', claim)).structuredContent.changed).toBe(false);
+  expect((await call('hide_music_track', {trackId: id, hidden: false}, agent)).structuredContent.code).toBe(
+    'owner_hidden',
+  );
+  expect(app.store.db.query('SELECT reason,by_kind FROM music_hidden WHERE track=?').get(id)).toEqual({
+    reason: 'Expired',
+    by_kind: 'owner',
+  });
+});
+
+test('hiding any import of an Openverse recording reports live uses of every sibling', async () => {
+  const catalog = crypto.randomUUID(),
+    first = crypto.randomUUID(),
+    other = crypto.randomUUID();
+  const src = (id: string) => 'app:/data/recordings/' + id + '.wav';
+  const show = app.production.saveShow({name: 'Openverse', cast: [{name: 'Maya', voiceId: 'maya', personality: ''}]});
+  for (const id of [first, other]) {
+    const result = {id, src: src(id), credit: {id: catalog, catalog: 'openverse', title: 'Shared song'}};
+    app.store.db
+      .query('INSERT INTO music_imports VALUES(?,?,?,?,?,?)')
+      .run('key-' + id, catalog, id, 'ready', JSON.stringify(result), '');
+  }
+  const a = await liveEpisode(show.id, 'Recording A', src(first)),
+    b = await liveEpisode(show.id, 'Recording B', src(other));
+  const reply = (await call('hide_music_track', {trackId: other})).structuredContent;
+  expect(reply.trackId).toBe(first);
+  expect(reply.liveEpisodes.map((e: {episodeId: string}) => e.episodeId).sort()).toEqual([a, b].sort());
 });

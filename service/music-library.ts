@@ -13,7 +13,7 @@ import {publicAudioResponse} from './public-audio';
 import {downloadMedia, processMedia} from './media';
 import {LoudnessCache, measureEnvelope, measureSlots} from './loudness';
 import {addMusicHiddenTables} from './migrations';
-import {NotFound, Conflict} from './errors';
+import {NotFound, Conflict, Forbidden} from './errors';
 import type {TrackEnvelope} from '../studio/music-loops';
 import type {HTTPTransport} from './providers/http-result';
 import {
@@ -137,19 +137,23 @@ export class MusicLibrary {
   }
   /** True when the track was taken out of the library with hide_music_track. */
   isHidden(id: string): boolean {
-    return this.hiddenAt(this.libraryId(id)) !== null;
+    return !!this.store.db.query('SELECT 1 FROM music_hidden WHERE track=?').get(this.libraryId(id));
   }
-  /** When the track was hidden (epoch ms), or null when it is listed. */
-  private hiddenAt(id: string): number | null {
-    const row = this.store.db.query('SELECT hidden_at FROM music_hidden WHERE track=?').get(id) as {
-      hidden_at: number;
-    } | null;
-    return row ? row.hidden_at : null;
+  /** An Openverse catalog recording can be retained under several distinct audio paths. */
+  recordingSources(id: string): Set<string> {
+    const rows = this.store.db
+      .query(
+        `SELECT json_extract(result,'$.src') AS src FROM music_imports
+       WHERE status='ready' AND result IS NOT NULL AND (id=? OR
+       (catalog NOT LIKE 'owner:%' AND catalog=(SELECT catalog FROM music_imports WHERE id=? LIMIT 1)))`,
+      )
+      .all(id, id) as {src: string}[];
+    return new Set(rows.map(r => r.src));
   }
   /**
    * Soft-hides (or unhides) a retained track: it leaves library(), references() and owner search, while
    * record() keeps returning it so versions that already play it still read and render. Unknown ids are
-   * refused (track_not_found). `changed` is false when the track was already in that state.
+   * refused (track_not_found). An owner can adopt an agent hide, retaining the original hidden time.
    */
   setHidden(
     id: string,
@@ -158,16 +162,36 @@ export class MusicLibrary {
     reason = '',
     now = Date.now(),
   ) {
-    const libraryId = this.libraryId(id);
-    const record = this.record(libraryId);
-    if (!record)
-      throw new NotFound('No retained music track has this id. See list_music_library.', {code: 'track_not_found'});
-    const changed = hidden
-      ? this.store.db
-          .query('INSERT OR IGNORE INTO music_hidden VALUES(?,?,?,?,?,?)')
-          .run(libraryId, now, by.kind, by.id, by.label, reason).changes > 0
-      : this.store.db.query('DELETE FROM music_hidden WHERE track=?').run(libraryId).changes > 0;
-    return {record, changed, hiddenAt: this.hiddenAt(libraryId)};
+    return this.store.db
+      .transaction(() => {
+        const libraryId = this.libraryId(id),
+          record = this.record(libraryId);
+        if (!record)
+          throw new NotFound('No retained music track has this id. See list_music_library.', {code: 'track_not_found'});
+        const prior = this.store.db
+          .query('SELECT hidden_at,by_kind FROM music_hidden WHERE track=?')
+          .get(libraryId) as {hidden_at: number; by_kind: string} | null;
+        if (!hidden) {
+          if (prior?.by_kind === 'owner' && by.kind !== 'owner')
+            throw new Forbidden('Only the owner can restore a track the owner hid.', {code: 'owner_hidden'});
+          if (prior) this.store.db.query('DELETE FROM music_hidden WHERE track=?').run(libraryId);
+          return {record, changed: !!prior, hiddenAt: null};
+        }
+        const changed = !prior || (prior.by_kind === 'agent' && by.kind === 'owner');
+        const hiddenAt = prior?.hidden_at ?? now;
+        if (changed)
+          this.store.db
+            .query(
+              'INSERT OR REPLACE INTO music_hidden(track,hidden_at,by_kind,by_id,by_label,reason) VALUES(?,?,?,?,?,?)',
+            )
+            .run(libraryId, hiddenAt, by.kind, by.id, by.label, reason);
+        return {record, changed, hiddenAt};
+      })
+      .immediate();
+  }
+  private assertCatalogVisible(catalog: string) {
+    if (this.store.db.query('SELECT 1 FROM music_imports JOIN music_hidden ON id=track WHERE catalog=?').get(catalog))
+      throw new Conflict('This music source is hidden. Unhide the retained track first.', {code: 'track_hidden'});
   }
   async search(value: unknown) {
     const now = Date.now();
@@ -202,10 +226,10 @@ export class MusicLibrary {
         } | null;
         if (prior) {
           if (prior.catalog !== v.id) throw new Error('This import request already names a different music source.');
-          return prior;
+          if (prior.result) return prior;
         }
-        if (this.store.db.query('SELECT 1 FROM music_imports JOIN music_hidden ON id=track WHERE catalog=?').get(v.id))
-          throw new Conflict('This music source is hidden. Unhide the retained track first.', {code: 'track_hidden'});
+        this.assertCatalogVisible(v.id);
+        if (prior) return prior;
         if ((this.store.db.query('SELECT COUNT(*) AS n FROM music_imports').get() as {n: number}).n >= 1000)
           throw new Error('The service music library reached 1,000 retained imports. Existing sources are preserved.');
         const retained = this.retainedBytes();
@@ -276,6 +300,8 @@ export class MusicLibrary {
             result: string | null;
           };
           if (prior.result) return JSON.parse(prior.result);
+          // An older import finishing after a hide would otherwise become the first ready catalog row.
+          this.assertCatalogVisible(v.id);
           this.store.db
             .query('UPDATE music_imports SET status=?,result=?,error=? WHERE key=?')
             .run('ready', JSON.stringify(result), '', v.requestKey);
@@ -429,8 +455,10 @@ export class MusicLibrary {
     return items;
   }
   /** What a [MUSIC: …] cue may cite: the item id, its catalog source id, or its title. */
-  references(): MusicReference[] {
-    return this.library().map(i => ({
+  references(includeHidden = false): (MusicReference & {hidden?: boolean})[] {
+    const hidden = includeHidden ? this.hiddenIds() : null;
+    return this.library(includeHidden).map(i => ({
+      ...(hidden?.has(i.id) ? {hidden: true} : {}),
       id: i.id,
       title: i.title,
       catalog: i.catalog,

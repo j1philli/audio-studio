@@ -23,9 +23,11 @@ Applying publishes a new live edit with the old version as parent. Older recordi
 
 ## Hide or restore a track
 
-Call `hide_music_track` with `trackId` and an optional `reason` (requires `generate`). This affects the shared library. The response lists only the caller's accessible live episodes that still use the track. New cue resolution, searches and swaps exclude hidden tracks. Refresh cached library searches on devices. Previously generated episodes, archive audio and license documents remain available.
+Call `hide_music_track` with `trackId` and an optional `reason`. This changes the shared library for every show. Agents need `generate` without show or episode restrictions. A restricted agent receives `out_of_scope` and should ask the owner to make the change.
 
-To undo, find the ID with `list_music_library({includeHidden: true})` and pass `hidden: false` to `hide_music_track`.
+The response lists episodes whose live timeline uses any import of the same recording. New cue resolution, searches and swaps exclude hidden tracks. Refresh cached library searches on devices. Previously generated episodes, usage history, archive audio and license documents remain available.
+
+To undo, find the ID with `list_music_library({includeHidden: true})` and pass `hidden: false` to `hide_music_track`. Only the owner can restore a track the owner hid. If the owner hides a track an agent already hid, the service records the owner and reason, preserves the original timestamp and returns `changed: true`. An agent attempting to undo that decision receives `owner_hidden`.
 
 ## Service rollout
 
