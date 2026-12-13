@@ -182,3 +182,44 @@ test "a phone's tap on the flag leaves the keyboard down" on ios
   expect state markFocusWanted == false
   expect state textEditing == false
   expect no failures
+
+test "F on a pushed route opens Review with the caret in the note" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "section-review"
+  clock data
+  clock settle
+  tap "open-quality"
+  clock data
+  clock settle
+  type "root" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state workspace.markers.length == 1
+  expect no failures
+
+test "F on a pushed route while playing opens Review with the caret in the note" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "section-review"
+  clock data
+  clock settle
+  tap "open-quality"
+  clock data
+  clock settle
+  type "root" key "Space"
+  clock data
+  expect state paused == false
+  type "root" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state paused == false
+  expect no failures
