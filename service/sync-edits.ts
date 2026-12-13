@@ -346,6 +346,19 @@ export class AgentEdits {
       h = this.load(head),
       t = this.load(tip);
     try {
+      // A late device mix or trim targets the old recording. Its loop clock can silence a
+      // replacement piece, so keep the device version for comparison instead of combining them.
+      const live = new Map(h.project.segments.map(s => [s.id, s])),
+        arriving = new Map(t.project.segments.map(s => [s.id, s]));
+      for (const old of b.project.segments) {
+        if (old.role !== 'music') continue;
+        const now = live.get(old.id),
+          edit = arriving.get(old.id);
+        if (now && now.assetId !== old.assetId && edit?.assetId !== now.assetId && stableJSON(edit) !== stableJSON(old))
+          throw new Error(
+            'This edit changes a music clip whose recording was replaced. Compare the versions to choose.',
+          );
+      }
       if (policy === 'strict') {
         const timeline = mergeTimeline(b.project, h.project, t.project);
         if (!timeline.ready)

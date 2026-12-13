@@ -44,6 +44,17 @@ test('music import preserves provenance, stereo PCM identity and one completed i
     expect(library.status('bed-one')?.status).toBe('ready');
     expect(await library.import({id, requestKey: 'bed-one'})).toEqual(result);
     expect(downloads).toBe(1);
+    // Multiple imports of one Openverse source have a single library entry.
+    const other = crypto.randomUUID();
+    store.db
+      .query('INSERT INTO music_imports VALUES(?,?,?,?,?,?)')
+      .run('other', id, other, 'ready', JSON.stringify({...result, id: other}), '');
+    library.setHidden(result.id, true, {kind: 'owner', id: 'owner', label: 'Owner'});
+    expect(await library.import({id, requestKey: 'bed-one'})).toEqual(result);
+    expect(library.isHidden(other)).toBe(true);
+    expect(library.references()).toEqual([]);
+    await expect(library.import({id, requestKey: 'new-bed'})).rejects.toMatchObject({code: 'track_hidden'});
+    expect(downloads).toBe(1);
     const probe = JSON.parse(
       await runMedia([
         'ffprobe',

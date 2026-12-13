@@ -2,6 +2,9 @@
 import {join} from 'node:path';
 import {z} from 'zod';
 import {CloudVersions} from './sync';
+import {musicBed, replaceMusic} from './music-swap';
+import {GAIN_LIMIT} from '../studio/mix-controls';
+import {measureSlots} from './loudness';
 import {AgentEdits, restoreInput, type Author, type LiveKind} from './sync-edits';
 import {overlaps, type Overwrite} from '../studio/sync-merge';
 import {snapshotRecordings, type CloudSnapshot} from '../studio/sync-format';
@@ -732,7 +735,10 @@ export class SyncApi {
     // A request made before DEV-44 (a version under this key, no recorded reply) reports what became of it.
     const legacy = this.versions.request(episode, device, v.requestKey);
     if (legacy && !this.edits.hasAction(episode, device, v.requestKey, 'propose')) {
-      if (this.versions.get(legacy.version).label !== v.label)
+      if (
+        this.edits.hasAction(episode, device, v.requestKey, 'swap-music') ||
+        this.versions.get(legacy.version).label !== v.label
+      )
         throw new Conflict('This request key already names a different edit.', {code: 'request_key_reused'});
       return this.withContext({
         ...legacy,
@@ -820,21 +826,15 @@ export class SyncApi {
         )
           overwrote.push({clip: c.id, group: 'edited since your base'});
     }
-    const published = this.versions.publish(
-      {
-        episode,
-        device,
-        requestKey: v.requestKey,
-        base: head,
-        label: v.label,
-        snapshot: {...branch.snapshot, document: packDocument(after)},
-      },
-      true,
+    const published = this.publishEdit(
+      episode,
+      device,
+      head,
+      v.requestKey,
+      v.label,
+      {...branch.snapshot, document: packDocument(after)},
+      overwrote,
     );
-    if (!published.published) throw new Conflict('The episode changed while this edit landed. Try again.');
-    this.edits.recordPublication(published.version, true);
-    this.edits.supersede(published.version);
-    this.onLive({episode, version: published.version, previous: head, kind: 'edit', overwrote});
     return {
       ...published,
       head: published.version,
@@ -848,6 +848,128 @@ export class SyncApi {
       // Round 6: markers whose line this edit removed keep their last time.
       ...(settled.unresolved.length ? {markersUnresolved: settled.unresolved} : {}),
     };
+  }
+  /** The caller's edits.action transaction covers publication, history, live effects and the retry receipt. */
+  private publishEdit(
+    episode: string,
+    device: string,
+    head: string,
+    requestKey: string,
+    label: string,
+    snapshot: CloudSnapshot,
+    overwrote: Overwrite[],
+  ) {
+    const published = this.versions.publish({episode, device, requestKey, base: head, label, snapshot}, true);
+    if (!published.published) throw new Conflict('The episode changed while this edit landed. Try again.');
+    this.edits.recordPublication(published.version, true);
+    this.edits.supersede(published.version);
+    this.onLive({episode, version: published.version, previous: head, kind: 'edit', overwrote});
+    return published;
+  }
+
+  async swapMusic(v: zv4.output<typeof swapInput>, principal: AgentPrincipal | null) {
+    this.assertLiveWriter(principal);
+    const {episodeId: episode, requestKey, dryRun, device: ownerDevice, ...payload} = v,
+      device = principal?.id ?? ownerDevice;
+    if (!dryRun && !device) throw new Invalid('Owner MCP clients must persist and provide a device UUID.');
+    if (principal) this.production.assertAgentMayChange(episode);
+    // Look up retries before inspecting live or the library. Either may have changed after the first call.
+    if (!dryRun && device && this.edits.hasAction(episode, device, requestKey, 'swap-music'))
+      return this.edits.action(episode, device, requestKey, 'swap-music', payload, () => {
+        throw new Error('A stored reply was expected.');
+      });
+    const head = this.versions.head(episode);
+    if (!head) throw new Conflict('This episode has no live version to edit.', {code: 'not_ready'});
+    const checkHead = (liveVersion: string | null) => {
+      if (head !== liveVersion || (v.expectedLiveVersion && v.expectedLiveVersion !== liveVersion))
+        throw new Conflict('Live changed. Check the music on the new version and try again.', {
+          code: 'live_moved',
+          details: {liveVersion},
+        });
+    };
+    checkHead(head);
+    const library = this.production.music,
+      track = library?.record(v.track);
+    if (!library || !track) throw new NotFound('Choose a track from list_music_library.', {code: 'track_not_found'});
+    const checkVisible = () => {
+      if (library.isHidden(v.track)) throw new Conflict('Choose a visible library track.', {code: 'track_hidden'});
+    };
+    checkVisible();
+    const {snapshot} = this.versions.get(head),
+      doc = openDocument(snapshot.document),
+      project = currentProject(doc),
+      bed = musicBed(project, v),
+      first = bed[0],
+      old = project.assets.find(a => a.id === first.assetId)!;
+    if (old.id === track.id || old.src === track.src)
+      throw new Invalid('Choose a different track.', {code: 'same_track'});
+    const media = [...snapshot.media],
+      retained = media.find(m => m.src === track.src),
+      {hash, bytes, duration} = track.audio;
+    this.audio.assertReady(hash, bytes, duration);
+    if (retained && retained.hash !== hash) throw new Conflict('That recording path already has different audio.');
+    if (!retained) media.push({src: track.src, hash, bytes, duration});
+    const loudness = async (hash: string) => {
+      if (v.gain === 'keep') return null;
+      const cache = this.production.loudness,
+        key = 'blob:' + hash,
+        path = this.audio.path(hash);
+      // A preview must not populate even the loudness cache.
+      const measured = dryRun
+        ? (cache.get(key) ?? (await measureSlots.run(() => cache.measure(path, 120000)).catch(() => null)))
+        : await cache.ensure(key, path);
+      return measured?.integrated ?? null;
+    };
+    const [fromLoudness, toLoudness] = await Promise.all([
+      loudness(media.find(m => m.src === old.src)!.hash),
+      loudness(hash),
+    ]);
+    const to =
+      fromLoudness === null || toLoudness === null
+        ? first.gain
+        : Math.min(GAIN_LIMIT, first.gain * 10 ** ((fromLoudness - toLoudness) / 20));
+    const apply = () => {
+      // Recheck after asynchronous measurement, inside the same transaction as the write.
+      if (principal) this.production.assertAgentMayChange(episode);
+      checkHead(this.versions.head(episode));
+      checkVisible();
+      if (!dryRun && this.versions.request(episode, device!, requestKey))
+        throw new Conflict('This request key already names a different edit.', {code: 'request_key_reused'});
+      const {project: next, index, count, ...layout} = replaceMusic(project, bed, track, v.trackStart, to),
+        label = v.label ?? ('Swap music: ' + track.credit.title).slice(0, 160),
+        after = commit(doc, dryRun ? next : this.anchors.settle(episode, project, next).project, label);
+      const pieces = currentProject(after)
+        .segments.slice(index, index + count)
+        .map(({id: clip, start, end, sourceStart, sourceEnd}) => ({clip, start, end, sourceStart, sourceEnd}));
+      const result = {
+        episodeId: episode,
+        dryRun,
+        from: {track: old.id, title: old.credit?.title ?? first.text},
+        to: {track: track.id, title: track.credit.title},
+        ...layout,
+        pieces,
+        remainingClips: next.segments.filter(s => s.assetId === old.id).map(s => s.id),
+        gain: {mode: v.gain, from: first.gain, to, fromLoudness, toLoudness},
+      };
+      if (dryRun) return {...result, version: null, liveVersion: head, previousLiveVersion: null};
+      const published = this.publishEdit(
+        episode,
+        device!,
+        head,
+        requestKey,
+        label,
+        {...snapshot, document: packDocument(after), media},
+        [],
+      );
+      return {
+        ...result,
+        ...published,
+        ...this.edits.view(published.version),
+        liveVersion: published.version,
+        previousLiveVersion: head,
+      };
+    };
+    return dryRun ? apply() : this.edits.action(episode, device!, requestKey, 'swap-music', payload, apply);
   }
   /**
    * DEV-44: adopt_line_take over MCP: each take goes onto its line's clip in the live timeline (the app's own
@@ -1478,6 +1600,32 @@ const proposalOutput = {
   appliedAs: zv4.string().nullable(),
   message: zv4.string(),
 };
+const swapInput = zv4
+  .object({
+    episodeId: uuidArg(),
+    clip: zv4
+      .string()
+      .min(1)
+      .max(160)
+      .optional()
+      .describe('Music clip id from get_sync_version, including any piece of a looping bed.'),
+    at: zv4
+      .number()
+      .min(0)
+      .max(7200)
+      .optional()
+      .describe('Instead of clip, a timeline second with exactly one music cue.'),
+    fromTrack: uuidArg().optional().describe('Refuse unless the current asset has this id.'),
+    track: uuidArg().describe('Replacement id from list_music_library.'),
+    trackStart: zv4.number().min(0).max(7200).default(0),
+    gain: zv4.enum(['match', 'keep']).default('match'),
+    expectedLiveVersion: sha256().optional(),
+    requestKey: syncKey(),
+    label: zv4.string().min(1).max(160).optional(),
+    device: uuidArg().optional().describe('Owner MCP clients must supply their persisted device UUID when applying.'),
+    dryRun: zv4.boolean().default(false),
+  })
+  .strict();
 const ownerAction = {episodeId: uuidArg(), device: uuidArg(), requestKey: syncKey()};
 /** Clip and note offsets of get_sync_version, paged together by one cursor. */
 const offsets = zv4
@@ -1703,6 +1851,46 @@ export function syncTools(sync: SyncApi): ToolDefinition[] {
         .strict(),
       output: out(proposalOutput),
       handler: (v, c) => sync.proposeEdits(v, c.principal),
+    }),
+    defineTool({
+      name: 'swap_music_clip',
+      access: 'propose',
+      archived: 'refused',
+      scope: v => ({episode: v.episodeId}),
+      annotations: idempotent,
+      description:
+        'Replace a live music clip (the whole looping bed) with a visible library track. Pass clip or at. Trims or loops from trackStart in seconds, preserving position, duration, fades, ducking and automation. Match adjusts gain by whole-track LUFS up to +12 dB, keeping gain when unmeasured. Use keep for unchanged gain. Preview with dryRun, then supply expectedLiveVersion and fromTrack and persist requestKey before applying. Saves a new live edit on the same episode. Retry identical arguments after a lost reply. Address any review note separately with the returned version.',
+      input: swapInput,
+      output: out({
+        episodeId: uuidArg(),
+        dryRun: zv4.boolean(),
+        version: sha256().nullable(),
+        liveVersion: sha256(),
+        previousLiveVersion: sha256().nullable(),
+        from: out({track: zv4.string(), title: zv4.string()}),
+        to: out({track: uuidArg(), title: zv4.string()}),
+        gain: out({
+          mode: zv4.enum(['keep', 'match']),
+          from: zv4.number(),
+          to: zv4.number(),
+          fromLoudness: zv4.number().nullable(),
+          toLoudness: zv4.number().nullable(),
+        }),
+        remainingClips: zv4.array(zv4.string()).describe('Other clips still using the old asset in this timeline.'),
+        span: out({start: zv4.number(), end: zv4.number(), seconds: zv4.number()}),
+        looped: zv4.boolean(),
+        trimmed: zv4.boolean(),
+        pieces: zv4.array(
+          out({
+            clip: zv4.string(),
+            start: zv4.number(),
+            end: zv4.number(),
+            sourceStart: zv4.number(),
+            sourceEnd: zv4.number(),
+          }),
+        ),
+      }),
+      handler: (v, c) => sync.swapMusic(v, c.principal),
     }),
     defineTool({
       name: 'match_music_levels',

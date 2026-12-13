@@ -324,6 +324,12 @@ function sourceRegion(m: {inPoint?: number; outPoint?: number; ref: string}, dur
     throw new Error(`The music cue "${m.ref}" has no audio between its in and out points.`);
   return {inPoint, available: outPoint - inPoint};
 }
+/** Default loop crossfade for current layouts and music replacements. */
+export function loopCrossfade(available: number) {
+  return available >= CUE_MUSIC_DEFAULTS.longLoopRegion
+    ? Math.min(CUE_MUSIC_DEFAULTS.longLoopCrossfade, available / 3)
+    : CUE_MUSIC_DEFAULTS.loopCrossfade;
+}
 /**
  * Round 6: the clock offset of each loop piece of a new layout. Each seam starts at its arithmetic place (the
  * previous piece's end minus the crossfade) and moves up to the window earlier, to the latest point whose
@@ -331,7 +337,7 @@ function sourceRegion(m: {inPoint?: number; outPoint?: number; ref: string}, dur
  * voice clips (`voice`, merged, on the bed's clock), at least `seamGap / 2` from the gap's edges. With no gap in
  * the window the seam keeps its place.
  */
-function seamPlan(
+export function seamPlan(
   span: number,
   available: number,
   seam: number,
@@ -573,10 +579,7 @@ export function episodeProject(value: unknown, owner?: string, report?: MusicCue
       // Loop seams: each piece after the first starts `seam` seconds before the previous one ends.
       seam = looping
         ? Math.min(
-            m.loopCrossfade ??
-              (newLayout && available >= CUE_MUSIC_DEFAULTS.longLoopRegion
-                ? Math.min(CUE_MUSIC_DEFAULTS.longLoopCrossfade, available / 3)
-                : CUE_MUSIC_DEFAULTS.loopCrossfade),
+            m.loopCrossfade ?? (newLayout ? loopCrossfade(available) : CUE_MUSIC_DEFAULTS.loopCrossfade),
             available / 2,
           )
         : 0,

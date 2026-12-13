@@ -5211,6 +5211,113 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
+    "description": "Take a retained music track out of the library (hidden true, the default) or bring it back (hidden false). A hidden track leaves list_music_library (unless includeHidden), find_music_sources and the tracks new [MUSIC: …] cues and swap_music_clip may pick; nothing is deleted, and every version that already plays it keeps reading and rendering it. Returns the track, whether this call changed anything, when it was hidden, and liveEpisodes: the live episodes (in your scope) whose live version still plays it. Spends no credits.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "hidden": {
+          "default": true,
+          "type": "boolean",
+        },
+        "reason": {
+          "description": "Why, for the record (for example "Replaced on Strixhaven 1").",
+          "maxLength": 500,
+          "type": "string",
+        },
+        "trackId": {
+          "description": "A music library id (list_music_library).",
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "trackId",
+      ],
+      "type": "object",
+    },
+    "name": "hide_music_track",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "changed": {
+              "type": "boolean",
+            },
+            "hidden": {
+              "type": "boolean",
+            },
+            "hiddenAt": {
+              "anyOf": [
+                {
+                  "type": "number",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+            "liveEpisodes": {
+              "items": {
+                "properties": {
+                  "episodeId": {
+                    "type": "string",
+                  },
+                  "title": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "episodeId",
+                  "title",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "source": {
+              "type": "string",
+            },
+            "title": {
+              "type": "string",
+            },
+            "trackId": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "trackId",
+            "title",
+            "source",
+            "hidden",
+            "changed",
+            "hiddenAt",
+            "liveEpisodes",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+    },
     "description": "Retain a verified original music source (sourceId from find_music_sources) with its attribution as stereo PCM audio. Does not generate music, change a timeline or publish an episode. Persist requestKey first; poll get_music_import with it. Downloading the returned protected audio URL also needs read scope. Deprecated but still accepted: \`id\` → use \`sourceId\`.",
     "inputSchema": {
       "additionalProperties": false,
@@ -6714,6 +6821,11 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "includeHidden": {
+          "default": false,
+          "description": "Also list tracks taken out of the library with hide_music_track (hidden: true).",
+          "type": "boolean",
+        },
         "query": {
           "maxLength": 160,
           "type": "string",
@@ -6738,6 +6850,9 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "items": {
               "items": {
                 "properties": {
+                  "hidden": {
+                    "type": "boolean",
+                  },
                   "id": {
                     "type": "string",
                   },
@@ -6752,6 +6867,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                   "id",
                   "source",
                   "title",
+                  "hidden",
                 ],
                 "type": "object",
               },
@@ -12535,6 +12651,298 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
   },
   {
     "annotations": {
+      "idempotentHint": true,
+    },
+    "description": "Replace a live music clip (the whole looping bed) with a visible library track. Pass clip or at. Trims or loops from trackStart in seconds, preserving position, duration, fades, ducking and automation. Match adjusts gain by whole-track LUFS up to +12 dB, keeping gain when unmeasured. Use keep for unchanged gain. Preview with dryRun, then supply expectedLiveVersion and fromTrack and persist requestKey before applying. Saves a new live edit on the same episode. Retry identical arguments after a lost reply. Address any review note separately with the returned version.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "description": "Instead of clip, a timeline second with exactly one music cue.",
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "clip": {
+          "description": "Music clip id from get_sync_version, including any piece of a looping bed.",
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "device": {
+          "description": "Owner MCP clients must supply their persisted device UUID when applying.",
+          "format": "uuid",
+          "type": "string",
+        },
+        "dryRun": {
+          "default": false,
+          "type": "boolean",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "expectedLiveVersion": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string",
+        },
+        "fromTrack": {
+          "description": "Refuse unless the current asset has this id.",
+          "format": "uuid",
+          "type": "string",
+        },
+        "gain": {
+          "default": "match",
+          "enum": [
+            "match",
+            "keep",
+          ],
+          "type": "string",
+        },
+        "label": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "requestKey": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "track": {
+          "description": "Replacement id from list_music_library.",
+          "format": "uuid",
+          "type": "string",
+        },
+        "trackStart": {
+          "default": 0,
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+      },
+      "required": [
+        "episodeId",
+        "track",
+        "requestKey",
+      ],
+      "type": "object",
+    },
+    "name": "swap_music_clip",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "dryRun": {
+              "type": "boolean",
+            },
+            "episodeId": {
+              "format": "uuid",
+              "type": "string",
+            },
+            "from": {
+              "properties": {
+                "title": {
+                  "type": "string",
+                },
+                "track": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "track",
+                "title",
+              ],
+              "type": "object",
+            },
+            "gain": {
+              "properties": {
+                "from": {
+                  "type": "number",
+                },
+                "fromLoudness": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                    },
+                    {
+                      "type": "null",
+                    },
+                  ],
+                },
+                "mode": {
+                  "enum": [
+                    "keep",
+                    "match",
+                  ],
+                  "type": "string",
+                },
+                "to": {
+                  "type": "number",
+                },
+                "toLoudness": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                    },
+                    {
+                      "type": "null",
+                    },
+                  ],
+                },
+              },
+              "required": [
+                "mode",
+                "from",
+                "to",
+                "fromLoudness",
+                "toLoudness",
+              ],
+              "type": "object",
+            },
+            "liveVersion": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string",
+            },
+            "looped": {
+              "type": "boolean",
+            },
+            "pieces": {
+              "items": {
+                "properties": {
+                  "clip": {
+                    "type": "string",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "sourceEnd": {
+                    "type": "number",
+                  },
+                  "sourceStart": {
+                    "type": "number",
+                  },
+                  "start": {
+                    "type": "number",
+                  },
+                },
+                "required": [
+                  "clip",
+                  "start",
+                  "end",
+                  "sourceStart",
+                  "sourceEnd",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "previousLiveVersion": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+            "remainingClips": {
+              "description": "Other clips still using the old asset in this timeline.",
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "span": {
+              "properties": {
+                "end": {
+                  "type": "number",
+                },
+                "seconds": {
+                  "type": "number",
+                },
+                "start": {
+                  "type": "number",
+                },
+              },
+              "required": [
+                "start",
+                "end",
+                "seconds",
+              ],
+              "type": "object",
+            },
+            "to": {
+              "properties": {
+                "title": {
+                  "type": "string",
+                },
+                "track": {
+                  "format": "uuid",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "track",
+                "title",
+              ],
+              "type": "object",
+            },
+            "trimmed": {
+              "type": "boolean",
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+          },
+          "required": [
+            "episodeId",
+            "dryRun",
+            "version",
+            "liveVersion",
+            "previousLiveVersion",
+            "from",
+            "to",
+            "gain",
+            "remainingClips",
+            "span",
+            "looped",
+            "trimmed",
+            "pieces",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
       "readOnlyHint": true,
     },
     "description": "Owner-only legacy tool: direct Fish speech jobs and the owner’s Fish credit limit (budget).",
@@ -12672,6 +13080,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_sync_review_note",
     "get_sync_version",
     "get_take_response",
+    "hide_music_track",
     "import_music_source",
     "import_owner_music",
     "lint_script_markup",
@@ -12740,6 +13149,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_sync_review_note",
     "get_sync_version",
     "get_take_response",
+    "hide_music_track",
     "import_music_source",
     "import_owner_music",
     "link_review_note",
@@ -12783,6 +13193,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "select_show_pronunciation",
     "set_episode_markup_overrides",
     "set_review_note_verdict",
+    "swap_music_clip",
     "trial_status",
     "unarchive_episode",
   ],
@@ -12840,6 +13251,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "search_fish_voices",
+    "swap_music_clip",
     "unarchive_episode",
   ],
   "propose+generate": [
@@ -12873,6 +13285,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_sync_review_note",
     "get_sync_version",
     "get_take_response",
+    "hide_music_track",
     "import_music_source",
     "import_owner_music",
     "link_review_note",
@@ -12913,6 +13326,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "search_fish_voices",
     "select_show_pronunciation",
     "set_episode_markup_overrides",
+    "swap_music_clip",
     "unarchive_episode",
   ],
   "read": [
@@ -12982,6 +13396,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_sync_review_note",
     "get_sync_version",
     "get_take_response",
+    "hide_music_track",
     "import_music_source",
     "import_owner_music",
     "lint_script_markup",
@@ -13066,6 +13481,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "save_pronunciation_evidence",
     "save_pronunciation_evidence_bulk",
     "search_fish_voices",
+    "swap_music_clip",
     "unarchive_episode",
   ],
   "read+propose+generate": [
@@ -13099,6 +13515,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "get_sync_review_note",
     "get_sync_version",
     "get_take_response",
+    "hide_music_track",
     "import_music_source",
     "import_owner_music",
     "link_review_note",
@@ -13139,6 +13556,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "search_fish_voices",
     "select_show_pronunciation",
     "set_episode_markup_overrides",
+    "swap_music_clip",
     "unarchive_episode",
   ],
 }
@@ -13183,6 +13601,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "get_sync_review_note": "read",
   "get_sync_version": "read",
   "get_take_response": "read",
+  "hide_music_track": "generate",
   "import_music_source": "generate",
   "import_owner_music": "generate",
   "link_review_note": "propose",
@@ -13226,6 +13645,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "select_show_pronunciation": "generate",
   "set_episode_markup_overrides": "generate",
   "set_review_note_verdict": "owner",
+  "swap_music_clip": "propose",
   "trial_status": "owner",
   "unarchive_episode": "propose",
 }
@@ -13242,6 +13662,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: a
   "create_edit_proposal": "refused",
   "delete_episode": "allowed",
   "generate_episode": "refused",
+  "hide_music_track": "none",
   "import_music_source": "none",
   "import_owner_music": "none",
   "link_review_note": "allowed",
@@ -13265,6 +13686,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: a
   "save_show": "none",
   "select_show_pronunciation": "none",
   "set_episode_markup_overrides": "refused",
+  "swap_music_clip": "refused",
   "unarchive_episode": "allowed",
 }
 `;

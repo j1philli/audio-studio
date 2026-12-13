@@ -285,6 +285,7 @@ test('a connection with automatic apply off is refused, never left waiting; turn
     ],
     ['revert_sync_change', {episodeId: f.ep.id, requestKey: 'r', expectedHead: f.seed, version: f.seed}],
     ['restore_episode_version', {episodeId: f.ep.id, requestKey: 's', version: f.seed, expectedLiveVersion: f.seed}],
+    ['swap_music_clip', {episodeId: f.ep.id, clip: '1', track: f.ep.id, requestKey: 'swap'}],
     ['match_music_levels', {episodeId: f.ep.id, requestKey: 'm'}],
   ] as const) {
     const result = (await f.app.registry.call(name, args, as)) as any;
