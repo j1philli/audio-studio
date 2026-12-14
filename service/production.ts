@@ -91,7 +91,7 @@ const ESTIMATE_JOB = '00000000-0000-4000-8000-000000000000';
 /** Retained music a script's [MUSIC: …] cues may cite (the creative music library). */
 export type MusicCatalog = {
   isHidden(id: string): boolean;
-  references(): MusicReference[];
+  references(includeHidden?: boolean): (MusicReference & {hidden?: boolean})[];
   record(id: string): {
     id: string;
     src: string;
@@ -536,7 +536,8 @@ export class Production {
     this.archives = new EpisodeArchives(store.db);
     this.musicUsage = new MusicUsage(
       store.db,
-      () => this.music?.references() ?? [],
+      // Historical uses keep their titles even after a track leaves the selectable library.
+      () => this.music?.references(true) ?? [],
       show => this.musicReuseWindow(show),
       show => this.liveShowName(show),
     );

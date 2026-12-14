@@ -115,7 +115,7 @@ export class MusicUsage {
   private cache = new Map<string, {hash: string; uses: ScriptMusicUse[]}>();
   constructor(
     private db: Database,
-    private references: () => MusicReference[],
+    private references: () => (MusicReference & {hidden?: boolean})[],
     /** The show's live window (musicReuseWindow, else the default). */
     private windowOf: (show: string) => number,
     /** The show's live name, when it still exists. */
@@ -186,8 +186,9 @@ export class MusicUsage {
     const window = this.windowOf(input.showId);
     if (window <= 0) return {window: 0, warnings: [], previous: []};
     // The library is read once per call (its rows carry peaks and envelopes).
-    const live = this.references(),
-      all = this.episodes(input.showId, live),
+    const retained = this.references(),
+      live = retained.filter(r => !r.hidden),
+      all = this.episodes(input.showId, retained),
       self = input.episodeId === undefined ? -1 : all.findIndex(e => e.id === input.episodeId),
       before = self < 0 ? all : all.slice(0, self),
       own = self >= 0 ? all[self] : undefined,

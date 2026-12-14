@@ -17,22 +17,23 @@ test('music import preserves provenance, stereo PCM identity and one completed i
         JSON.parse(await runMedia(['python3', 'tools/audio_metadata.py', path])),
       ),
       id = crypto.randomUUID(),
+      candidate = {
+        id,
+        title: 'A real retained source',
+        creator: 'Musician',
+        url: 'https://audio.example/source.wav',
+        foreign_landing_url: 'https://catalog.example/source',
+        license: 'by',
+        license_version: '4.0',
+        license_url: 'https://creativecommons.org/licenses/by/4.0/',
+        attribution: 'Source attribution',
+        duration: 15000,
+      },
       library = new MusicLibrary(
         store,
         audio,
-        async () =>
-          Response.json({
-            id,
-            title: 'A real retained source',
-            creator: 'Musician',
-            url: 'https://audio.example/source.wav',
-            foreign_landing_url: 'https://catalog.example/source',
-            license: 'by',
-            license_version: '4.0',
-            license_url: 'https://creativecommons.org/licenses/by/4.0/',
-            attribution: 'Source attribution',
-            duration: 15000,
-          }),
+        async url =>
+          Response.json(String(url).includes('?') ? {page: 1, page_count: 1, results: [candidate]} : candidate),
         async () => {
           downloads++;
           return new Response(Bun.file('studio/assets/trial.wav'));
@@ -49,12 +50,31 @@ test('music import preserves provenance, stereo PCM identity and one completed i
     store.db
       .query('INSERT INTO music_imports VALUES(?,?,?,?,?,?)')
       .run('other', id, other, 'ready', JSON.stringify({...result, id: other}), '');
+    expect((await library.search({query: 'real'})).items.map(i => i.id)).toEqual([id]);
     library.setHidden(result.id, true, {kind: 'owner', id: 'owner', label: 'Owner'});
     expect(await library.import({id, requestKey: 'bed-one'})).toEqual(result);
     expect(library.isHidden(other)).toBe(true);
     expect(library.references()).toEqual([]);
     await expect(library.import({id, requestKey: 'new-bed'})).rejects.toMatchObject({code: 'track_hidden'});
     expect(downloads).toBe(1);
+    expect((await library.search({query: 'real'})).items).toEqual([]);
+    // A retry of an older row must not become the new first ready import after a concurrent hide.
+    const owner = {kind: 'owner' as const, id: 'owner', label: 'Owner'};
+    library.setHidden(result.id, false, owner);
+    store.db
+      .query(
+        "INSERT INTO music_imports(rowid,key,catalog,id,status,result,error) VALUES(0,?,?,?,'failed',NULL,'failed')",
+      )
+      .run('older-bed', id, crypto.randomUUID());
+    const retry = library.import({id, requestKey: 'older-bed'});
+    library.setHidden(result.id, true, owner);
+    await expect(retry).rejects.toMatchObject({code: 'track_hidden'});
+    expect(library.references()).toEqual([]);
+    store.db
+      .query("INSERT INTO music_imports VALUES(?,?,?,'failed',NULL,'failed')")
+      .run('failed-bed', id, crypto.randomUUID());
+    await expect(library.import({id, requestKey: 'failed-bed'})).rejects.toMatchObject({code: 'track_hidden'});
+    expect(downloads).toBe(2);
     const probe = JSON.parse(
       await runMedia([
         'ffprobe',

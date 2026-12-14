@@ -5211,7 +5211,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Take a retained music track out of the library (hidden true, the default) or bring it back (hidden false). A hidden track leaves list_music_library (unless includeHidden), find_music_sources and the tracks new [MUSIC: …] cues and swap_music_clip may pick; nothing is deleted, and every version that already plays it keeps reading and rendering it. Returns the track, whether this call changed anything, when it was hidden, and liveEpisodes: the live episodes (in your scope) whose live version still plays it. Spends no credits.",
+    "description": "Hide a shared track (hidden true, the default) or restore it (hidden false). Agents need generate access without show or episode restrictions. Once the owner hides a track, even one an agent already hid, only the owner can restore it. Hidden tracks stay available for existing versions and usage history. New cues, swaps, search and library listings exclude them unless the listing requests includeHidden. Returns changed, hiddenAt and liveEpisodes covering all imports of this recording. Spends no credits.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
