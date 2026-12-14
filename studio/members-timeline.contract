@@ -155,7 +155,8 @@ members Studio
     seekRequest = seekRequest + 1
     selectionOnly = false
   // Until a mark's note has landed and taken the caret no other mark starts: a second F would take it from the first.
-  derive markReady = mixReady and not auditionActive and not pending(auditionPlanned) and not pending(previewParked) and not pending(gainPreview) and not (pending(saved) or autoBusy) and not markingNote and not markFocusWanted and current(episodeStatus) and episodeStatus.ok
+  // Nor while an earlier save is still landing (an undo, say): its landSaved would clear markingNote under the new mark.
+  derive markReady = mixReady and not auditionActive and not pending(auditionPlanned) and not pending(previewParked) and not pending(gainPreview) and not (pending(saved) or savedLanding or autoBusy) and not markingNote and not markFocusWanted and current(episodeStatus) and episodeStatus.ok
   action addReview(kind: string)
     markAt(kind, at, not paused, viewport.hover == "hover")
   // Mark at `t`, heard while playing or not: the transport's Mark, and a Live Activity's Fix link.

@@ -17,7 +17,7 @@ members Studio
   // trackpad) puts the caret in its note once the note exists. A phone's tap and a Live Activity's Fix link
   // leave the keyboard down.
   state markFocusWanted = false
-  task focusNewMark when markFocusWanted and not markingNote
+  task focusNewMark when markFocusWanted and not markingNote and not pending(saved) and not savedLanding
     after(1, focusNewMark)
   action focusNewMark
     if saveError == "" and composerId != "" and markComposerRoute(top(nav).name)

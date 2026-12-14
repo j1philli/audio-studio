@@ -18,18 +18,17 @@ test "F flags with the caret in the note, Shift+Return files it, then Space play
   expect tree missing "mark-composer"
   expect state textEditing == false
   expect state controlFocused == false
+  // Shift+Return saves at once, not on the 500 ms typing pause.
+  clock data
+  expect state workspace.markers.length == 1
+  expect state workspace.markers.0 .kind == "fix"
+  expect state workspace.markers.0 .comment == "Too loud"
   type "root" key "Space"
   clock data
   expect state paused == false
   type "root" key "Space"
   clock data
   expect state paused == true
-  clock +600
-  clock data
-  clock settle
-  expect state workspace.markers.length == 1
-  expect state workspace.markers.0 .kind == "fix"
-  expect state workspace.markers.0 .comment == "Too loud"
   expect no failures
 
 test "a click on the flag puts the caret in the note; Return keeps writing and Escape hands Space back" on macos
@@ -182,4 +181,45 @@ test "a phone's tap on the flag leaves the keyboard down" on ios
   expect tree has "mark-composer"
   expect state markFocusWanted == false
   expect state textEditing == false
+  expect no failures
+
+test "F on a pushed route opens Review with the caret in the note" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "section-review"
+  clock data
+  clock settle
+  tap "open-quality"
+  clock data
+  clock settle
+  type "root" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state workspace.markers.length == 1
+  expect no failures
+
+test "F on a pushed route while playing opens Review with the caret in the note" on macos
+  size 1320x900
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  clock data
+  clock settle
+  tap "section-review"
+  clock data
+  clock settle
+  tap "open-quality"
+  clock data
+  clock settle
+  type "root" key "Space"
+  clock data
+  expect state paused == false
+  type "root" key "f"
+  clock data
+  clock settle
+  expect tree has "mark-composer"
+  expect focused "marker-comment"
+  expect state paused == false
   expect no failures
