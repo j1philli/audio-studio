@@ -1157,6 +1157,10 @@ export class Production {
   fishSendOf(id: string): FishSend {
     return this.stored(id).fishSend ?? {};
   }
+  /** Sync needs the same existence and deletion checks without planning the script and loading every take. */
+  assertEpisode(id: string) {
+    this.stored(id);
+  }
   private stored(id: string): Episode {
     const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string} | null;
     if (!row) throw new Error('Episode not found.');
