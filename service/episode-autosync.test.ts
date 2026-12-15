@@ -220,3 +220,35 @@ test('a local-only episode never syncs', async () => {
     incoming: '',
   });
 });
+
+test('sync metadata reads check episode existence without building the production manifest or decoding the timeline', async () => {
+  const f = await fixture();
+  try {
+    const {sync, production} = f.app,
+      episode = f.ep.id,
+      head = f.head()!,
+      manifest = production.episode.bind(production),
+      get = sync.versions.get.bind(sync.versions);
+    let manifests = 0,
+      snapshots = 0;
+    production.episode = id => {
+      manifests++;
+      return manifest(id);
+    };
+    sync.versions.get = version => {
+      snapshots++;
+      return get(version);
+    };
+    expect(sync.listVersions(episode).head).toBe(head);
+    expect(sync.edits.pending(episode)).toEqual({head, count: 0, groups: []});
+    expect(sync.liveHistory(episode).liveVersion).toBe(head);
+    expect({manifests, snapshots}).toEqual({manifests: 0, snapshots: 0});
+    expect(() => sync.listVersions(crypto.randomUUID())).toThrow('Episode not found');
+    production.deleteEpisode(episode, {actor: {owner: true}});
+    expect(() => sync.listVersions(episode)).toThrow('deleted');
+    expect(() => sync.versions.get(head)).toThrow('deleted');
+    expect(() => sync.liveHistory(episode)).toThrow('deleted');
+  } finally {
+    await f.close();
+  }
+});

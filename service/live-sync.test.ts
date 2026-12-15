@@ -229,3 +229,46 @@ test('a live wake never stands in for sharing an edit this device has not got ou
     await f.close();
   }
 }, 30000);
+
+test('a live wake for a moved head reads the version page once: no prepare, no second page, before the branch', async () => {
+  const f = await fixture(),
+    requests: string[] = [],
+    server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: r => {
+        const url = new URL(r.url);
+        if (!url.pathname.startsWith('/v1/events')) requests.push(`${r.method} ${url.pathname}`);
+        return f.app.fetch(r);
+      },
+    }),
+    endpoint = server.url.origin;
+  try {
+    const phone = await open(f, endpoint),
+      mac = await open(f, endpoint),
+      auto = (d: typeof phone, probe: boolean) => d.call('autoSync', [f.source, endpoint, '', false, probe]);
+    expect(await auto(phone, false)).toMatchObject({ok: true, action: 'none'});
+    expect(await auto(mac, false)).toMatchObject({ok: true, action: 'none'});
+    expect((await phone.call('setGain', [f.source, '1', 0.4])).ok).toBe(true);
+    expect(await auto(phone, false)).toMatchObject({ok: true, action: 'shared'});
+    const head = f.head();
+    // The Mac's live wake: clean, already shared, and the head moved. The page the probe read is the cycle's page.
+    requests.length = 0;
+    expect(await auto(mac, true)).toMatchObject({ok: true, action: 'updated'});
+    expect((await mac.project()).segments[0].gain).toBe(0.4);
+    const page = `GET /v1/sync/episodes/${f.ep.id}/history`,
+      branch = `GET /v1/sync/versions/${head}`,
+      upToBranch = requests.slice(0, requests.indexOf(branch) + 1);
+    expect(upToBranch).toEqual([page, branch]);
+    expect(requests.filter(r => r.endsWith('/prepare'))).toEqual([]);
+    expect(f.versions()).toBe(2);
+    // Nothing left: the next wake is one read.
+    requests.length = 0;
+    expect(await auto(mac, true)).toMatchObject({ok: true, action: 'none'});
+    expect(requests.filter(r => r.startsWith('POST'))).toEqual([]);
+  } finally {
+    server.stop(true);
+    f.app.live.close();
+    await f.close();
+  }
+}, 30000);
