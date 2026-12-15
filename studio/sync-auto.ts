@@ -18,7 +18,6 @@ import {commit, currentProject} from './model';
 import {
   decodeCloudBranch,
   amendSync,
-  probeCloud,
   documentPrintAsync,
   downloadBranchAudio,
   fetchSyncBranch,
@@ -138,20 +137,14 @@ async function syncOnce(
     if (waiting.pending) return done(await settlePending(storage, service, source, http, native, waiting));
     const pair = saved ?? (await syncPair(storage, source)),
       local = await documentPrintAsync(pair.document);
-    // A live wake for a head this device already took (its own publish, a change elsewhere in the episode), with
-    // nothing here left to share: done, with no prepare (a server write) and no branch read. A moved head, or an
-    // edit an earlier cycle did not get out, runs the whole cycle below.
-    if (
-      probe &&
-      waiting.base &&
-      waiting.head === waiting.base &&
-      local === waiting.sharedDocument &&
-      !publicationOwed(waiting) &&
-      (await probeCloud(storage, service, source, http, waiting.base))
-    )
-      return done('none');
-
-    let state = await refreshSync(storage, service, source, http, false, pair.document, pair.review);
+    // On reopen (also after a pause or a missed event), a service with live editing has already put
+    // adopted takes on the head. Preparing the generation again can register every recording before
+    // the device even asks for that head. A first share or an unshared edit still takes the full path.
+    const clean = !saved && waiting.base && local === waiting.sharedDocument && !publicationOwed(waiting),
+      liveEditing = !!clean && (await keepsLive(storage, service, source)),
+      check =
+        clean && (liveEditing || (probe && waiting.head === waiting.base)) ? {before: waiting, liveEditing} : undefined;
+    let state = await refreshSync(storage, service, source, http, false, pair.document, pair.review, check);
     await nextTurn();
     let shared = state.sharedDocument;
     // A state from before automatic sync: the base branch says what was last shared.

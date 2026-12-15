@@ -373,24 +373,9 @@ async function versionPage(http: SyncHttp, episode: string, before: number) {
   await history.text().catch(() => '');
   return reply(await http(`/v1/sync/episodes/${episode}?before=${before}`));
 }
-/**
- * A live wake's check, with GETs only (members-live.contract): whether the cloud head is still `base`, the version
- * this device has. When it is, the version list is kept current (another device's branch can arrive without moving
- * the head) and nothing else runs: no prepare, which is a server write, and no branch read.
- */
-export async function probeCloud(storage: Storage, service: string, source: string, http: SyncHttp, base: string) {
-  const page = z
-    .object({head: hash.nullable(), items: z.array(entry), hasMore: z.boolean(), next: z.number()})
-    .strict()
-    .parse(await versionPage(http, source.slice(8), Number.MAX_SAFE_INTEGER));
-  if (page.head !== base) return false;
-  const known = (await readSync(storage, service, source)).items.slice(0, page.items.length);
-  if (syncValueHash(known) !== syncValueHash(page.items))
-    await amendSync(storage, service, source, state =>
-      state.head === base ? {...state, items: page.items, hasMore: page.hasMore, next: page.next, error: ''} : state,
-    );
-  return true;
-}
+const cloudPage = z
+  .object({head: hash.nullable(), items: z.array(entry), hasMore: z.boolean(), next: z.number()})
+  .strict();
 export async function refreshSync(
   storage: Storage,
   service: string,
@@ -399,18 +384,33 @@ export async function refreshSync(
   older = false,
   document?: Document,
   review?: Review,
+  /** An automatic pull of a clean, already shared document. */
+  check?: {before: SyncState; liveEditing: boolean},
 ) {
   if (!/^episode:[a-f0-9-]{36}$/i.test(source))
     throw new Error('Create a cloud episode before sharing its recordings.');
   // Everything up to the commit runs against this snapshot with no gate held.
-  const before = await readSync(storage, service, source);
-  const prepared = !older
-    ? await reply(await http(`/v1/sync/episodes/${source.slice(8)}/prepare`, {method: 'POST'}))
-    : null;
-  const page = z
-    .object({head: hash.nullable(), items: z.array(entry), hasMore: z.boolean(), next: z.number()})
-    .strict()
-    .parse(await versionPage(http, source.slice(8), older ? before.next : Number.MAX_SAFE_INTEGER));
+  const before = check?.before ?? (await readSync(storage, service, source)),
+    readPage = async () =>
+      cloudPage.parse(await versionPage(http, source.slice(8), older ? before.next : Number.MAX_SAFE_INTEGER)),
+    probed = check && !older && before.base ? await readPage() : null;
+  // A live wake can also mean another branch arrived without moving the head. Keep the list
+  // current but skip both prepare and the branch read when the device already has that head.
+  if (probed && probed.head === before.base && before.head === before.base) {
+    const known = before.items.slice(0, probed.items.length);
+    if (syncValueHash(known) === syncValueHash(probed.items)) return before;
+    return amendSync(storage, service, source, state =>
+      state.head === before.head ? {...state, ...probed, error: ''} : state,
+    );
+  }
+  // A live-editing service commits adoption to the head itself. Older services still need
+  // prepare on a moved head, and first shares need it to recognize their generation.
+  const reuse = check?.liveEditing && probed?.head ? probed : null,
+    prepared =
+      !older && !reuse
+        ? await reply(await http(`/v1/sync/episodes/${source.slice(8)}/prepare`, {method: 'POST'}))
+        : null,
+    page = reuse ?? (await readPage());
   if (older && page.hasMore && page.next >= before.next) throw new Error('Cloud version pagination did not advance.');
   if (page.head) {
     try {
@@ -458,6 +458,8 @@ export async function refreshSync(
   return amendSync(storage, service, source, state => {
     // Another page landed first: this one is stale.
     if (older && state.next !== before.next) return state;
+    if (check && (state.head !== before.head || state.base !== before.base || state.pending))
+      throw new Error('The episode changed during sync. The next sync tries again.');
     const next = {
       ...state,
       head: page.head,
