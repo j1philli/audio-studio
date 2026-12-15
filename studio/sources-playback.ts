@@ -7,7 +7,7 @@ import {currentProject, makeProject, openDocument, renderSpec} from './model';
 import {GAIN_LIMIT} from './mix-controls';
 import {assertSource} from './navigation';
 import {validatePlan} from './audition';
-import {auditionAssets} from './app-audition';
+import {auditionAssets, preparedAudition} from './app-audition';
 import {attributionText} from './creative-resources';
 import {downloadRecording, recordingId} from './recording-download';
 import {activateDocument, openOrRepairDocument} from './app-activation';
@@ -27,7 +27,9 @@ export const playbackSources = {
       if (spec && (!active.startsWith(prefix) || !/^\d+$/.test(active.slice(prefix.length))))
         throw new Error('This audition target is stale. Choose it again.');
       if (!spec && active !== source) throw new Error('This audition has no audio plan.');
-      const plan = spec ? validatePlan(spec, await auditionAssets(storage, doc)) : renderSpec(project, solo);
+      const plan = spec
+        ? (preparedAudition(doc, active, spec)?.plan ?? validatePlan(spec, await auditionAssets(storage, doc)))
+        : renderSpec(project, solo);
       await validateAudioFiles(storage, plan, native);
       const current = await read(storage);
       if (current.src !== source || current.revision !== revision)
@@ -54,7 +56,7 @@ export const playbackSources = {
       return {...blank, error: String(e)};
     }
   },
-  controlPlayback: async ([source, paused, seek, at, end, ticket], _store, _storage, native) => {
+  controlPlayback: async ([source, paused, seek, at, end, ticket, acknowledgeMedia], _store, _storage, native) => {
     const blank = liveBlank(source, ticket);
     if (!native?.available) return blank;
     try {
@@ -62,6 +64,7 @@ export const playbackSources = {
         ...((await native.later({
           op: 'live',
           command: 'transport',
+          acknowledgeMedia,
           source,
           paused,
           seek,

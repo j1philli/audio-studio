@@ -10,6 +10,10 @@ members Studio
   // Where the person is dragging the scrubber's knob (-1: not dragging). The knob and the times show it
   // until the drag lets go, so the playhead's own updates don't pull the knob back mid-drag.
   state scrubAt = -1
+  state scrubOwner = ""
+  derive scrubScope = `${activeSource}|${top(nav).id}|${transportMode}|${wide}`
+  derive episodePosition = not auditionActive and scrubAt >= 0 ? scrubAt : at
+  derive previewPosition = auditionActive and scrubAt >= 0 ? scrubAt : auditionAt
   state liveUnderruns = 0
   state liveBuffered = 0
   state livePeak = 0

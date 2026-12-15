@@ -767,6 +767,9 @@ shape PerformanceTake
   cached: bool
 
 shape TakePanel
+  source: string
+  revision: number
+  clipId: string
   uncertain: bool
   provider: string
   waveSpan: number

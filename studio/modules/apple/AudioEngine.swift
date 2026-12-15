@@ -12,6 +12,20 @@ final class StudioAudioEngine {
     let assets: URL
     let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
     init(data: URL, assets: URL) { self.data = data; self.assets = assets }
+    private let lengthLock = NSLock()
+    private var lengths: [String:(size:Int,modified:Date,frames:Int64)] = [:]
+    /// A normalized file's frame count, remembered by path, size and modification date, so a
+    /// rebuilt arrangement (a switched take, an edit) does not open every recording again.
+    func frameLength(_ url: URL) throws -> Int64 {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? -1, modified = attributes[.modificationDate] as? Date ?? .distantPast
+        lengthLock.lock()
+        if let known = lengths[url.path], known.size == size, known.modified == modified { lengthLock.unlock(); return known.frames }
+        lengthLock.unlock()
+        let frames = try AVAudioFile(forReading: url).length
+        lengthLock.lock(); lengths[url.path] = (size, modified, frames); lengthLock.unlock()
+        return frames
+    }
     struct Failure: LocalizedError { let message: String; var errorDescription: String? { message } }
     func fail(_ message: String) -> Failure { Failure(message: message) }
     /// The sample rates a generated voice line may be stored at (service/voice-format.ts): older lines are
@@ -181,7 +195,9 @@ final class StudioAudioEngine {
             if recent.count >= 32 { files.removeValue(forKey:recent.removeFirst()) }
             let file = try AVAudioFile(forReading:url); files[url] = file; recent.append(url); return file
         }
-        init(engine: StudioAudioEngine, spec: [String: Any], cancelled:()->Bool = { false }) throws {
+        /// `reusing`: the arrangement this one replaces on the same queue; recordings both use
+        /// keep their open files, so the first blocks after a take switch do not reopen them.
+        init(engine: StudioAudioEngine, spec: [String: Any], reusing previous: Mix? = nil, cancelled:()->Bool = { false }) throws {
             guard let duration = spec["duration"] as? Double, duration.isFinite, duration > 0, duration <= 7200,
                   let entries = spec["clips"] as? [[String: Any]], entries.count <= 2000 else { throw engine.fail("Invalid session length or clip count.") }
             let originSeconds = spec["origin"] as? Double ?? 0
@@ -216,7 +232,7 @@ final class StudioAudioEngine {
                 guard ids.insert(id).inserted else { throw engine.fail("Clip identities must be unique.") }
                 let info: (URL,Int64)
                 if let cached = metadata[src] { info = cached }
-                else { let url = try engine.normalized(src,cancelled:cancelled); info = (url,try AVAudioFile(forReading:url).length); metadata[src] = info }
+                else { let url = try engine.normalized(src,cancelled:cancelled); info = (url,try engine.frameLength(url)); metadata[src] = info }
                 let first = Int64((sourceStart * StudioAudioEngine.rate).rounded()), length = Int64(((sourceEnd-sourceStart) * StudioAudioEngine.rate).rounded())
                 guard first + length <= info.1 + 2 else { throw engine.fail("A clip extends beyond its source recording.") }
                 var controls: Controls?
@@ -252,6 +268,10 @@ final class StudioAudioEngine {
                 prepared.append(Clip(id:id,url:info.0,start:Int64((start * StudioAudioEngine.rate).rounded()),sourceStart:first,length:length,gain:Float(gain),target:Float(gain),controls:controls))
             }
             clips = prepared
+            if let previous {
+                let used = Set(prepared.map(\.url))
+                for url in previous.recent where used.contains(url) && recent.count < 32 { if let file = previous.files[url] { files[url] = file; recent.append(url) } }
+            }
         }
         func gains(_ entries: [[String: Any]], engine: StudioAudioEngine) throws {
             guard entries.count == clips.count else { throw engine.fail("The audio arrangement changed. Prepare it again.") }

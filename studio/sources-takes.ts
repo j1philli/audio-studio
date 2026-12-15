@@ -130,6 +130,9 @@ export const takeSources = {
   },
   takePanel: async ([source, revision, id, limit], _store, storage) => {
     const blank = {
+      source,
+      revision,
+      clipId: id,
       ok: false,
       error: '',
       uncertain: false,
@@ -164,7 +167,14 @@ export const takeSources = {
           return {...take, cached: !!asset && (await localMediaAvailable(storage, asset.src))};
         }),
       );
-      return {...panel, takes, remaining: (cache.entries[context.key] as any)?.remaining || 0};
+      return {
+        ...panel,
+        source,
+        revision,
+        clipId: id,
+        takes,
+        remaining: (cache.entries[context.key] as any)?.remaining || 0,
+      };
     } catch (e) {
       return {...blank, error: errorMessage(e)};
     }

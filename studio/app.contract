@@ -905,7 +905,7 @@ component Studio
                                 text "All speakers" font="-exact-caption1" color="studio.muted"
                           scroll id=routeControl(e.id, top(nav).id, "timeline-scroll") resize=fitScorePlot flex=1 min-width=0 overflow-x="auto" overflow-y="hidden" testId=routeControl(e.id, top(nav).id, "timeline-scroll")
                             column width=timelineWidth position="relative" min-height=(mode == "multitrack" ? workspace.tracks.length * laneHeight + rulerHeight : laneHeight + rulerHeight)
-                              row position="relative" height=rulerHeight pointerdown=beginSelect pointermove=dragSelect pointerup=endSelect touch-action="none" testId=routeControl(e.id, top(nav).id, "ruler")
+                              row position="relative" height=rulerHeight pointerdown=beginSelect pointermove=dragSelect pointerup=endSelect pointercancel=endSelect touch-action="none" testId=routeControl(e.id, top(nav).id, "ruler")
                                 for t in timelineTicks key=t
                                   button position="absolute" left=((t - arrangement.start) / max(0.05, arrangement.span) * timelineWidth) height=tickHeight min-width=44 press=seek(t) aria-label=`Seek to ${stamp(t)}` testId=routeControl(e.id, top(nav).id, `time-${t}`) color="studio.muted"
                                     text (arrangement.span < 10 ? precise(t) : stamp(t)) font="-exact-caption1" font-variant-numeric="tabular-nums"
@@ -934,8 +934,8 @@ component Studio
                                 view position="absolute" left=((cue.at - arrangement.start) / max(0.05,arrangement.span) * timelineWidth) top=rulerHeight bottom=0 width=1 background-color="studio.accent" pointer-events="none"
                                 button position="absolute" left=((cue.at - arrangement.start) / max(0.05,arrangement.span) * timelineWidth) top=tickHeight min-width=44 height=44 press=seek(cue.at) aria-label=`${cue.title} at ${stamp(cue.at)}` color="studio.accent" testId=routeControl(e.id, top(nav).id, `timeline-cue-${cue.id}`)
                                   text (cue.kind == "ad_break" ? "AD" : (cue.kind == "gap" ? "GAP" : "CH")) font="-exact-caption1"
-                              if at >= arrangement.start and at <= arrangement.end
-                                view position="absolute" left=((at - arrangement.start) / max(0.05,arrangement.span) * timelineWidth) top=0 bottom=0 width=2 background-color="studio.warning" pointer-events="none" testId=routeControl(e.id, top(nav).id, "playhead")
+                              if episodePosition >= arrangement.start and episodePosition <= arrangement.end
+                                view position="absolute" left=((episodePosition - arrangement.start) / max(0.05,arrangement.span) * timelineWidth) top=0 bottom=0 width=2 background-color="studio.warning" pointer-events="none" testId=routeControl(e.id, top(nav).id, "playhead")
                         if rangeEnd > rangeStart and reviewRange
                           row padding="8px 16px" gap=8 flex-wrap="wrap"
                             text `Range ${stamp(rangeStart)} – ${stamp(rangeEnd)}` font="-exact-footnote" color="studio.accent" testId=routeControl(e.id, top(nav).id, "selection")
@@ -1043,8 +1043,8 @@ component Studio
                                       for marker in workspace.markers.filter(m => not m.previous and m.at >= detailArrangement.start and m.at <= detailArrangement.end) key=marker.id
                                         button position="absolute" left=max(0,(marker.at - detailArrangement.start) / max(0.05,detailArrangement.span) * detailWidth - 22) top=tickHeight min-width=44 height=44 press=showReviewMarker(marker.id) aria-label=`${marker.kind == "keep" ? "Praise" : "Fix"} at ${stamp(marker.at)}` color="studio.warning" testId=routeControl(e.id, top(nav).id, `local-note-${marker.id}`)
                                           image "symbol:sf/diamond.fill" width=16 height=16
-                                      if at >= detailArrangement.start and at <= detailArrangement.end
-                                        view position="absolute" left=((at - detailArrangement.start) / max(0.05,detailArrangement.span) * detailWidth) top=0 bottom=0 width=2 background-color="studio.warning" pointer-events="none" testId=routeControl(e.id, top(nav).id, "local-playhead")
+                                      if episodePosition >= detailArrangement.start and episodePosition <= detailArrangement.end
+                                        view position="absolute" left=((episodePosition - detailArrangement.start) / max(0.05,detailArrangement.span) * detailWidth) top=0 bottom=0 width=2 background-color="studio.warning" pointer-events="none" testId=routeControl(e.id, top(nav).id, "local-playhead")
                                 row gap=8
                                   text "Drag the clip to move it, or its edges to trim." flex=1 font="-exact-footnote" color="studio.muted"
                                   text `${stamp(detailArrangement.start)} – ${stamp(detailArrangement.end)}` font="-exact-footnote" font-variant-numeric="tabular-nums" color="studio.muted" testId=routeControl(e.id, top(nav).id, "detail-window")
@@ -1138,14 +1138,15 @@ component Studio
                                 text "Loading this clip’s fades…" role="status" color="studio.muted" testId=routeControl(e.id, top(nav).id, "clip-mix-loading")
                           if passageView == "takes"
                             column id=routeControl(e.id, top(nav).id, "passage-takes") gap=8
-                              if not current(takePanel)
+                              // A background refresh of this passage keeps the controls and playhead mounted.
+                              if not current(takePanel) and (takePanel.source != project.src or takePanel.revision != project.revision or takePanel.clipId != focusedClip)
                                 progress aria-label="Loading takes" margin=16
                               else
                                 if auditionActive
                                   column margin="12px 16px 0" padding=12 gap=8 border-radius=10 background-color="studio.raised" testId=routeControl(e.id, top(nav).id, "audition-locus")
                                     text auditionLabel font="-exact-headline"
-                                    text `Episode ${precise(auditionWindowStart + auditionAt)} · take ${precise(auditionWindowStart + auditionFocusStart)} – ${precise(auditionWindowStart + auditionFocusEnd)}` font="-exact-footnote" font-variant-numeric="tabular-nums" testId=routeControl(e.id, top(nav).id, "audition-position")
-                                    AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=auditionAt, active=true)
+                                    text `Episode ${precise(auditionWindowStart + previewPosition)} · take ${precise(auditionWindowStart + auditionFocusStart)} – ${precise(auditionWindowStart + auditionFocusEnd)}` font="-exact-footnote" font-variant-numeric="tabular-nums" testId=routeControl(e.id, top(nav).id, "audition-position")
+                                    AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=previewPosition, active=true)
                                 TakeWorkbench(controlsActive=(e.id == top(nav).id), activeId=(auditionActive ? previewId : ""), auditionContext=auditionContext, setAuditionContext=setAuditionContext, hearCurrent=hearCurrent, hearOriginal=hearOriginal, takePanel=takePanel, takeLimit=takeLimit, rippleTake=rippleTake, retakeQuote=retakeQuote, retakeText=retakeText, retakeDirection=retakeDirection, previewPlaying=previewPlaying, previewResult=previewResult, previewError=previewError, saveError=(saveError != "" ? saveError : directionError), takeResult=takeResult, busyTake=pending(takeAction), busyPreview=(pending(audioPrepared) or pending(auditionPlanned) or pending(previewParked)), busySave=(pending(saved) or autoBusy), quoteReady=current(retakeQuote), setTakeLimit=setTakeLimit, reloadTakes=reloadTakes, setRipple=setRipple, previewCandidate=previewCandidate, useTake=useTake, previewStopped=previewStopped, publishChoice=publishChoice, editRetakeText=editRetakeText, editRetakeDirection=editRetakeDirection, queueRetake=queueRetake, authorizeUncertain=authorizeUncertainRetake)
                           if saveError != "" and passageView != "takes"
                             text saveError role="alert" margin="0 16px" color="studio.warning"
@@ -1285,12 +1286,12 @@ component Studio
                                   image (auditionActive and previewId == p.id and (auditionKind == "proposal" or auditionKind == "proposal-whole") ? "symbol:waveform" : "symbol:play-fill")
                                   text "After"
                               if auditionActive and previewId == p.id
-                                input type="range" value=auditionAt min=0 max=auditionDuration step=0.01 input=seek change=seek aria-label="Position in this comparison" width="100%" testId=routeControl(e.id, top(nav).id, "proposal-seek")
+                                input type="range" value=previewPosition min=0 max=auditionDuration step=0.01 input=scrub change=seek aria-label="Position in this comparison" width="100%" testId=routeControl(e.id, top(nav).id, "proposal-seek")
                                 row gap=8 align-items="center"
-                                  text `${precise(auditionWindowStart + auditionAt)} / ${precise(auditionWindowStart + auditionDuration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="-exact-secondary-label" flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "proposal-audition-label")
+                                  text `${precise(auditionWindowStart + previewPosition)} / ${precise(auditionWindowStart + auditionDuration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="-exact-secondary-label" flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "proposal-audition-label")
                                   button press=previewStopped aria-label="Stop preview and return to the episode" testId=routeControl(e.id, top(nav).id, "proposal-return")
                                     text "Stop"
-                                AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=auditionAt, active=true)
+                                AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=previewPosition, active=true)
                               text "Before and After play the same moment, so you can switch without losing your place." font="-exact-footnote" color="-exact-secondary-label"
                             if previewError != ""
                               text previewError role="alert" color="ink.warning"
@@ -1484,7 +1485,7 @@ component Studio
                           button press=openReview class=SecondaryAction
                             text "Back to Review"
                         if current(momentWave) and momentWave.ok
-                          AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=false, error="", lanes=momentWave.lanes, duration=momentWave.duration, focusStart=momentWave.focusStart, focusEnd=momentWave.focusEnd, at=(auditionAt + auditionWindowStart - momentWave.windowStart), active=(auditionActive and auditionKind == "note" and previewId == e.params.note))
+                          AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=false, error="", lanes=momentWave.lanes, duration=momentWave.duration, focusStart=momentWave.focusStart, focusEnd=momentWave.focusEnd, at=(previewPosition + auditionWindowStart - momentWave.windowStart), active=(auditionActive and auditionKind == "note" and previewId == e.params.note))
                         for m in workspace.markers.filter(m => m.id == e.params.note) key=m.id
                           column gap=4
                             text `${m.kind == "keep" ? "Praise" : "Fix"}${m.lineLabel != "" ? ` · ${m.lineLabel}` : ""}${m.context != "" ? ` · ${m.context}` : ""}` font="-exact-title2" testId=routeControl(e.id, top(nav).id, "note-title")
@@ -1560,7 +1561,7 @@ component Studio
                               text "After"
                           if current(momentWave) and momentWave.ok
                             text (auditionActive and auditionKind == "history-before" ? "Before" : "After") font="-exact-caption1" color="studio.accent"
-                            AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=(auditionActive and previewId == e.params.revision ? auditionLanes : momentWave.lanes), duration=(auditionActive and previewId == e.params.revision ? auditionDuration : momentWave.duration), focusStart=(auditionActive and previewId == e.params.revision ? auditionFocusStart : momentWave.focusStart), focusEnd=(auditionActive and previewId == e.params.revision ? auditionFocusEnd : momentWave.focusEnd), at=auditionAt, active=(auditionActive and auditionKind.startsWith("history") and previewId == e.params.revision))
+                            AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=(auditionActive and previewId == e.params.revision ? auditionLanes : momentWave.lanes), duration=(auditionActive and previewId == e.params.revision ? auditionDuration : momentWave.duration), focusStart=(auditionActive and previewId == e.params.revision ? auditionFocusStart : momentWave.focusStart), focusEnd=(auditionActive and previewId == e.params.revision ? auditionFocusEnd : momentWave.focusEnd), at=previewPosition, active=(auditionActive and auditionKind.startsWith("history") and previewId == e.params.revision))
                           button press=restoreEdit(h.id) disabled=(h.active or (pending(saved) or autoBusy)) class=PrimaryAction align-self="flex-start" testId=routeControl(e.id, top(nav).id, "restore-revision")
                             text (h.active ? "This is the current version" : "Restore this version")
                           row gap=8 flex-wrap="wrap"
@@ -1574,7 +1575,7 @@ component Studio
                                 image "symbol:sf/chevron.right" aria-hidden=true
                         if auditionActive
                           text auditionLabel color="studio.accent" testId=routeControl(e.id, top(nav).id, "history-audition-label")
-                          input type="range" value=auditionAt min=0 max=auditionDuration step=0.01 input=seek change=seek aria-label="Position in this comparison" width="100%" testId=routeControl(e.id, top(nav).id, "history-seek")
+                          input type="range" value=previewPosition min=0 max=auditionDuration step=0.01 input=scrub change=seek aria-label="Position in this comparison" width="100%" testId=routeControl(e.id, top(nav).id, "history-seek")
                         if previewError != ""
                           text previewError role="alert" color="studio.warning"
                         if saveError != ""
@@ -2080,7 +2081,7 @@ component Studio
                         text (syncStatus.otherName != "" ? `B · Listen to ${syncStatus.otherName}’s` : "B · Listen to the cloud version")
                       if auditionActive and auditionKind.startsWith("sync-")
                         text `Listening to ${auditionLabel}` role="status" font="-exact-headline" color="studio.accent" testId=routeControl(e.id, top(nav).id, "sync-audition-label")
-                        AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=auditionAt, active=true)
+                        AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=(wide ? 8 : 4), busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=previewPosition, active=true)
                       if syncStatus.ready
                         button press=hearSync("merged","") aria-pressed=(auditionActive and auditionKind == "sync-merged" and previewId == syncStatus.version) disabled=pending(syncChanged) min-height=44 testId=routeControl(e.id, top(nav).id, "sync-hear-merged") color="studio.ink"
                           text "C · Listen to both combined"
@@ -2277,7 +2278,7 @@ component Studio
                   if transcriptionStatus.reference != ""
                     text `Compared reference: ${transcriptionStatus.reference}` font="-exact-footnote" color="studio.muted"
                   if auditionActive and auditionKind == "transcription"
-                    AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=1, busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=auditionAt, active=true)
+                    AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=1, busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=previewPosition, active=true)
                   text `${transcriptionStatus.completed} of ${transcriptionStatus.chunks.length} source windows complete` font="-exact-headline" testId=routeControl(e.id, top(nav).id, "transcription-progress")
                   button press=refreshTranscription disabled=pending(transcriptionRefreshed) min-height=44 testId=routeControl(e.id, top(nav).id, "transcription-refresh") color="studio.ink"
                     text "Refresh retained results"
@@ -2365,7 +2366,7 @@ component Studio
                   text "Downloading and verifying the reference recording…" role="status" color="studio.muted"
                 if auditionActive and auditionKind.startsWith("pronunciation-")
                   text auditionLabel role="status" font="-exact-headline" color="studio.accent"
-                  AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=2, busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=auditionAt, active=true)
+                  AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=2, busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=previewPosition, active=true)
                 button press=hearPronunciationCurrent disabled=(focusedClip == "" or pending(auditionPlanned)) min-height=44 testId=routeControl(e.id, top(nav).id, "pronunciation-current") color="studio.ink"
                   text "A · Listen to selected passage"
                 for entry in pronunciations.entries key=entry.id
@@ -2616,7 +2617,7 @@ component Studio
                   text "Up to two minutes of the speaker’s own voice."
               if auditionActive and auditionKind == "voice-reference"
                 section class=(hostCards ? HostCard : GroupedCard)
-                  AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=1, busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=auditionAt, active=true)
+                  AuditionStrip(controlsActive=(e.id == top(nav).id), laneLimit=1, busy=waveformBusy, error=waveformError, lanes=auditionLanes, duration=auditionDuration, focusStart=auditionFocusStart, focusEnd=auditionFocusEnd, at=previewPosition, active=true)
               if voiceWorkshop.assets.length > 0 or voiceWorkshop.uploadFields.length > 0
                 section class=(hostCards ? HostCard : GroupedCard)
                   header

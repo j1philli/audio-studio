@@ -37,9 +37,25 @@ members Studio
         paused = not paused
         selectionOnly = false
       transportTicket = transportTicket + 1
+  // A click seeks directly. Only hold audio for a sustained drag, keeping
+  // the play/pause intent so release resumes just when it should.
+  state scrubHeld = false
+  task holdScrub when scrubAt >= 0 and not activePaused key=scrubOwner
+    after(120, holdScrub)
+  action holdScrub
+    if scrubAt >= 0
+      scrubHeld = true
+      transportTicket = transportTicket + 1
   action scrub(t: number)
-    scrubAt = t
+    scrubOwner = scrubScope
+    scrubAt = max(0, min(activeDuration, t))
+  task cancelScrub when scrubAt >= 0 and scrubOwner != scrubScope
+    after(1, cancelScrub)
+  action cancelScrub
+    scrubHeld = false
+    scrubAt = -1
   action seek(t: number)
+    scrubHeld = false
     scrubAt = -1
     if auditionActive
       auditionSeekTarget = max(0, min(auditionDuration, t))
@@ -47,8 +63,6 @@ members Studio
       auditionAt = max(0, min(auditionDuration, t))
     else
       selectionOnly = false
-      if listeningLoadedSource == project.src
-        send listeningSaved = saveListening(project.src, max(0, min(project.duration, t)), selected, viewMode, rangeStart, rangeEnd, reviewRange, windowStart, zoom, followPlayback, scoreKey, scoreOffset, arrangeScroll, top(nav).params.source == project.src ? top(nav).url : placeLocation)
       seekTarget = max(0, min(project.duration, t))
       seekRequest = seekRequest + 1
       at = max(0, min(project.duration, t))

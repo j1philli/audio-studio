@@ -33,6 +33,7 @@ members Studio
     after(1, leavePreview)
   action leavePreview
     if auditionActive or previewIntent != "" or pending(previewParked) or pending(auditionPlanned)
+      cancelScrub()
       if auditionActive and parkedSource == project.src
         at = min(project.duration,parkedAt)
         seekTarget = min(project.duration,parkedAt)

@@ -210,3 +210,73 @@ test('decoded history cache observes external same-size rewrites and captured wa
   wroteBehind(m.storage, 'app:/data/project.json');
   expect((await answer('workspace', [false], m.store, m.storage)).clips[0].gain).toBe(0.6);
 });
+
+test('a take and its waveform reuse the validated snapshot without enumerating unrelated libraries', async () => {
+  const m = memory(),
+    p = makeProject(),
+    reads: string[] = [];
+  const read = m.storage.fs.readFile;
+  m.storage.fs.readFile = async path => {
+    reads.push(path);
+    return read(path);
+  };
+  const plan = await answer(
+    'buildAudition',
+    [p.src, 0, '1', 'demo-alternate', 'candidate', true, false, '', '', '', 12],
+    m.store,
+    m.storage,
+  );
+  expect(plan.ok).toBe(true);
+  const owner = `audition:${p.src}:12`;
+  const native = {
+    available: true,
+    later: async () => ({ok: true, source: owner, ready: true}),
+  } as any;
+  const [ready, wave] = await Promise.all([
+    answer('preparePlayback', [p.src, 0, '', owner, plan.spec, 13], m.store, m.storage, native),
+    answer(
+      'auditionWave',
+      [p.src, 0, plan.spec, 'candidate', plan.id, owner, plan.focusStart, plan.focusEnd, plan.focusIds],
+      m.store,
+      m.storage,
+    ),
+  ]);
+  expect(ready.ok).toBe(true);
+  expect(wave.ok).toBe(true);
+  expect(wave.lanes.some(lane => !lane.missing && lane.path.length > 0)).toBe(true);
+  expect(reads.filter(path => path.includes('sync-audition-'))).toEqual([]);
+  expect(reads.filter(path => path.endsWith('/takes.json'))).toHaveLength(1);
+});
+
+test('a validated audition still checks for files deleted before playback', async () => {
+  const m = memory(),
+    p = makeProject();
+  p.src = 'local:removed';
+  p.assets[0].src = 'app:/data/known.wav';
+  m.files.set(p.assets[0].src, new Uint8Array([1]));
+  m.put('app:/data/project.json', openDocument(p));
+  const plan = await answer(
+    'buildAudition',
+    [p.src, 0, '1', 'current', 'current', true, false, '', '', '', 1],
+    m.store,
+    m.storage,
+  );
+  expect(plan.ok).toBe(true);
+  m.files.delete(p.assets[0].src);
+  const native = {
+    available: true,
+    later: async (request: any) => {
+      expect(request.op).toBe('mediaStatus');
+      return {mediaStatus: true, available: m.files.has(request.paths[0])};
+    },
+  } as any;
+  const ready = await answer(
+    'preparePlayback',
+    [p.src, 0, '', `audition:${p.src}:1`, plan.spec, 2],
+    m.store,
+    m.storage,
+    native,
+  );
+  expect(ready.ok).toBe(false);
+  expect(ready.error).toContain('unavailable');
+});

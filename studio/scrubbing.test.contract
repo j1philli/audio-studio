@@ -1,0 +1,101 @@
+test "rapid seeks keep the last release while paused and while playing"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1280x800
+  clock data
+  clock settle
+  type "playback-scrubber" "15.5"
+  type "playback-scrubber" "1.25"
+  type "playback-scrubber" "7.75"
+  clock data
+  clock settle
+  expect state paused == true
+  expect state scrubAt == -1
+  expect state at == 7.75
+  tap "play"
+  clock data
+  type "playback-scrubber" "17"
+  type "playback-scrubber" "3.25"
+  clock +1
+  clock data
+  clock +600 real
+  clock data
+  expect state paused == false
+  expect state at >= 3.35
+  expect state at <= 5
+  tap "play"
+  clock data
+  type "playback-scrubber" key "ArrowRight"
+  clock data
+  clock settle
+  expect state paused == true
+  expect state at >= 8.35
+  expect state at <= 10
+  expect no failures
+
+test "scrubbing and switching a take preserve the heard offset and parked episode"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock settle
+  tap "clip-1"
+  tap "performance-panel"
+  clock settle
+  tap "compare-takes"
+  clock settle
+  tap "compare-isolated"
+  type "playback-scrubber" "9.75"
+  tap "preview-demo-alternate"
+  clock data
+  clock settle
+  tap "play"
+  clock data
+  type "playback-scrubber" "3.5"
+  type "playback-scrubber" "1.25"
+  clock data
+  clock settle
+  expect state auditionPaused == true
+  expect state auditionAt == 1.25
+  expect state parkedAt == 9.75
+  tap "hear-current"
+  clock data
+  clock settle
+  expect state auditionSeekTarget == 1.25
+  expect state auditionPaused == false
+  tap "forward"
+  clock data
+  clock settle
+  expect state auditionPaused == true
+  expect state auditionAt >= 4
+  tap "preview-demo-alternate"
+  clock data
+  clock settle
+  expect state auditionSeekTarget == 0
+  expect state auditionPaused == false
+  tap "return-episode"
+  clock data
+  clock settle
+  expect state paused == true
+  expect state at == 9.75
+  expect no failures
+
+test "dragging the zoomed ruler commits one seek and leaves playback paused" on macos
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 1440x960
+  clock data
+  clock settle
+  tap "arrange-view"
+  clock data
+  clock settle
+  tap "focus-clip"
+  clock data
+  clock settle
+  expect state seekRequest == 1
+  tap "ruler" drag 80 0 over 400
+  clock data
+  clock settle
+  expect state paused == true
+  expect state scrubbing == false
+  expect state seekRequest == 2
+  expect state rangeEnd >= 0.1
+  expect state at <= 8
+  expect no failures

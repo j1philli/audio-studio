@@ -130,7 +130,17 @@ export function savedAudition(doc: Document, review: Review, kind: string, takeI
   }
   return {audition, label};
 }
-export const preparedAuditionProjects = new WeakMap<Document, {spec: string; project: Project}>();
+// The active preview and its waveform consume the same validated plan. Never reuse
+// it across document changes, owners or altered specs. File availability is still
+// checked at the point of playback, including after a download has been removed.
+export const preparedAuditionProjects = new WeakMap<
+  Document,
+  {owner: string; spec: string; project: Project; plan: AudioPlan}
+>();
+export function preparedAudition(doc: Document, owner: string, spec: string) {
+  const prepared = preparedAuditionProjects.get(doc);
+  return prepared?.owner === owner && prepared.spec === spec ? prepared : undefined;
+}
 const waveformWindows = new WeakMap<Document, Map<string, Promise<WaveLane[]>>>();
 export async function wavesFor(
   storage: Storage,
