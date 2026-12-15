@@ -51,15 +51,19 @@ members Studio
   // The open episode's versions: a GET of the head first (autoSync's probe); only a moved head runs the cycle. An
   // edit this device has not shared yet always gets the whole cycle, so a wake never stands in for sharing it.
   state liveSyncDone = ""
-  derive liveSyncWant = liveEpisodeKey(live, project.src, "sync")
-  task liveSyncPull when canAutoSync and liveUp and liveSyncWant != liveSyncDone
+  derive liveSyncWant = `${project.src}|${liveEpisodeKey(live, project.src, "sync")}`
+  // The notes GET can beat the timeline, even without a stream. Ask once for the missing
+  // addressed revisions. An unrelated verdict must not rearm a link that was never adopted.
+  state reviewSyncDone = ""
+  derive missingReviews = reviewQueue.items.filter(i => i.state == "addressed" and i.takeMissing)
+  derive reviewSyncWant = `${project.src}|${missingReviews.map(i => `${i.entityId}-${i.rev}`).join(",")}`
+  derive reviewSyncDue = liveGate and queueReady and missingReviews.length > 0 and reviewSyncWant != reviewSyncDone
+  derive syncWakeDue = (liveUp and liveSyncWant != liveSyncDone) or reviewSyncDue
+  task liveSyncPull when canAutoSync and syncWakeDue
     every(400, pullLiveSync)
   action pullLiveSync
-    if canAutoSync and liveUp and not pending(autoSynced) and not pending(syncChanged)
-      let shared = autoSyncedKey == autoSyncEditKey
-      liveSyncDone = liveSyncWant
-      autoSyncedKey = autoSyncEditKey
-      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive, shared)
+    if syncWakeDue
+      startAutoSync(autoSyncedKey == autoSyncEditKey)
 
   // Notes made on the person's other devices.
   state liveNotesDone = ""

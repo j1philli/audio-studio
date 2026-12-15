@@ -55,12 +55,14 @@ component QueueRow
     controlsActive: bool
     item: QueueItem
     full: bool
+    takeStatus: string
     playing: bool
     busy: bool
     play: action
     before: action
     judge: action
     open: action
+  derive updating = item.takeMissing and takeStatus != ""
   derive place = `${item.lineLabel != "" ? item.lineLabel : "No line"}${item.speaker != "" ? ` · ${item.speaker}` : ""}`
   view
     column gap=8 padding=(full ? "12px 16px" : "8px 16px") testId=componentControl(controlsActive, `queue-row-${item.id}`)
@@ -74,14 +76,16 @@ component QueueRow
           text `${item.by != "" ? `${item.by}` : "Done"}${item.change != "" ? ` · ${item.change}` : ""}: ${item.summary}` font="-exact-subheadline" color="-exact-secondary-label" testId=componentControl(controlsActive, `queue-summary-${item.id}`)
         if item.reply != "" and item.state == "reopened"
           text `You: ${item.reply}` font="-exact-subheadline" color="ink.warning"
-        if full and item.takeMissing
+        if updating
+          text takeStatus font="-exact-footnote" color="-exact-secondary-label" testId=componentControl(controlsActive, `queue-take-updating-${item.id}`)
+        if full and item.takeMissing and not updating
           text "The new take hasn’t reached this device yet; Play may still be the old one." font="-exact-footnote" color="ink.warning" testId=componentControl(controlsActive, `queue-take-missing-${item.id}`)
         if not item.located
           text "This line isn’t in the episode now. Before plays what you heard." font="-exact-footnote" color="ink.warning"
         if item.waitingToSend
           text "Saved here; it reaches Pod Bot when the service can be reached." font="-exact-footnote" color="-exact-secondary-label" testId=componentControl(controlsActive, `queue-unsent-${item.id}`)
       row gap=8 align-items="center" flex-wrap="wrap"
-        button press=play(item.clipId, item.start, item.end, item.contextStart, item.contextEnd) disabled=(not item.located) aria-pressed=playing class=(full ? PrimaryAction : SecondaryAction) aria-label=`Play ${place}` testId=componentControl(controlsActive, `queue-play-${item.id}`)
+        button press=play(item.clipId, item.start, item.end, item.contextStart, item.contextEnd) disabled=(not item.located or updating) aria-pressed=playing class=(full ? PrimaryAction : SecondaryAction) aria-label=`Play ${place}` testId=componentControl(controlsActive, `queue-play-${item.id}`)
           image (playing ? "symbol:waveform" : "symbol:play-fill")
           text "Play"
         if full and item.referenceAvailable
@@ -93,6 +97,6 @@ component QueueRow
           button press=judge(item.id, item.entityId, "reopened", item.rev, item.state, item.reply, item.lineLabel) disabled=busy class=SecondaryAction aria-label=`Needs work: ${place}` testId=componentControl(controlsActive, `queue-reopen-${item.id}`)
             text "Needs work"
         if item.state != "fixed"
-          button press=judge(item.id, item.entityId, "fixed", item.rev, item.state, item.reply, item.lineLabel) disabled=busy class=(full ? PrimaryAction : SecondaryAction) aria-label=`Fixed: ${place}` testId=componentControl(controlsActive, `queue-fixed-${item.id}`)
+          button press=judge(item.id, item.entityId, "fixed", item.rev, item.state, item.reply, item.lineLabel) disabled=(busy or updating) class=(full ? PrimaryAction : SecondaryAction) aria-label=`Fixed: ${place}` testId=componentControl(controlsActive, `queue-fixed-${item.id}`)
             image "symbol:select"
             text "Fixed"

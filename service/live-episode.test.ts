@@ -14,6 +14,7 @@ import {createService} from './server';
 import {migrate, schemaVersion} from './migrations';
 import type {AgentPrincipal} from './agent-tokens';
 import {commit, currentProject, openDocument, type Project} from '../studio/model';
+import {device} from './autosync-fixture';
 import {SyncApi} from './sync-api';
 import {packDocument} from '../studio/document-codec';
 
@@ -681,3 +682,64 @@ test('rollback rehearsal: writes by the 0.18 build (schema 14) are stamped legac
     await t.close();
   }
 }, 60000);
+
+test('a returning Mac takes the MCP retake linked to an addressed note without preparing another generation', async () => {
+  const t = await setup(),
+    requests: string[] = [],
+    server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: req => {
+        requests.push(new URL(req.url).pathname);
+        return t.app.fetch(req);
+      },
+    });
+  try {
+    await t.ready();
+    const episodeId = t.ep.id,
+      source = 'episode:' + episodeId,
+      endpoint = server.url.origin,
+      agent = t.issue(['read', 'propose', 'generate']);
+    await t.app.sync.prepare(episodeId, true);
+    const media = t.app.sync.versions.get(t.head()!).snapshot.media,
+      mac = device(t.app.sync.audio.status(media[0].hash)),
+      audio = new Uint8Array(await Bun.file('studio/assets/trial.wav').arrayBuffer());
+    for (const m of media) mac.files.set(m.src, audio);
+    const call = (name: string, ...args: unknown[]) => mac.call(name, [source, endpoint, 'live-owner', ...args]),
+      queue = async () => (await mac.call('reviewQueue', [source, 0, 0, ''])).items[0];
+    expect(await mac.call('openProduction', [endpoint, 'live-owner', episodeId, '', 0, 1])).toMatchObject({ok: true});
+    expect(await call('autoSync', false, false)).toMatchObject({action: 'none'});
+    const revision = (await mac.project()).revision;
+    await mac.call('captureNote', [source, revision, 1, 1, 1, 'fix', false, false, '', '']);
+    expect(await call('deliverNotes', 'mac')).toMatchObject({ok: true});
+    const entityId = (await t.call(agent, 'list_review_notes', {episodeId})).structuredContent.notes[0].entityId;
+    const takeId = await t.retake(agent, '1', 'retake'),
+      adoption = await t.call(agent, 'adopt_line_take', {episodeId, lineId: '1', takeId, requestKey: 'adopt'});
+    expect(adoption.isError).not.toBe(true);
+    const versionId = adoption.structuredContent.liveVersion;
+    const addressed = await t.call(agent, 'address_review_note', {
+      episodeId,
+      entityIds: [entityId],
+      summary: 'New take',
+      links: [
+        {kind: 'take', takeId},
+        {kind: 'edit', versionId},
+      ],
+      requestKey: 'address',
+    });
+    expect(addressed.isError).not.toBe(true);
+
+    // On reopen, the independent notes pull can finish before the first (non-probe) auto sync.
+    expect(await call('pullNotes', Date.now())).toMatchObject({ok: true});
+    expect(await queue()).toMatchObject({state: 'addressed', takeMissing: true});
+    requests.length = 0;
+    expect(await call('autoSync', false, false)).toMatchObject({ok: true, action: 'updated'});
+    expect(await queue()).toMatchObject({state: 'addressed', takeMissing: false, clipId: '1'});
+    expect((await mac.project()).segments[0].assetId).toBe('1@' + takeId);
+    expect(requests.filter(path => path.endsWith('/prepare'))).toEqual([]);
+    expect(requests.filter(path => path.endsWith('/history'))).toHaveLength(1);
+  } finally {
+    server.stop(true);
+    await t.close();
+  }
+}, 30000);

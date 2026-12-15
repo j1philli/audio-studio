@@ -93,9 +93,7 @@ export class SyncApi {
     );
     this.versions = new CloudVersions(
       store.db,
-      id => {
-        production.episode(id);
-      },
+      id => production.assertEpisode(id),
       (hash, bytes, duration) => this.audio.assertReady(hash, bytes, duration),
     );
     this.device = store.get<string>('sync.server-device') ?? crypto.randomUUID();
@@ -1135,7 +1133,7 @@ export class SyncApi {
    * legacy waiting edits), excluding the service's generation records.
    */
   liveHistory(episode: string, before = Number.MAX_SAFE_INTEGER) {
-    this.production.episode(episode);
+    this.production.assertEpisode(episode);
     // A read: nothing is stamped or projected here (unstamped heads are stamped at startup).
     const live =
       (this.store.db.query('SELECT version FROM cloud_heads WHERE episode=?').get(episode) as {version: string} | null)

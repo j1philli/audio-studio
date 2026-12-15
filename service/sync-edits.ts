@@ -564,12 +564,13 @@ export class AgentEdits {
   pending(episode: string) {
     this.ensure(episode);
     const head = this.versions.head(episode),
-      current = head ? this.load(head).project : null,
+      waiting = this.waiting(episode),
+      current = head && waiting.length ? this.load(head).project : null,
       groups = new Map<
         string,
         {author: {kind: AuthorKind; name: string | null}; earlierAttempts: number; items: unknown[]}
       >();
-    for (const version of this.waiting(episode)) {
+    for (const version of waiting) {
       const row = this.row(version)!,
         v = this.versions.get(version),
         a = this.assess(episode, head, version),

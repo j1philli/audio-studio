@@ -171,7 +171,28 @@ background. **Conflict handling does not change.** Autosync keeps today's rebase
   - Reconnect catches up.
   - A self-echo is a no-op with no server write.
 
-## Adding live data (for the review queue and later work)
+## Addressed notes and adopted takes
+
+An MCP adoption moves the episode head and announces `/sync`. Addressing a review note announces
+`/notes`. The notes response can arrive first, especially after reopening a saved episode. The
+`/takes` event updates the take picker. Review plays the timeline, so fetching that list or the WAV
+alone cannot make Play use the new take.
+
+- When an addressed note points to a missing take, Review requests an automatic head check on the
+  existing 400 ms schedule, even during fallback polling. The episode and the missing notes' revisions
+  identify the request. A link to a take that was never adopted cannot trigger a continuous retry.
+- Once a device has synced and confirmed live editing via `/live`, a clean automatic pull uses one
+  history page to find the head. It can fetch the changed branch directly because adoption already
+  updated live. First shares, unshared changes and older services retain generation preparation.
+  The service checks that the episode exists and hasn't been deleted without building its audio manifest.
+- Play and Fixed wait during catch-up. Before remains available. Playback still defers the timeline
+  change, and the usual conflict and offline rules apply. A take still missing after sync keeps its warning.
+
+The MCP regression in `service/live-episode.test.ts` delivers the note first and checks the new clip
+and request sequence. `service/live-sync.test.ts` covers live and older servers and overlapping pulls.
+`service/episode-autosync.test.ts` bounds the work done by metadata reads and checks deleted episodes.
+
+## Adding live data
 
 1. Server: after the write, `store.live.publish(topics.x(id))`; add the name to `topics` in `service/live.ts`.
 2. App: a `want` derive on that topic, a `done` state, and a quiet pull task, as the other topics in

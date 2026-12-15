@@ -50,6 +50,7 @@ export function device(audio: {hash: string; bytes: number; duration: number; ch
   const json = (p: string) => JSON.parse(new TextDecoder().decode(files.get(p)));
   return {
     call,
+    files,
     ops,
     project: async () => currentProject(await storedDocument(storage)),
     document: async () => storedDocument(storage),

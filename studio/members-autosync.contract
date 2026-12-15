@@ -23,12 +23,22 @@ members Studio
   task retryAutoSync when canAutoSync and liveUp and autoSyncFailed key=project.src
     every(30000, runAutoSync)
   action runAutoSync
+    startAutoSync(false)
+  action startAutoSync(probe: bool)
     if canAutoSync and not pending(autoSynced) and not pending(syncChanged)
+      if liveUp
+        liveSyncDone = liveSyncWant
+      if reviewSyncDue
+        reviewSyncDone = reviewSyncWant
       autoSyncedKey = autoSyncEditKey
-      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive, false)
+      send autoSynced = autoSync(project.src, endpoint, token, not paused or auditionActive, probe)
   action afterAutoSync
     match autoSynced
       case some(r)
+        // Settling an earlier publication can finish without reading the head. A linked take
+        // still absent after that reply needs the next pull, including without a live stream.
+        if r.source == project.src and r.action == "shared" and reviewSyncDone == reviewSyncWant
+          reviewSyncDone = ""
         if r.source == project.src and r.action == "updated"
           refresh project
           refresh workspace
@@ -41,7 +51,7 @@ members Studio
   // device; it loads a moment after the pause rather than at the next poll.
   derive incomingAgent = match autoSynced { case some(r) => (r.source == project.src and r.ok and r.action == "waiting" ? r.incoming : ""), case none => "" }
   derive autoSyncHeld = match autoSynced { case some(r) => r.source == project.src and r.ok and r.action == "waiting", case none => false }
-  task autoSyncOnPause when canAutoSync and autoSyncHeld and paused and not auditionActive key=project.src
+  task autoSyncOnPause when canAutoSync and autoSyncHeld and paused and not auditionActive and not pending(syncChanged) and not pending(autoSynced) key=project.src
     after(800, runAutoSync)
   // Quiet: said only on Versions, and only when the person has something to do or the sync failed.
   derive autoSyncNotice = match autoSynced { case some(r) => r.source != project.src ? "" : (r.action == "conflict" ? "Changed on another device too · compare to keep both" : r.error), case none => "" }
