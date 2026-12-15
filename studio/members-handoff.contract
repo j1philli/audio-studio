@@ -9,13 +9,15 @@ members Studio
   mutation listeningTaken as shape ListeningTake then afterListeningTaken
   state spotSentKey = ""
   derive canHandOff = project.src.startsWith("episode:") and listeningLoadedSource == project.src
-  derive spotKey = `${project.src}-${floor(at / 5)}-${paused}-${selected}-${viewMode}-${rangeStart}-${rangeEnd}-${reviewRange}`
+  state spotTicket = -1
+  derive canTakeSpot = canHandOff and paused and not auditionActive and not pending(previewParked) and not pending(auditionPlanned) and scrubAt < 0 and not scrubbing
+  derive spotKey = `${project.src}-${paused ? at : floor(at / 5)}-${paused}-${selected}-${viewMode}-${rangeStart}-${rangeEnd}-${reviewRange}`
   task shareSpotSoon when canHandOff key=spotKey
     after(1500, shareSpot)
   task followSpot when canHandOff and spotKey != spotSentKey
     every(5000, shareSpot)
   action shareSpot
-    if canHandOff and not pending(listeningShared) and not pending(listeningTaken)
+    if canHandOff and not scrubbing and not pending(listeningShared) and not pending(listeningTaken)
       spotSentKey = spotKey
       send listeningShared = shareListening(project.src, endpoint, token, clientStamp, at, not paused, selected, viewMode, rangeStart, rangeEnd, reviewRange)
   task takeSpotOnOpen when canHandOff key=project.src
@@ -23,12 +25,13 @@ members Studio
   task pollSpot when canHandOff and paused and not liveUp
     every(10000, takeSpot)
   action takeSpot
-    if canHandOff and paused and not pending(listeningTaken)
+    if canTakeSpot and not pending(listeningTaken)
+      spotTicket = transportTicket
       send listeningTaken = takeListening(project.src, endpoint, token, clientStamp)
   action afterListeningTaken
     match listeningTaken
       case some(r)
-        if r.ok and r.found and r.source == project.src and paused
+        if r.ok and r.found and r.source == project.src and canTakeSpot and spotTicket == transportTicket
           let position = max(0, min(project.duration, r.at))
           at = position
           if workspace.clips.filter(c => c.id == r.selected).length > 0

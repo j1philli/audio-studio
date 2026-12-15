@@ -322,7 +322,7 @@ try ramped.gain("0",0,engine:engine)
 let rampDown = try ramped.fill(at:4410,count:1024,smoothing:true)
 check(abs(rampDown.floatChannelData![0][700])<0.00001,"live gain reaches silence within 256 frames without changing timing")
 check(ramped.clips[0].gain == 0,"a live gain gesture changes mixer parameters rather than rebuilding sources")
-let ring = StudioAudioRing(); ring.reset(limit:10000)
+let ring = StudioAudioRing(); ring.reset(limit:1 << 20)
 let playbackBlock = AVAudioPCMBuffer(pcmFormat:engine.format,frameCapacity:1024)!
 playbackBlock.frameLength = 1024
 var ringOK = true
@@ -338,6 +338,14 @@ check(ringOK && ring.read == 12288 && ring.written == 12288,"bounded PCM ring pr
 ring.reset(limit:2048)
 _ = ring.consume(1024,into:playbackBlock.mutableAudioBufferList)
 check(ring.underruns == 1 && ring.read == 0,"buffer starvation emits silence and reports an underrun without skipping unheard audio")
+ring.reset(limit:1500); ring.append(playbackBlock); ring.append(playbackBlock)
+check(ring.consume(1024,into:playbackBlock.mutableAudioBufferList) == 1024 && ring.consume(1024,into:playbackBlock.mutableAudioBufferList) == 476 && ring.underruns == 0,"the device never reads past the limit, and reaching it is not an underrun")
+let segment = ring.written; ring.setLimit(segment)
+for c in 0..<2 { for i in 0..<1024 { playbackBlock.floatChannelData![c][i] = Float(7000+i) } }
+ring.append(playbackBlock)
+ring.publish(start:segment,limit:segment+100)
+let afterSeek = AVAudioPCMBuffer(pcmFormat:engine.format,frameCapacity:1024)!; afterSeek.frameLength = 1024
+check(ring.consume(1024,into:afterSeek.mutableAudioBufferList) == 100 && afterSeek.floatChannelData![0][0] == 7000 && ring.read == segment+100,"a seek's new segment replaces queued audio at the next callback")
 
 if CommandLine.arguments.contains("--playback") {
  let live = StudioLiveAudio(storage:engine)
@@ -535,6 +543,12 @@ do {
  check(repeated["at"] as? Double == 1.25,"the app's repeat of a remote seek lands where the seek did")
  let later = send(["command":"transport","source":"episode","paused":true,"seek":3.0,"at":0.5,"end":1.5,"ticket":4.0])
  check(later["at"] as? Double == 0.5,"the app's own next seek still moves the playhead")
+ _ = remote("position",0.25)
+ _ = remote("position",0.75)
+ let staleEcho = send(["command":"transport","source":"episode","paused":true,"seek":4.0,"at":0.25,"ticket":4.0,"acknowledgeMedia":true])
+ check(staleEcho["at"] as? Double == 0.75,"acknowledging an earlier hardware skip keeps the latest position")
+ let lastEcho = send(["command":"transport","source":"episode","paused":true,"seek":5.0,"at":0.75,"ticket":4.0,"acknowledgeMedia":true])
+ check(lastEcho["at"] as? Double == 0.75,"the latest hardware skip is acknowledged without another seek")
  if CommandLine.arguments.contains("--playback") {
   let playing = remote("togglePlayPause")!
   check(playing["playing"] as? Bool == true,"a media toggle starts a paused episode on the audio device")
@@ -547,4 +561,132 @@ do {
   Thread.sleep(forTimeInterval:0.1)
   check(paused["playing"] as? Bool == false && send(["command":"status","source":"episode","ticket":5.0])["at"] as? Double == paused["at"] as? Double,"a media pause holds the consumed sample")
  }
+}
+
+// Rebuilding an arrangement (a switched take, an edit) reuses what the last one learned:
+// recording lengths by path, size and date, and the files both arrangements read.
+do {
+ let lengthFile = scratch.appendingPathComponent("length-probe.wav")
+ try FileManager.default.copyItem(at:scratch.appendingPathComponent("tone-a.wav"),to:lengthFile)
+ check(try engine.frameLength(lengthFile) == 44100,"a recording's length is read once")
+ try FileManager.default.removeItem(at:lengthFile)
+ do {
+  let longer = try AVAudioFile(forWriting:lengthFile,settings:engine.format.settings)
+  let block = AVAudioPCMBuffer(pcmFormat:engine.format,frameCapacity:50000)!; block.frameLength = 50000
+  try longer.write(from:block)
+ }
+ check(try engine.frameLength(lengthFile) == 50000,"a replaced recording's length is read again")
+ let first = try StudioAudioEngine.Mix(engine:engine,spec:spec(1))
+ _ = try first.fill(at:22050,count:1024)
+ let switched = try StudioAudioEngine.Mix(engine:engine,spec:spec(0.5),reusing:first)
+ check(switched.openFileCount == first.openFileCount && switched.openFileCount > 0,"a rebuilt arrangement keeps the open recordings it shares with the last")
+ let reference = try StudioAudioEngine.Mix(engine:engine,spec:spec(0.5)).fill(at:22050,count:1024)
+ let reused = try switched.fill(at:22050,count:1024)
+ var same = true
+ for c in 0..<2 { for i in 0..<1024 where reference.floatChannelData![c][i] != reused.floatChannelData![c][i] { same = false } }
+ check(same,"a rebuilt arrangement on shared files renders the same samples")
+}
+
+// Seeks, scrubs and take switches while playing keep the audio device running; a seek
+// that lands on the end stops there, and only a new explicit Play replays.
+if CommandLine.arguments.contains("--playback") {
+ let player = StudioLiveAudio(storage:engine)
+ func send(_ q:[String:Any])->[String:Any] { player.queue.sync { player.command(q) } }
+ func remote(_ name:String,_ value:Double?=nil)->[String:Any]? { player.queue.sync { player.remote(name,value:value)?.snapshot } }
+ func starts()->Int { player.queue.sync { player.deviceStarts } }
+ var ticket = 10.0, seek = 1.0
+ func fresh()->Double { ticket += 1; return ticket }
+ func transport(_ paused:Bool,_ at:Double,newSeek:Bool,end:Double?=nil,repeatTicket:Bool=false)->[String:Any] {
+  if newSeek { seek += 1 }
+  var request:[String:Any] = ["command":"transport","source":"take","paused":paused,"seek":seek,"at":at,"ticket":repeatTicket ? ticket : fresh()]
+  if let end { request["end"] = end }
+  return send(request)
+ }
+ func status()->[String:Any] { send(["command":"status","source":"take","ticket":ticket]) }
+ func at(_ r:[String:Any])->Double { r["at"] as! Double }
+ func playing(_ r:[String:Any])->Bool { r["playing"] as? Bool == true }
+ var take:[String:Any] = ["duration":3.0,"clips":[
+  ["id":"a","src":"app:/data/tone-a.wav","start":0.0,"sourceStart":0.0,"sourceEnd":1.0,"gain":0.1],
+  ["id":"b","src":"app:/data/tone-a.wav","start":1.5,"sourceStart":0.0,"sourceEnd":1.0,"gain":0.1]]]
+ _ = send(["command":"configure","source":"take","spec":take,"ticket":fresh()])
+ _ = transport(false,0,newSeek:true)
+ Thread.sleep(forTimeInterval:0.1)
+ let device = starts()
+ var clock = Date()
+ let sought = transport(false,2.0,newSeek:true)
+ let seekTime = Date().timeIntervalSince(clock)
+ check(at(sought) == 2.0 && playing(sought) && starts() == device,"a seek while playing answers at its exact target without restarting the audio device")
+ Thread.sleep(forTimeInterval:0.1)
+ let continued = status()
+ check(playing(continued) && at(continued) > 2.01 && at(continued) < 2.4 && continued["underruns"] as? Int == 0,"after a seek, playback continues from the target without starving")
+ for i in 0..<40 { _ = transport(false,0.5+Double(i)*0.01,newSeek:true) }
+ let scrubbed = status()
+ check(playing(scrubbed) && at(scrubbed) >= 0.89 && at(scrubbed) < 0.95 && starts() == device,"a burst of scrub seeks lands on the last one on the running device")
+ Thread.sleep(forTimeInterval:0.1)
+ check(at(status()) > 0.92,"playback advances after a scrub burst")
+
+ // A switched take (the same owner's arrangement changes) continues where it was.
+ let before = status()
+ var clips = take["clips"] as! [[String:Any]]
+ clips[1]["src"] = "app:/data/tone-b.wav"; take["clips"] = clips
+ clock = Date()
+ let switched = send(["command":"configure","source":"take","spec":take,"ticket":fresh()])
+ let switchTime = Date().timeIntervalSince(clock)
+ check(playing(switched) && at(switched) >= at(before) && at(switched) < at(before)+0.2 && starts() == device,"a take switch while playing continues from the frame reached, on the running device")
+ _ = transport(false,0,newSeek:false,repeatTicket:true)
+ Thread.sleep(forTimeInterval:0.1)
+ check(playing(status()) && at(status()) > at(switched),"the app's transport after a take switch keeps playing")
+
+ // Lowering a range end while playing stops at it exactly, with audio queued past it.
+ _ = transport(false,0.1,newSeek:true)
+ Thread.sleep(forTimeInterval:0.05)
+ _ = transport(false,0.1,newSeek:false,end:0.3)
+ Thread.sleep(forTimeInterval:0.35)
+ let ranged = status()
+ check(!playing(ranged) && at(ranged) == Double(Int64((0.3*44100).rounded()))/44100,"a range end set while playing stops at its exact sample")
+ _ = transport(true,0.5,newSeek:true)
+ let shortened = transport(true,0.5,newSeek:false,end:0.51)
+ check(shortened["buffered"] as? Double == 0.01,"queued samples beyond a shortened range do not count as playable audio")
+ let movedRange = transport(true,1.25,newSeek:true,end:1.26)
+ check(at(movedRange) == 1.25 && movedRange["buffered"] as? Double == 0.01,"moving both endpoints replaces the previous range")
+
+ // Seeking to the end while playing stops there.
+ _ = transport(false,1.0,newSeek:true)
+ let ended = transport(false,3.0,newSeek:true)
+ Thread.sleep(forTimeInterval:0.15)
+ check(!playing(ended) && at(ended) == 3.0 && !playing(status()) && at(status()) == 3.0,"a seek to the end while playing stops at the end instead of wrapping")
+ let replay = transport(false,3.0,newSeek:false)
+ check(playing(replay) && at(replay) < 0.05,"an explicit Play from the end replays from the start")
+
+ // +5 s on a short take while playing stops at its end; the app's repeat cannot restart it.
+ _ = transport(false,2.5,newSeek:true)
+ let skipped = remote("skipForward")!
+ check(!playing(skipped) && at(skipped) == 3.0,"a +5 s skip past a short take's end while playing stops at the end")
+ let echoed = transport(false,3.0,newSeek:true)
+ check(!playing(echoed) && at(echoed) == 3.0,"the app's repeat of that skip does not wrap to the start")
+ let duplicate = transport(false,3.0,newSeek:false,repeatTicket:true)
+ check(!playing(duplicate) && at(duplicate) == 3.0,"a duplicate control at the end does not restart")
+ check(remote("skipForward").map { !playing($0) && at($0) == 3.0 } == true,"another skip at the end stays at the end")
+ let again = transport(false,3.0,newSeek:false)
+ check(playing(again) && at(again) < 0.05,"an explicit Play after the skip replays from the start")
+
+ // Natural end, then the same control again (same ticket): no restart. A new Play replays.
+ _ = transport(false,2.85,newSeek:true)
+ Thread.sleep(forTimeInterval:0.3)
+ let natural = status()
+ check(!playing(natural) && at(natural) == 3.0,"playback stops at the episode's end")
+ let resent = transport(false,2.85,newSeek:false,repeatTicket:true)
+ check(!playing(resent) && at(resent) == 3.0,"a repeated Play with the same ticket does not restart an ended episode")
+ let explicit = transport(false,2.85,newSeek:false)
+ check(playing(explicit) && at(explicit) < 0.05,"a new Play replays an ended episode")
+
+ // Paused at the end (a paused scrub), Play replays; a media play does too.
+ _ = transport(true,3.0,newSeek:true)
+ let resumed = transport(false,3.0,newSeek:false)
+ check(playing(resumed) && at(resumed) < 0.05,"Play from a paused end replays")
+ _ = transport(true,3.0,newSeek:true)
+ let media = remote("play")!
+ check(playing(media) && at(media) < 0.05,"a media play from the end replays")
+ _ = send(["command":"pause","source":"take","ticket":fresh()])
+ print(String(format:"SEEK_METRICS seek %.1f ms, take switch %.1f ms, device starts %d",seekTime*1000,switchTime*1000,starts()))
 }

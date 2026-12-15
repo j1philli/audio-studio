@@ -28,43 +28,52 @@ members Studio
   action afterAudioPrepared
     match audioPrepared
       case some(r)
-        if r.source == activeSource and r.ticket == transportTicket
-          playbackReady = r.ready
+        // A seek or toggle during preparation changes the transport ticket, not
+        // the mix. Apply the latest intent to that mix once it is ready.
+        if r.source == activeSource and (r.ticket == transportTicket or (r.ok and r.ticket == lastPreparationTicket))
+          playbackReady = r.ok and r.ready
           autoReconfiguring = false
           playbackSource = r.source
           playbackGeneration = r.generation
           livePeak = r.peak
           liveClipped = r.clipped
           mediaError = r.error
-          if r.ok
-            send audioControl = controlPlayback(activeSource, activePaused, activeSeek, activeSeekTarget, activeEnd, transportTicket)
-          else
+          if not r.ok
             refresh episodeStatus
         else if r.source == activeSource and lastPreparationTicket != transportTicket and not pending(previewParked) and not pending(auditionPlanned) and (previewIntent == "" or previewIntent == previewId)
           playbackReset = playbackReset + 1
       case none
-  task syncPlayback when mixReady and not pending(audioPrepared) key=`${activeSource}-${activePaused}-${activeSeek}-${playbackGeneration}-${transportTicket}`
+  // Keep one command in flight. A burst of seeks replaces the waiting target
+  // instead of queuing every intermediate position behind the native player.
+  state sentPlayback = ""
+  derive holdPlayback = activePaused or scrubHeld
+  derive playbackIntent = `${activeSource}|${holdPlayback}|${activeSeek}|${activeEnd}|${playbackGeneration}|${transportTicket}`
+  derive controlReady = mixReady and not pending(audioPrepared) and not pending(audioControl) and not pending(previewParked) and not pending(auditionPlanned)
+  task syncPlayback when controlReady and sentPlayback != playbackIntent key=playbackIntent
     after(1, updatePlayback)
   action updatePlayback
-    send audioControl = controlPlayback(activeSource, activePaused, activeSeek, activeSeekTarget, activeEnd, transportTicket)
+    if controlReady and sentPlayback != playbackIntent
+      sentPlayback = playbackIntent
+      send audioControl = controlPlayback(activeSource, holdPlayback, activeSeek, activeSeekTarget, activeEnd, transportTicket, mediaTicket == transportTicket and not scrubHeld)
   action afterAudioControl
     match audioControl
       case some(r)
         receivePlayback(r)
       case none
-  // Each answer is a whole apply, so the poll runs no faster than anything on screen needs: the
-  // times show whole seconds and the scrubber moves under a point a second on a long episode
-  // (Dec 3 profile: 100 ms cost about a tenth of the main thread while playing). Locked or in the
-  // background, nothing shows the playhead (Now Playing and the Live Activity count it themselves,
-  // and a lock-screen Fix reads the player's own position), so a slow poll only notices the end
-  // and keeps the shared place current.
+  // A status read echoes its caller's ticket, even when the engine has yet
+  // to receive that seek. Only poll after the current command has landed.
+  // Short windows need finer motion than the whole-episode scrubber.
   resource page = exactPage() as shape PageFacts
-  task pollPlayback when mixReady and not activePaused and page.visibilityState != "hidden"
+  derive finePlayback = (auditionActive and auditionDuration <= 60) or (not auditionActive and viewMode == "arrange" and windowSpan <= 60)
+  derive pollingPlayback = mixReady and not activePaused and scrubAt < 0
+  task pollPlaybackFine when pollingPlayback and finePlayback and page.visibilityState != "hidden"
+    every(100, pollPlayback)
+  task pollPlayback when pollingPlayback and not finePlayback and page.visibilityState != "hidden"
     every(250, pollPlayback)
-  task pollPlaybackHidden when mixReady and not activePaused and page.visibilityState == "hidden"
+  task pollPlaybackHidden when pollingPlayback and page.visibilityState == "hidden"
     every(1000, pollPlayback)
   action pollPlayback
-    if not pending(audioPolled)
+    if controlReady and sentPlayback == playbackIntent and not pending(audioPolled)
       send audioPolled = pollPlayback(activeSource, transportTicket)
   action afterAudioPoll
     match audioPolled
@@ -72,7 +81,7 @@ members Studio
         receivePlayback(r)
       case none
   action receivePlayback(r: LiveState)
-    if r.source == activeSource and r.ticket == transportTicket
+    if r.source == activeSource and r.ticket == transportTicket and not scrubbing and scrubAt < 0 and sentPlayback == playbackIntent
       if auditionActive
         auditionAt = r.at
         auditionPaused = not r.ok or not r.playing
@@ -85,7 +94,7 @@ members Studio
       liveBuffered = r.buffered
       livePeak = r.peak
       liveClipped = r.clipped
-  task restorePlace when launchTidied and listeningState.source == project.src and workspace.source == project.src and workspace.clips.length > 0 and project.src != "" key=project.src
+  task restorePlace when launchTidied and listeningLoadedSource != project.src and listeningState.source == project.src and workspace.source == project.src and workspace.clips.length > 0 and project.src != "" key=project.src
     after(1, restoreListeningPlace)
   action restoreListeningPlace
     let destination = top(nav)
@@ -110,7 +119,8 @@ members Studio
     seekTarget = position
     seekRequest = seekRequest + 1
     transportTicket = transportTicket + 1
-  task rememberPlace when listeningLoadedSource == project.src and project.src != "" key=`${project.src}-${floor(at / 5)}-${paused}-${selected}-${viewMode}-${rangeStart}-${rangeEnd}-${reviewRange}-${windowStart}-${zoom}-${scoreKey}-${scoreOffset}-${arrangeScroll}-${top(nav).url}`
+  // Persist the last seek in a burst, including moves within the same five-second bucket.
+  task rememberPlace when listeningLoadedSource == project.src and project.src != "" and not scrubbing key=`${project.src}-${seekRequest}-${floor(at / 5)}-${paused}-${selected}-${viewMode}-${rangeStart}-${rangeEnd}-${reviewRange}-${windowStart}-${zoom}-${scoreKey}-${scoreOffset}-${arrangeScroll}-${top(nav).url}`
     after(750, rememberListeningPlace)
   action rememberListeningPlace
     saveListeningPlace(top(nav).params.source == project.src ? top(nav).url : placeLocation)

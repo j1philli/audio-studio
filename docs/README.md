@@ -22,6 +22,7 @@ documents.
 
 | Location | What it is |
 |---|---|
+| [Playback and scrubbing audit](history/scrubbing-2026-12-14.md) | Jumping playheads, retake startup, native seek handling and remaining device checks |
 | [`EXECUTION-ROADMAP.md`](EXECUTION-ROADMAP.md) | The N1–N9 roadmap (implemented) |
 | [`N8-SYNC-PLAN.md`](N8-SYNC-PLAN.md), [`N8-IMPLEMENTATION-NOTES.md`](N8-IMPLEMENTATION-NOTES.md), [`N9-PRODUCTION-PLAN.md`](N9-PRODUCTION-PLAN.md) | Milestone plans and notes |
 | [`implementation-reviews/n1` … `n9`](implementation-reviews/) | Per-milestone reviewer reports, gates and resolutions; [`n9/release-gate.md`](implementation-reviews/n9/release-gate.md) is the last release gate |

@@ -61,8 +61,9 @@ members Studio
     dragActive = false
   action moveClipDrag(x: number)
     if dragId != "" and max(x - dragX,dragX - x) >= 3
-      paused = true
-      transportTicket = transportTicket + 1
+      if not dragActive
+        paused = true
+        transportTicket = transportTicket + 1
       dragActive = true
       let delta = (x - dragX) * dragScale
       if dragKind == "move"
@@ -81,29 +82,43 @@ members Studio
   action cancelClipDrag
     dragId = ""
     dragActive = false
+  state rulerOwner = ""
+  state rulerTicket = -1
+  derive rulerScope = `${project.src}|${top(nav).id}|${viewMode}|${wide}|${auditionActive}`
+  task cancelSelection when scrubbing and rulerOwner != rulerScope
+    after(1, cancelSelection)
+  action cancelSelection
+    // Keep the displayed position when the ruler disappears, unless a new
+    // transport action has already taken ownership of the playhead.
+    if transportTicket == rulerTicket and not auditionActive
+      endSelect()
+    else
+      scrubbing = false
   action beginSelect(e: PointerEvent)
+    rulerOwner = rulerScope
+    rulerTicket = transportTicket + 1
     reviewRange = true
-    let t = max(0, min(project.duration, arrangement.start + e.offsetX / timelineWidth * arrangement.span))
+    let t = min(project.duration, arrangement.start + max(0, min(1, e.offsetX / timelineWidth)) * arrangement.span)
     anchor = t
     at = t
     rangeStart = t
     rangeEnd = t
     paused = true
     transportTicket = transportTicket + 1
+    selectionOnly = false
     scrubbing = true
-    seekTarget = t
-    seekRequest = seekRequest + 1
   action dragSelect(e: PointerEvent)
     if scrubbing
-      let t = max(0, min(project.duration, arrangement.start + e.offsetX / timelineWidth * arrangement.span))
+      let t = min(project.duration, arrangement.start + max(0, min(1, e.offsetX / timelineWidth)) * arrangement.span)
       rangeStart = min(anchor, t)
       rangeEnd = max(anchor, t)
       at = t
-      seekTarget = t
+  action endSelect
+    if scrubbing
+      scrubbing = false
+      seekTarget = at
       seekRequest = seekRequest + 1
       transportTicket = transportTicket + 1
-  action endSelect
-    scrubbing = false
   action timelineKey(k: string, e: KeyboardEvent)
     if k == " " or k == "Space"
       toggle()
@@ -121,8 +136,10 @@ members Studio
       preventDefault()
     if k == "Home"
       seek(0)
+      preventDefault()
     if k == "End"
       seek(project.duration)
+      preventDefault()
     if k == "+" or k == "="
       zoomBy(2)
     if k == "-"

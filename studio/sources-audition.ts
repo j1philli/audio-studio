@@ -15,7 +15,14 @@ import {selectedSync} from './app-sync';
 import {syncAudition} from './sync-workbench';
 import {readMailbox} from './proposal-mailbox';
 import {proposalAudition} from './proposals';
-import {auditionAssets, candidateFor, preparedAuditionProjects, savedAudition, wavesFor} from './app-audition';
+import {
+  auditionAssets,
+  candidateFor,
+  preparedAudition,
+  preparedAuditionProjects,
+  savedAudition,
+  wavesFor,
+} from './app-audition';
 import {readReview} from './app-review';
 import {contextFor, entryFor, readCache} from './takes';
 import type {Sources} from './app.contract.d.ts';
@@ -334,14 +341,20 @@ export const auditionSources = {
         } else throw new Error('Choose an available listening target.');
         label += context ? ' · in episode' : ' · isolated voice';
       }
-      const spec = JSON.stringify(audition.plan);
-      preparedAuditionProjects.set(doc, {spec, project: audition.project || project});
-      validatePlan(spec, await auditionAssets(storage, doc));
+      const spec = JSON.stringify(audition.plan),
+        snapshot = audition.project || project;
+      // A performance has only the episode's assets and the selected recording
+      // resolved above. No need to enumerate unrelated libraries or sync versions.
+      const allowed = ['candidate', 'current', 'original'].includes(kind)
+        ? new Map(snapshot.assets.map(a => [a.src, a.duration]))
+        : await auditionAssets(storage, doc);
+      const plan = validatePlan(spec, allowed);
       await validateAudioFiles(storage, audition.plan, native);
       const current = await read(storage);
       assertSource(current, source);
       if (current.revision !== revision)
         throw new Error('The episode changed during preparation. Choose the target again.');
+      preparedAuditionProjects.set(doc, {owner: `audition:${source}:${ticket}`, spec, project: snapshot, plan});
       return {
         ...blank,
         ok: true,
@@ -367,9 +380,11 @@ export const auditionSources = {
       assertSource(project, source);
       if (project.revision !== revision || !owner.startsWith(`audition:${source}:`))
         throw new Error('This audition changed.');
-      const plan = validatePlan(spec, await auditionAssets(storage, doc));
+      const prepared = preparedAudition(doc, owner, spec),
+        plan = prepared?.plan ?? validatePlan(spec, await auditionAssets(storage, doc));
       let snapshot = project;
-      if (
+      if (prepared) snapshot = prepared.project;
+      else if (
         kind === 'quality' ||
         kind.startsWith('pronunciation-') ||
         kind === 'voice-reference' ||
@@ -378,9 +393,7 @@ export const auditionSources = {
         kind === 'music' ||
         kind.startsWith('sync-')
       ) {
-        const prepared = preparedAuditionProjects.get(doc);
-        if (!prepared || prepared.spec !== spec) throw new Error('This listening target changed. Choose it again.');
-        snapshot = prepared.project;
+        throw new Error('This listening target changed. Choose it again.');
       } else if (['proposal', 'proposal-before', 'proposal-whole', 'proposal-before-whole'].includes(kind)) {
         const item = (await readMailbox(storage, source)).entries.find(e => e.proposal.id === id);
         if (!item) throw new Error('This proposal is unavailable.');

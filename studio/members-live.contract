@@ -77,7 +77,7 @@ members Studio
   task liveSpotPull when canHandOff and paused and liveUp and liveSpotWant != liveSpotDone
     every(400, pullLiveSpot)
   action pullLiveSpot
-    if canHandOff and paused and not pending(listeningTaken)
+    if canTakeSpot and not pending(listeningTaken)
       liveSpotDone = liveSpotWant
       takeSpot()
 

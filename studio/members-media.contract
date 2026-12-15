@@ -20,11 +20,12 @@ members Studio
   // been suspended); this brings the app's own transport to the same place through the actions
   // its buttons use, so the playhead, the paused state and the remembered place follow. The
   // first answer of a native session, or one kept from an earlier launch, is a baseline only.
-  // A seek and a play or pause follow in two actions, each the transport's own.
+  // The reply to a media command only acknowledges the native state. Replaying
+  // the UI's copy of an earlier skip could undo a second skip already heard.
   state mediaSession = ""
   state mediaSeen = 0
   state mediaSeekSeen = 0
-  state mediaPlaySeen = 0
+  state mediaTicket = -1
   task followMedia when media.session != "" key=`${media.session}-${media.seq}`
     after(1, followMedia)
   action followMedia
@@ -32,19 +33,24 @@ members Studio
       mediaSession = media.session
       mediaSeen = media.seq
       mediaSeekSeen = media.seekSeq
-      mediaPlaySeen = media.seq
     else if media.seq > mediaSeen
       let seeked = media.seekSeq > mediaSeekSeen
       mediaSeen = media.seq
       mediaSeekSeen = media.seekSeq
-      if seeked and media.source == activeSource and mixReady
-        seek(media.seekAt)
-  task followMediaPlay when media.session == mediaSession and media.seq > mediaPlaySeen key=`${media.session}-${media.seq}`
-    after(1, followMediaPlay)
-  action followMediaPlay
-    mediaPlaySeen = media.seq
-    if media.source == activeSource and mixReady and media.paused != activePaused
-      toggle()
+      if media.source == activeSource and mixReady and not pending(previewParked) and not pending(auditionPlanned)
+        mediaTicket = transportTicket + 1
+        if seeked
+          seek(media.seekAt)
+        else
+          transportTicket = transportTicket + 1
+        if auditionActive
+          auditionPaused = media.paused
+          previewPlaying = not media.paused
+        else
+          paused = media.paused
+          if not media.paused
+            selectionOnly = false
+            followPlayback = true
 
   // The episode's Live Activity (iOS) is shown while Now Playing is, and ended with it.
   resource activities = exactActivities() as shape Activities

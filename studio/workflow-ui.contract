@@ -316,14 +316,16 @@ component RouteFooter
                     image (paused ? "symbol:play-fill" : "symbol:pause-fill") font-size="min(-exact-title2, 26px)"
                   button press=transportSeek(min(duration,at + 5)) disabled=(not ready) min-width=44 min-height=44 aria-label="Forward five seconds" testId=componentControl(active,"forward") color="studio.ink"
                     image "symbol:sf/goforward.5" font-size="min(-exact-title3, 24px)"
-                row flex=1 min-width=0 gap=0 align-items="center" justify-content="flex-end"
+                // Give each action its own tap area. The speaker label can shorten
+                // before the flag crowds the five-second skip button.
+                row flex=1 min-width=(mode == "preview" ? 96 : 132) gap=0 align-items="center" justify-content="flex-end"
                   if mode == "preview"
                     button press=transportLeavePreview min-height=44 testId=componentControl(active,"return-episode") aria-label="Stop preview and return to the episode" color="studio.accent"
                       text "Stop preview" font="-exact-footnote"
                   else
                     button press=transportMark("fix") disabled=(not transport.markReady) id=routeControl(entry, current, "transport-mark") min-width=44 min-height=44 aria-label="Mark a fix" title="Mark a fix (F)" aria-keyshortcuts=markKeys testId=componentControl(active,"add-marker") color="studio.ink"
                       image "symbol:sf/flag"
-                    button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=24 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
+                    button popovertarget=routeControl(entry, current, `mark-menu-${entry}`) menuOrder="fixed" disabled=(not transport.markReady) min-width=44 min-height=44 aria-label="Mark options" testId=componentControl(active,"mark-options") color="studio.ink"
                       image "symbol:sf/chevron.up" font-size="0.75rem"
                     if owned and compactTransportRoute(name) and not wide
                       button press=transportExpand(false) min-width=44 min-height=44 aria-label="Collapse the player" testId=componentControl(active,"collapse-player") color="studio.ink"

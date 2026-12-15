@@ -89,7 +89,7 @@ members Studio
       auditionLanes = activeWave.lanes
   derive waveformBusy = auditionActive and pending(activeWave)
   derive waveformError = failed(activeWave) ? "Waveform unavailable on this device." : (current(activeWave) and not activeWave.ok ? activeWave.error : "")
-  mutation auditionPlanned as shape AuditionPlan queue refreshes takePanel then afterAuditionPlan
+  mutation auditionPlanned as shape AuditionPlan queue then afterAuditionPlan
   mutation previewParked as shape LiveState queue then afterPreviewParked
   state previewOwner = ""
   state previewPassageIdentity = ""
