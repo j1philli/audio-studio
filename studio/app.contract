@@ -1379,7 +1379,7 @@ component Studio
                           if reviewQueue.toCheck == 0
                             text "All checked. When Pod Bot fixes another note, it shows up here." font="-exact-subheadline" color="-exact-secondary-label" padding="8px 16px" testId=routeControl(e.id, top(nav).id, "queue-empty")
                           for item in reviewQueue.items.filter(i => i.state == "addressed") key=item.id
-                            QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=true, playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
+                            QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=true, takeStatus=reviewAudioStatus, playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
                           if reviewQueue.toCheck > 0
                             row gap=8 align-items="center" flex-wrap="wrap" padding="0 16px"
                               text (queueContext ? "Play starts 2 s before the line and ends 1 s after." : "Play is the line alone.") font="-exact-footnote" color="-exact-secondary-label" flex=1 min-width=0
@@ -1390,7 +1390,7 @@ component Studio
                           header
                             text "Back with Pod Bot"
                           for item in reviewQueue.items.filter(i => i.state == "reopened") key=item.id
-                            QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=false, playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
+                            QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=false, takeStatus="", playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
                           footer
                             text "Notes you sent back. They return to To check when Pod Bot changes them again."
                       if queueReady and reviewQueue.fixed > 0
@@ -1401,7 +1401,7 @@ component Studio
                             image (showFixedQueue ? "symbol:sf/chevron.down" : "symbol:forward-chevron") aria-hidden=true color="-exact-tertiary-label"
                           if showFixedQueue
                             for item in reviewQueue.items.filter(i => i.state == "fixed") key=item.id
-                              QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=false, playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
+                              QueueRow(controlsActive=(e.id == top(nav).id), item=item, full=false, takeStatus="", playing=(queuePlaying != "" and queuePlaying == item.clipId and not paused), busy=pending(verdictGiven), play=hearQueueLine, before=hearQueueBefore, judge=judgeNote, open=showReviewMarker)
                       section class=(hostCards ? HostCard : GroupedCard)
                         header
                           text "Notes"

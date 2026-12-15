@@ -14,6 +14,10 @@ members Studio
     queueSeq = pulledReviewSeq
   resource reviewQueue = reviewQueue(project.src, workspace.revision, queueSeq, noteChangesKey) when project.src.startsWith("episode:") and current(workspace) and workspace.source == project.src as shape ReviewQueue else empty()
   derive queueReady = current(reviewQueue) and reviewQueue.source == project.src and reviewQueue.available
+  // Before can start an audition mid-download. Keep Play and Fixed protected until the new
+  // timeline lands, including while sync waits for playback to end. A settled mismatch still warns.
+  derive updatingReviewAudio = canAutoSync and liveGate and (syncWakeDue or autoSyncHeld or pending(autoSynced) or pending(syncChanged) or pending(project) or pending(workspace))
+  derive reviewAudioStatus = not updatingReviewAudio ? "" : auditionActive ? "The new take will load after the preview." : not paused ? "Pause to load the new take." : "Getting the new take…"
   // The Review tab names how many notes wait for you to listen, on every screen of the episode.
   derive reviewTabLabel = queueReady and reviewQueue.toCheck > 0 ? `Review · ${reviewQueue.toCheck}` : "Review"
   derive reviewTabAria = queueReady and reviewQueue.toCheck > 0 ? `Review, ${reviewQueue.toCheck} to check` : "Review"
