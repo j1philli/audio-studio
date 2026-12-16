@@ -17,6 +17,7 @@ import {z} from 'zod';
 import {Conflict, Forbidden, Invalid, NotFound} from './errors';
 import {addNoteReviewTables} from './migrations';
 import type {Production} from './production';
+import {sha256HexJSON} from '../studio/hash';
 import {isEmptyNote} from '../studio/review';
 import {noteSummary} from './note-summary';
 
@@ -91,11 +92,18 @@ type EventRow = {
   detail: string;
   created: number;
 };
+// Older deliveries only have a device-local id. Give them a stable listing key, but never let a
+// review write create a To check badge for a note that cannot sync to the owner's devices.
+function legacyIdentity(client: string, id: string) {
+  return {entityId: sha256HexJSON([client, id]), readOnly: true};
+}
+
 type FeedbackNote = {
   entityId: string;
+  readOnly?: boolean;
   at: number;
   end: number;
-  kind: string;
+  kind: 'fix' | 'keep';
   comment: string;
   deleted?: boolean;
   version?: number;
@@ -127,13 +135,17 @@ export class NoteReviews {
   }
 
   /** The episode's owner notes from the feedback table, by entity (the newest row per entity wins). */
-  private notes(episode: string) {
+  private notes(episode: string, includeLegacy = false) {
     const notes = new Map<string, FeedbackNote>();
     for (const row of this.db
-      .query('SELECT data FROM episode_feedback_v2 WHERE episode=? ORDER BY rowid')
-      .all(episode) as {data: string}[]) {
+      .query('SELECT client,note,data FROM episode_feedback_v2 WHERE episode=? ORDER BY rowid')
+      .all(episode) as {client: string; note: string; data: string}[]) {
       const n = JSON.parse(row.data) as FeedbackNote;
-      if (typeof n.entityId === 'string' && (n.kind === 'fix' || n.kind === 'keep')) notes.set(n.entityId, n);
+      if (!n.entityId) {
+        if (!includeLegacy) continue;
+        Object.assign(n, legacyIdentity(row.client, row.note));
+      }
+      if (n.kind === 'fix' || n.kind === 'keep') notes.set(n.entityId, n);
     }
     return notes;
   }
@@ -522,6 +534,23 @@ export class NoteReviews {
     };
   }
 
+  /** Enrich read responses only. Stored feedback and version snapshots keep their strict wire formats. */
+  withStates<T extends {id: string; clientId?: string; entityId?: string}>(episode: string, feedback: T[]) {
+    if (!feedback.length) return [];
+    const states = new Map(
+      (
+        this.db.query('SELECT entity,state FROM note_reviews WHERE episode=?').all(episode) as Pick<
+          ReviewRow,
+          'entity' | 'state'
+        >[]
+      ).map(r => [r.entity, r.state]),
+    );
+    return feedback.map(n => {
+      if (!n.entityId) return {...n, ...legacyIdentity(n.clientId ?? 'legacy', n.id), state: 'open'};
+      return {...n, state: states.get(n.entityId) ?? 'open'};
+    });
+  }
+
   /** What every device takes with the notes (GET /v1/episodes/{id}/notes): each reviewed note's state. */
   forDevices(episode: string) {
     const links = this.linksOf(episode);
@@ -554,7 +583,7 @@ export class NoteReviews {
     return counts;
   }
 
-  /** The owner's notes with their review state, for agents. Filters: line (script line number), lineId, states. */
+  /** All owner notes in every state, including praise and withdrawals unless explicitly excluded. */
   list(
     episode: string,
     filter: {
@@ -566,7 +595,7 @@ export class NoteReviews {
     } = {},
   ) {
     this.production.episode(episode);
-    const notes = this.notes(episode),
+    const notes = this.notes(episode, true),
       reviews = this.reviewsOf(episode),
       links = this.linksOf(episode),
       history = new Map<string, EventRow[]>();
@@ -584,7 +613,7 @@ export class NoteReviews {
     const line = filter.line ?? (filter.lineId !== undefined ? Number(filter.lineId) : undefined),
       clusters: {id: string; at: number; end: number; comment: string; deleted: boolean; lineId: string}[] = [];
     for (const n of notes.values()) {
-      if (n.kind === 'keep' && !filter.includePraise) continue;
+      if (n.kind === 'keep' && filter.includePraise === false) continue;
       const r = reviews.get(n.entityId),
         state = (r?.state ?? 'open') as NoteReviewState,
         lines = noteLines(n),
@@ -592,14 +621,16 @@ export class NoteReviews {
         lineId = lines.length ? String(lines[0]) : '';
       if (!n.deleted) {
         counts[state]++;
-        if (state !== 'fixed')
+        // address_review_note rejects an entire batch if any id is praise.
+        if (!n.readOnly && n.kind === 'fix' && state !== 'fixed')
           clusters.push({id: n.entityId, at: n.at, end: n.end, comment: n.comment, deleted: false, lineId});
       }
-      if (n.deleted && !filter.includeDeleted) continue;
+      if (n.deleted && filter.includeDeleted === false) continue;
       if (filter.states && !filter.states.includes(state)) continue;
       if (line !== undefined && !lines.includes(line)) continue;
       items.push({
         entityId: n.entityId,
+        ...(n.readOnly ? {readOnly: true} : {}),
         kind: n.kind,
         comment: n.comment ?? '',
         empty: isEmptyNote(n),

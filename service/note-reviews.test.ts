@@ -123,6 +123,82 @@ function version(t: ReturnType<typeof setup>, episode: string) {
   return id;
 }
 
+test('MCP and HTTP list keep and fix notes in every state without filters', async () => {
+  const t = setup();
+  try {
+    const {id: episodeId} = t.prepare('all-notes'),
+      agent = t.agent('Pod Bot', ['read', 'propose']),
+      list = async (filters = {}) =>
+        (await t.call(agent, 'list_review_notes', {episodeId, ...filters})).structuredContent;
+    deliver(t, episodeId, [note(A, 1, 'Use this for socials', {kind: 'keep'}), note(B, 2, 'Too fast')], 'd1');
+    const check = async (state: string, praiseState = 'open') => {
+      const expected = [
+        {entityId: A, kind: 'keep', state: praiseState, comment: 'Use this for socials'},
+        {entityId: B, kind: 'fix', state},
+      ];
+      expect((await list()).notes).toMatchObject(expected);
+      expect((await t.http(`/v1/episodes/${episodeId}/note-reviews`)).body.notes).toMatchObject(expected);
+      expect((await t.http(`/v1/episodes/${episodeId}/notes`)).body.notes).toMatchObject(expected);
+      expect((await t.http(`/v1/episodes/${episodeId}`)).body.feedback).toMatchObject(expected);
+      expect((await t.call(agent, 'get_episode', {episodeId})).structuredContent.feedback).toMatchObject(expected);
+    };
+    await check('open');
+    expect((await list({includePraise: false})).notes).toMatchObject([{entityId: B}]);
+    await t.call(agent, 'address_review_note', {episodeId, entityIds: [B], summary: 'Slowed down', requestKey: 'a'});
+    await check('addressed');
+    expect((await list({states: ['open']})).notes).toMatchObject([{entityId: A, kind: 'keep'}]);
+    for (const verdict of ['fixed', 'reopened']) {
+      await t.http(`/v1/episodes/${episodeId}/note-reviews/verdict`, {entityId: B, verdict, requestKey: verdict});
+      await check(verdict);
+    }
+    // A keep note can also have an owner verdict.
+    await t.http(`/v1/episodes/${episodeId}/note-reviews/verdict`, {
+      entityId: A,
+      verdict: 'fixed',
+      requestKey: 'keep-fixed',
+    });
+    await check('reopened', 'fixed');
+  } finally {
+    await t.close();
+  }
+});
+
+test('older notes with the same local id on different devices remain distinct and read-only', async () => {
+  const t = setup();
+  try {
+    const {id: episodeId} = t.prepare('legacy'),
+      agent = t.agent('Pod Bot', ['read', 'propose']);
+    for (const [clientId, kind] of [
+      ['phone', 'keep'],
+      ['mac', 'fix'],
+    ]) {
+      t.app.production.feedback(episodeId, {
+        clientId,
+        revision: 0,
+        notes: [{id: '1', at: 0, end: 1, kind, comment: clientId}],
+      });
+    }
+    const notes = (await t.call(agent, 'list_review_notes', {episodeId})).structuredContent.notes;
+    expect(notes).toMatchObject([
+      {kind: 'keep', state: 'open', readOnly: true},
+      {kind: 'fix', state: 'open', readOnly: true},
+    ]);
+    expect(notes[0].entityId).not.toBe(notes[1].entityId);
+    expect((await t.http(`/v1/episodes/${episodeId}/note-reviews`)).body.notes).toEqual(notes);
+    const feedback = (await t.call(agent, 'get_episode', {episodeId})).structuredContent.feedback;
+    expect(feedback).toMatchObject([{entityId: notes[0].entityId}, {entityId: notes[1].entityId}]);
+    const addressed = await t.call(agent, 'address_review_note', {
+      episodeId,
+      entityIds: [notes[1].entityId],
+      summary: 'Retaken',
+      requestKey: 'a',
+    });
+    expect(addressed.structuredContent.code).toBe('note_not_found');
+  } finally {
+    await t.close();
+  }
+});
+
 test('a note goes open → addressed → fixed, or back to reopened and addressed again, with history', async () => {
   const t = setup();
   try {
@@ -130,13 +206,14 @@ test('a note goes open → addressed → fixed, or back to reopened and addresse
       podbot = t.agent('Pod Bot', ['read', 'propose']);
     deliver(t, ep.id, [note(A, 2, 'Too fast'), note(B, 3, 'Name stress'), note(C, 1, '', {kind: 'keep'})], 'd1');
 
-    // Open: Pod Bot's to-do, in script order; praise stays out unless asked for.
+    // Open: all live notes contribute to the state counts, including bare praise taps.
     let list = (await t.call(podbot, 'list_review_notes', {episodeId: ep.id})).structuredContent;
     expect(list.notes.map((n: any) => [n.entityId, n.lineId, n.lineLabel, n.state, n.rev])).toEqual([
+      [C, '1', 'L1', 'open', 0],
       [A, '2', 'L2', 'open', 0],
       [B, '3', 'L3', 'open', 0],
     ]);
-    expect(list.counts).toEqual({open: 2, addressed: 0, fixed: 0, reopened: 0});
+    expect(list.counts).toEqual({open: 3, addressed: 0, fixed: 0, reopened: 0});
     expect(
       (await t.call(podbot, 'list_review_notes', {episodeId: ep.id, includePraise: true})).structuredContent.notes,
     ).toHaveLength(3);
@@ -205,7 +282,7 @@ test('a note goes open → addressed → fixed, or back to reopened and addresse
       state: 'reopened',
       ownerReply: 'Still rushed at the end.',
     });
-    // Praise asks for nothing, so nothing addresses it.
+    // Praise can carry a request, but it cannot be marked as an audio fix.
     expect(
       (
         await t.call(podbot, 'address_review_note', {
@@ -216,8 +293,14 @@ test('a note goes open → addressed → fixed, or back to reopened and addresse
         })
       ).structuredContent.code,
     ).toBe('praise_note');
-    list = (await t.call(podbot, 'list_review_notes', {episodeId: ep.id, states: ['open', 'reopened']}))
-      .structuredContent;
+    list = (
+      await t.call(podbot, 'list_review_notes', {
+        episodeId: ep.id,
+        states: ['open', 'reopened'],
+        includePraise: false,
+        includeDeleted: false,
+      })
+    ).structuredContent;
     expect(list.notes.map((n: any) => [n.entityId, n.state, n.ownerReply])).toEqual([
       [A, 'reopened', 'Still rushed at the end.'],
       [B, 'open', ''],
@@ -473,10 +556,12 @@ test('deleted notes, agent notes and other shows are refused; reading needs only
     expect((await address(podbot, [agentNote.id], 'a2')).structuredContent.code).toBe('note_not_found');
     expect((await address(reader, [A], 'a3')).structuredContent.code).toBe('forbidden');
     expect((await address(scoped, [A], 'a4')).structuredContent.code).toBe('out_of_scope');
-    expect((await t.call(reader, 'list_review_notes', {episodeId: ep.id})).isError).toBeFalsy();
-    // Withdrawn notes are listed only when asked for, and never counted.
-    const listed = (await t.call(reader, 'list_review_notes', {episodeId: ep.id, includeDeleted: true}))
-      .structuredContent;
+    // Withdrawn notes are visible by default but never counted as live.
+    const listed = (await t.call(reader, 'list_review_notes', {episodeId: ep.id})).structuredContent;
+    expect((await t.http(`/v1/episodes/${ep.id}/note-reviews`)).body.notes).toEqual(listed.notes);
+    expect(
+      (await t.call(reader, 'list_review_notes', {episodeId: ep.id, includeDeleted: false})).structuredContent.notes,
+    ).toEqual([]);
     expect(listed.notes.map((n: any) => [n.entityId, n.deleted])).toEqual([[A, true]]);
     expect(listed.counts.open).toBe(0);
     // Agent tokens never see the owner's verdict tool.
@@ -494,8 +579,10 @@ test('empty taps on one line come back as one cluster to address together', asyn
     const ep = t.prepare('cluster'),
       podbot = t.agent('Pod Bot', ['read', 'propose']);
     const taps = [A, B, C].map((id, i) => ({...note(id, 2, ''), at: 4 + i, end: 4 + i}));
+    taps.push({...note('praise', 2, '', {kind: 'keep'}), at: 5, end: 5});
     deliver(t, ep.id, taps, 'd1');
     const list = (await t.call(podbot, 'list_review_notes', {episodeId: ep.id})).structuredContent;
+    expect(list.notes).toHaveLength(4);
     expect(list.emptyClusters).toEqual([{line: 2, at: 4, end: 6, count: 3, entityIds: [A, B, C]}]);
   } finally {
     await t.close();

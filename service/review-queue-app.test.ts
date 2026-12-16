@@ -109,6 +109,17 @@ function device(fixture: ReturnType<typeof service>, retake: Record<number, stri
   };
 }
 
+test('the device queue includes open praise without counting it as waiting for a fix', async () => {
+  const fixture = service();
+  try {
+    const phone = device(fixture);
+    await phone.call('captureNote', [phone.source, 0, 3, 0, 0, 'keep', false, false, '', '']);
+    expect(await phone.queue()).toMatchObject({waiting: 0, items: [{kind: 'keep', state: 'open'}]});
+  } finally {
+    fixture.close();
+  }
+});
+
 test('a note Pod Bot addressed is To check on the device; Fixed given offline reaches the service later', async () => {
   const fixture = service(),
     take = crypto.randomUUID();

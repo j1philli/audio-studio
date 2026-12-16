@@ -332,17 +332,21 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
     ),
     // Review notes as every device should show them, and the hand-off of where the person was listening.
     // The review queue rides along (`reviews`, `reviewSeq`): older apps ignore both keys.
-    route('owner', 'GET', pattern(`/v1/episodes/${ID}/notes`), ({url, params: [id]}) =>
-      json({
-        ...production.episodeNotes(id, {commentedOnly: /^(1|true)$/.test(url.searchParams.get('commentedOnly') ?? '')}),
-        ...d.noteReviews.forDevices(id),
-      }),
-    ),
+    route('owner', 'GET', pattern(`/v1/episodes/${ID}/notes`), ({url, params: [id]}) => {
+      const feedback = production.episodeNotes(id, {
+          commentedOnly: /^(1|true)$/.test(url.searchParams.get('commentedOnly') ?? ''),
+        }),
+        reviews = d.noteReviews.forDevices(id),
+        states = new Map(reviews.reviews.map(r => [r.entityId, r.state]));
+      return json({
+        ...feedback,
+        ...reviews,
+        notes: feedback.notes.map(n => ({...n, state: states.get(n.entityId) ?? 'open'})),
+      });
+    }),
     // Review queue: the owner's notes with their review state, and the owner's verdict (Fixed, Needs review again,
     // or Undo back to the queue). Idempotent by requestKey.
-    route('owner', 'GET', pattern(`/v1/episodes/${ID}/note-reviews`), ({params: [id]}) =>
-      json(d.noteReviews.list(id, {})),
-    ),
+    route('owner', 'GET', pattern(`/v1/episodes/${ID}/note-reviews`), ({params: [id]}) => json(d.noteReviews.list(id))),
     route('owner', 'POST', pattern(`/v1/episodes/${ID}/note-reviews/verdict`), async ({req, params: [id], device}) => {
       const body = (await readJson(req)) as Record<string, unknown>;
       return json(
@@ -357,7 +361,8 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       // The app lays the generated episode out from this reply: measure line and music loudness first, but
       // never hold the read for long (R4): what is still measuring shows up on the next read.
       await production.measureLoudness(id, {waitMs: READ_MEASURE_WAIT_MS}).catch(() => undefined);
-      return json(production.episode(id));
+      const episode = production.episode(id);
+      return json({...episode, feedback: d.noteReviews.withStates(id, episode.feedback)});
     }),
     // W11: soft-delete an episode (tombstone; receipts and activity are kept), and the audit list.
     route('owner', 'POST', pattern(`/v1/episodes/${ID}/delete`), async ({req, params: [id]}) => {

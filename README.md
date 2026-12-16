@@ -136,6 +136,8 @@ Modern streamable HTTP and older MCP clients are supported. Start with tool disc
 - `list_provider_tasks`, `get_provider_task`, `request_provider_task_again`;
 - `list_line_takes`, `get_take_response`, `request_line_retake` (also span retakes: `range` or `sentence`),
   `adopt_line_take`, `resume_episode`;
+- `list_review_notes` (read scope), `link_review_note` and `address_review_note` (propose scope)
+  for the owner’s notes. See [Review notes](#review-notes) below.
 - `add_review_note` (propose scope; shown in the app's Review section under the connection's name);
 - `list_sync_versions`, `get_sync_version`, `get_sync_review_note`, `propose_sync_edits` (gain up
   to +12 dB, timing, remove, automation swells/dips, and split, so a branch can cut a sentence inside a
@@ -144,7 +146,7 @@ Modern streamable HTTP and older MCP clients are supported. Start with tool disc
 Discover tools for the actual credential rather than assuming every scope exposes all
 operations; the legacy direct-Fish tools (`generate_trial`, `trial_status`, `fish_*_schema`) are
 owner-only. Identifiers are `episodeId`, `taskId`, `contextId` and `showId` (older names
-still work for one release). Lists return `nextCursor`; pass it back as `cursor` until it is
+still work for one release). Paginated lists return `nextCursor`; pass it back as `cursor` until it is
 null. Read tools declare an `outputSchema`; failures are `isError` results with a stable
 `code`. Persist request identities before sending; exact retries reopen their work.
 
@@ -163,6 +165,20 @@ every show). A limited credential lists only its shows and episodes, cannot crea
 (or episodes in a narrowed show), and any call naming another show's episode, context,
 proposal, version or task fails with code `out_of_scope`. Cloud audio downloads follow
 the same rule.
+
+### Review notes
+
+Call `list_review_notes` with just `episodeId` to read every owner note in script order.
+The owner HTTP equivalent is `GET /v1/episodes/{id}/note-reviews`. Each note has a
+`kind` (`fix` or `keep` for praise), a `state` (`open`, `addressed`, `fixed` or `reopened`)
+and a `deleted` flag for withdrawals. An open keep note can contain a request such as
+“Use this for socials.” Agent comments created with `add_review_note` are separate.
+
+For pending fixes, pass `includePraise: false`, `includeDeleted: false` and
+`states: ["open", "reopened"]`. You can also filter by `line` or `lineId`. Skip old
+notes marked `readOnly` when linking or addressing work. `counts` totals live notes by
+state across the episode, including praise unless explicitly excluded. Only unfixed,
+live Fix taps that can be addressed together appear in `emptyClusters`.
 
 ## Run locally
 
