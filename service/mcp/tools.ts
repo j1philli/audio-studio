@@ -1615,7 +1615,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback (each note’s lineId and empty, for a bare tap with no comment; feedbackCounts and feedbackEmptyClusters summarize them; commentedOnly lists only the notes with a comment), speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.' +
+        'Read one episode: pinned cast, each line’s job and status, ready-for-review status, its Fish credit estimate (`reserved`, as in prepare_episode), the owner’s Fish credit limit, any show limit (showCreditLimit), the credits remaining under both, credits per line (reserved, quoted, charged for the adopted take; takesCharged across all its takes) and charged for the whole episode, providerError on failed lines, the show pronunciations (captured at prepare and refreshed to the show’s current picks at each quote_episode, generate_episode and retake) with appliedPronunciations (which terms are applied to which lines, and how; see prepare_episode), timestamped listener feedback (all fix and keep notes with review state, including withdrawn notes by default; see list_review_notes for history and links; each note’s lineId and empty, for a bare tap with no comment; feedbackCounts and feedbackEmptyClusters summarize them; commentedOnly lists only the notes with a comment), speechLoudness (the measured speech average, LUFS), musicLevels (each music cue’s applied gain: fixed, auto from measured loudness, or unmeasured; a bed’s loop region; music-up moves in un-ducked gaps; the placed true peak), musicWarnings (music_peak_over_ceiling: a cue whose placed peak would pass the −1 dBFS master ceiling, with the cue and time) and ad-break spacing (adSegments, adSegmentsEstimated and warnings under the show’s adPolicy, as in prepare_episode: estimated until every line has audio, then exact from the generated layout). While generating, each line holds Fish’s free dry-run quote (or the estimate); finished lines count at their actual charge, failed calls are refunded, and uncertain submissions stay reserved until reviewed. get_fish_credits has the totals. Round 4 credits: estimate is the expected charge (estimateBasis says how), separate from the cap-safe reserved. status partial means generation queued only some lines (generate_episode with lines or maxCredits) and they have finished; ungenerated lists the rest with what they would reserve, and generate_episode again continues them. A line Fish quoted above its reservation when the limit could not cover the difference has status held with heldReason credits, heldForCredits {lines, needed, available, message} says what it takes, and get_agent_activity records line_held_for_credits; after the owner raises the limit, call resume_episode. A partial episode is not rendered (episode_incomplete) until every line has audio.' +
         MARKUP_NOTE +
         MUSIC_REUSE_NOTE,
       annotations: readOnly,
@@ -1740,7 +1740,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         feedback: z
           .array(z.unknown())
           .describe(
-            'The owner’s listen notes, each with lineId (the line it was marked on) and empty (no comment: a bare Fix or Praise tap); withdrawn notes have deleted true.',
+            'Owner notes include kind (fix or keep), state (open, addressed, fixed or reopened), lineId and empty (a bare tap). Withdrawn notes have deleted true.',
           ),
         feedbackCounts: out({total: z.number().int(), commented: z.number().int(), empty: z.number().int()}).describe(
           'Feedback notes not deleted: all, with a comment, and without one.',
@@ -1895,6 +1895,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         const episode = production.agentEpisode(v.episodeId, {commentedOnly: v.commentedOnly});
         return {
           ...withMarkup(episode, lintEpisode(markup, episode)),
+          feedback: d.noteReviews.withStates(v.episodeId, episode.feedback),
           musicReuse: production.musicReuse(v.episodeId),
           loudnessPending: measured.pending,
           ...d.live?.(v.episodeId),
@@ -2349,16 +2350,27 @@ function reviewQueueTools(d: ServiceToolDeps) {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'The owner’s Fix notes and whether each is addressed (not notes from add_review_note), in script order, as your to-do list: each with entityId (stable across devices; use it in link_review_note and address_review_note), lines (script line numbers the note heard, as the owner’s “L6”), lineLabel, comment, kind (fix|keep), at/end seconds, speaker and heardText, and its review state: open (nothing done yet), addressed (you made a change; waiting for the owner to listen), fixed (the owner verified it), reopened (the owner says it needs another pass; ownerReply may say why). rev counts addresses; seq moves with every change to the note’s review, the owner’s verdicts included (pass it back as expectedSeqs to avoid acting on a note that moved); links are the takes and edits linked to it; history is its last 20 changes. counts totals the live notes by state. lineId is the script line id as get_episode lines[].id and request_line_retake use it ("6" for L6; clipIds are the clips heard). emptyClusters groups bare taps within 3 s on one line that are not fixed: one problem, one address_review_note call with all their entityIds. Filter with line (6) or lineId ("6"), and states. Praise (kind keep) is left out unless includePraise; withdrawn notes unless includeDeleted. Typical round: states ["open","reopened"] → change the audio → address_review_note.',
+        'List all owner review notes in script order. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Agent comments from add_review_note are separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (waiting for the owner to listen), fixed (verified) and reopened (needs another pass, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use line or lineId and states to narrow the list. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.',
       annotations: readOnly,
       input: z
         .object({
           episodeId: uuid(),
           line: z.number().int().min(1).optional().describe('Only notes on this script line (L6 → 6).'),
           lineId: z.string().regex(/^\d+$/).optional().describe('The same as line, as a line id string ("6").'),
-          states: z.array(reviewStates).min(1).max(4).optional().describe('e.g. ["open","reopened"]: your to-do.'),
-          includeDeleted: z.boolean().default(false),
-          includePraise: z.boolean().default(false),
+          states: z
+            .array(reviewStates)
+            .min(1)
+            .max(4)
+            .optional()
+            .describe('Only these review states. Defaults to all states for both kinds.'),
+          includeDeleted: z
+            .boolean()
+            .default(true)
+            .describe('Default true: withdrawn notes are listed with deleted true. false leaves them out.'),
+          includePraise: z
+            .boolean()
+            .default(true)
+            .describe('Default true: keep (praise) notes are listed. false lists fix notes only, as a to-do.'),
         })
         .strict(),
       output: out({
@@ -2371,7 +2383,8 @@ function reviewQueueTools(d: ServiceToolDeps) {
         notes: z.array(
           out({
             entityId: z.string(),
-            kind: z.string(),
+            readOnly: z.boolean().optional(),
+            kind: z.enum(['fix', 'keep']),
             comment: z.string(),
             empty: z.boolean(),
             at: z.number(),
@@ -2409,7 +2422,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
       archived: 'allowed',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Link takes or edits you made to one of the owner’s notes (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).',
+        'Link takes or edits you made to one of the owner’s notes (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A withdrawn note is refused (note_deleted). A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).',
       annotations: idempotent,
       input: z
         .object({
@@ -2452,7 +2465,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
       name: 'set_review_note_verdict',
       access: 'owner',
       description:
-        'Owner-only. The owner’s verdict on a note: fixed (verified; from any state), reopened (needs review again; from addressed or fixed, with an optional comment for the agent), or addressed (Undo of a verdict: back to the queue). expectedRev is the rev the owner listened to; a note the agent addressed again since is refused (note_review_changed). Persist requestKey before calling; a retry returns the first reply.',
+        'Owner-only. The owner’s verdict on a note: fixed (verified; from any state), reopened (needs review again; from addressed or fixed, with an optional comment for the agent), or addressed (Undo of a verdict: back to the queue). A withdrawn note is refused (note_deleted). expectedRev is the rev the owner listened to; a note the agent addressed again since is refused (note_review_changed). Persist requestKey before calling; a retry returns the first reply.',
       annotations: idempotent,
       input: z
         .object({

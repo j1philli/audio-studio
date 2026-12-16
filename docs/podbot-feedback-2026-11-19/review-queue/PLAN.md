@@ -9,13 +9,13 @@ Pod Bot: "I need a way to link each new take or edit to the note it addresses an
 ## What exists today (audit)
 
 - **Notes** are Josh's Fix/Praise marks. Each device keeps them in its own `studio.db` (`review_notes`, one row per
-  note, `review-store.ts`). A note has a device-local `id`, a stable `entityId` (UUID), a `version` (last write wins),
+  note, `review-store.ts`). A note has a device-local `id`, a shared `entityId` on modern devices, a `version` (last write wins),
   and an `anchor` that names the clips and takes it heard. `deliverNotes` posts them to `POST /v1/episodes/{id}/feedback`
   (service table `episode_feedback_v2`, one row per entity). Other devices take them every 5 s through
   `GET /v1/episodes/{id}/notes` (`pullNotes`, `mergeCloudNotes`).
 - Notes also travel inside synced versions (`cloudReview` / `cloudMarker` in `sync-format.ts`). **Both schemas are
   `.strict()`**, so a new field on a note would be refused by the live 0.19.1 service and by older app builds. Review
-  state therefore can't be a field on the note.
+  state therefore lives separately in storage and is added to live read responses.
 - **Pod Bot** reads notes through `get_episode` (`feedback`, each with `lineId`, which is the clip id) and adds its own
   notes with `add_review_note` (`agent_review_notes`, shown as "From agents"). Takes: `request_line_retake` and
   `adopt_line_take` (the take id is the job UUID; adoption lands a live version). Edits: `propose_sync_edits`,
@@ -42,7 +42,7 @@ A repeat of the current state changes nothing (`changed: false`).
 (the rev Josh listened to), so a verdict on a change Josh didn't hear is refused (`note_review_changed`) and the app
 asks him to listen again. Pod Bot's side is `expectedSeqs`: each note's `seq` moves with every change, the owner's
 verdicts included, so a note sent back since Pod Bot read it is refused (with the owner's reason) rather than
-addressed blind. The call is all or nothing. Praise notes ask for nothing and can't be addressed (`praise_note`).
+addressed blind. The call is all or nothing. Praise can carry instructions for other work. `address_review_note` accepts only live, writable Fix notes and refuses praise (`praise_note`).
 
 ## Data model (service schema 15 → 16, additive, re-runnable)
 
@@ -66,8 +66,12 @@ deploy re-runs v16 as a no-op (`CREATE … IF NOT EXISTS`; tested). The migratio
 - `list_review_notes {episodeId, line?, lineId?, states?, includeDeleted?, includePraise?}` lists Josh's notes with
   `entityId`, `lines` and `lineLabel` ("L6"), `lineId` (the script line id, as in `request_line_retake`), `comment`,
   `kind`, `at`/`end`, `speaker`, `heardText`, `state`, `rev`, `seq`, `summary`, `ownerReply`, `links`, the last 20 events,
-  `counts` by state, and `emptyClusters` (notes on a stretch with no clips). Praise and deleted notes are left out
-  unless asked for. Use `line` to read the notes on one line.
+  and `deleted`. With only `episodeId`, it returns all owner notes, just like `GET /v1/episodes/{id}/note-reviews`.
+  Both kinds (`fix` and `keep`, meaning praise) and all four states are included. Withdrawn notes carry
+  `deleted: true`. Set `includePraise` or `includeDeleted` to false to exclude those notes. Older deliveries
+  without a shared ID have a stable listing key and `readOnly: true`. They cannot receive links or verdicts.
+  `counts` totals live notes by state before line and state filters. It includes praise by default.
+  `emptyClusters` groups live, writable, unfixed bare Fix taps within three seconds of one another on one line.
 - `link_review_note {episodeId, entityId, links: [{kind: "take", takeId} | {kind: "edit", versionId}], requestKey}`
   attaches a take or edit without changing the state (work in progress).
 - `address_review_note {episodeId, entityIds (1–50), summary, links?, requestKey, expectedSeqs?}` attaches links and
@@ -79,13 +83,17 @@ deploy re-runs v16 as a no-op (`CREATE … IF NOT EXISTS`; tested). The migratio
   `restore_episode_version` now say they don't touch review notes and point to `address_review_note`.
 - Every address and verdict is also logged in `get_agent_activity` (`review_note_addressed`, `review_note_verdict`).
 
-Pod Bot's loop: `list_review_notes {states: ["open","reopened"]}` → retake/adopt/edit → `address_review_note` with the
-take id or the `liveVersion` the edit returned.
+For pending audio fixes, call `list_review_notes` with `episodeId`, `includePraise: false`, `includeDeleted: false`
+and `states: ["open","reopened"]`. Skip entries marked `readOnly`. After the retake or edit, call
+`address_review_note` with the take ID or the `liveVersion` the edit returned.
 
 ## Sync (through the normal notes path)
 
-- `GET /v1/episodes/{id}/notes` (already polled every 5 s by every open device) also returns `reviews` (state, rev,
-  summary, links and who, per entity) and `reviewSeq`. Older apps ignore both keys.
+- `get_episode` and `GET /v1/episodes/{id}` include each feedback note’s kind and current review state.
+  `get_sync_version` lists both kinds as saved in that snapshot. Use `list_review_notes` for current state.
+- `GET /v1/episodes/{id}/notes` returns synced notes with their kind and state. Devices still receive `reviews`
+  (state, rev, summary, links and who, per entity) and `reviewSeq`. The stored delivery and snapshot formats
+  remain unchanged.
 - `pullNotes` stores them in this device's `studio.db` (`state_files` row `note-reviews/<episode>.json`, written only
   by pulls, so the app's schema doesn't change) and returns `reviewSeq`; the queue resource is keyed on it, so the
   queue updates without a refresh.

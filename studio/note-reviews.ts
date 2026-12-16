@@ -357,7 +357,6 @@ export async function reviewQueueView(storage: Storage, project: Project, review
     const server = note.entityId ? episode.reviews[note.entityId] : undefined,
       pending = note.entityId ? queued.get(note.entityId) : undefined,
       state: ReviewState = pending?.verdict ?? server?.state ?? 'open';
-    if (note.kind === 'keep' && state === 'open') continue;
     const lines = [
       ...new Set(
         (note.anchor?.references ?? []).map(r => Number(scriptLineOf(project, {id: r.assetId})) || 0).filter(n => n),
@@ -375,7 +374,9 @@ export async function reviewQueueView(storage: Storage, project: Project, review
       state,
       rev: server?.rev ?? 0,
       kind: note.kind,
-      title: note.comment.trim() || (quote ? `“${quote.slice(0, 120)}${quote.length > 120 ? '…' : ''}”` : 'Fix'),
+      title:
+        note.comment.trim() ||
+        (quote ? `“${quote.slice(0, 120)}${quote.length > 120 ? '…' : ''}”` : note.kind === 'keep' ? 'Praise' : 'Fix'),
       lineLabel: lines.length ? lineRuns(lines) : '',
       line: lines[0] ?? 0,
       speaker: note.anchor?.references[0]?.speaker ?? '',
@@ -402,7 +403,7 @@ export async function reviewQueueView(storage: Storage, project: Project, review
     seq: episode.seq,
     available: episode.seq > 0 || Object.keys(episode.reviews).length > 0,
     toCheck: count('addressed'),
-    waiting: count('open') + count('reopened'),
+    waiting: items.filter(i => i.kind === 'fix' && (i.state === 'open' || i.state === 'reopened')).length,
     fixed: count('fixed'),
     unsent: outbox.verdicts.filter(v => v.source === source).length,
     notice: outbox.notices[source] ?? '',
