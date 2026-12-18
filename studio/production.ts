@@ -89,7 +89,12 @@ export type Library = {
   service?: string;
   deleted?: string[];
   connected: boolean;
+  /** Fish credits left under the service's limit (/v1/status budget less reserved); 0 when `unlimited`. */
   remaining: number;
+  /** The service has no Fish credit limit (its budget reads null). Absent from older libraries: a limit. */
+  unlimited?: boolean;
+  /** Credits left under each show's own cap, keyed by its service id. */
+  showAvailable?: Record<string, number | null>;
   sessions: Session[];
 };
 const FILE = 'app:/data/production.json';
@@ -294,6 +299,22 @@ export async function changeLibrary(
     await lock.unlock();
   }
 }
+/** The service's Fish limit from /v1/status: a null budget is No limit, never 0 credits left. */
+export function fishBudget(status: any) {
+  return {
+    unlimited: status.budget === null,
+    remaining: Math.max(0, (Number(status.budget) || 0) - (Number(status.reserved) || 0)),
+    showAvailable: status.fish?.showAvailable ?? {},
+  };
+}
+/** A prepared draft must fit both the global cap and its show's own cap. */
+function draftCredits(library: Library) {
+  const remote = library.draft.episodeId && selectedShow(library)?.remoteId;
+  const show = remote ? library.showAvailable?.[remote] : null;
+  if (typeof show === 'number' && Number.isFinite(show))
+    return {remaining: library.unlimited ? show : Math.min(library.remaining, show), unlimited: false};
+  return {remaining: library.remaining, unlimited: library.unlimited === true};
+}
 export const selectedShow = (library: Library) => library.shows.find(s => s.id === library.selectedShow)!;
 export function productionView(library: Library) {
   library = normalizeLibrary(library);
@@ -343,7 +364,7 @@ export function productionView(library: Library) {
     })),
     cloudShows: library.cloudShows.map(s => ({id: s.id, name: s.name})),
     connected: library.connected,
-    remaining: library.remaining,
+    ...draftCredits(library),
     sessions: library.sessions.map(({src, title, path}) => ({src, title, path})),
   };
 }

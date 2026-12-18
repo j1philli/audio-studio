@@ -92,6 +92,7 @@ test('the provider rows carry exactly the view’s fields, with the Fish account
     reserved: 300,
     charged: 1200,
     available: 48500,
+    unlimited: false,
     hasAccount: true,
     plan: 'Plus',
     remaining: 182345,

@@ -34,7 +34,7 @@ members Studio
   derive draftVoiceIssues = production.issues.filter(i => i.startsWith("Choose a ") or i.startsWith("Assign "))
   derive draftScriptIssues = production.issues.filter(i => not (i.startsWith("Choose a ") or i.startsWith("Assign ")))
   derive draftMissingSpeakers = production.issues.filter(i => i.startsWith("Assign ") and i.endsWith(" to the show cast.")).map(i => i.slice(7, i.length - 18))
-  derive canGenerate = production.generationReady and productionSaveError == "" and production.episodeId != "" and production.issues.length == 0 and production.reserved <= production.remaining and not pending(productionSaved) and not pending(productionAction)
+  derive canGenerate = production.generationReady and productionSaveError == "" and production.episodeId != "" and production.issues.length == 0 and (production.unlimited or production.reserved <= production.remaining) and not pending(productionSaved) and not pending(productionAction)
   derive wide = viewport.width >= 1100 and not viewport.accessibilityTextSize
   // A pointer that hovers is the Mac's (or an iPad's trackpad): there the host draws each grouped
   // row's card itself, so a section's colour would be a second surface (roles.contract).

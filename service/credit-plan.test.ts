@@ -284,6 +284,9 @@ test('a line held for credits is explicit: heldReason, heldForCredits, an activi
       .get(draft.id) as {target: string; data: string};
     expect(event.target).toBe('1');
     expect(JSON.parse(event.data)).toMatchObject({line: '1', quoted: 44, reserved: 38, needed: 6, available: 2});
+    t.store.setFishLimit('unlimited');
+    expect(t.production.agentEpisode(draft.id).heldForCredits!.available).toBeNull();
+    expect(t.production.agentEpisode(draft.id).heldForCredits!.message).toContain('call resume_episode');
     t.store.setFishLimit(1000);
     expect(t.production.agentEpisode(draft.id).heldForCredits!.message).toContain('call resume_episode');
     t.production.resume(draft.id);
@@ -490,5 +493,48 @@ test('limits changed before v10 fall back to the provider settings log', () => {
   } finally {
     store.db.close();
     rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('No limit still honors a show hold when the next dry-run quote fails', async () => {
+  let quotes = 0;
+  const t = setup(
+    fixtureFish({
+      quote: () => {
+        if (quotes++) throw new Error('No new quote');
+        return 44;
+      },
+    }),
+  );
+  try {
+    t.store.setFishLimit('unlimited');
+    t.store.setShowFishLimit(t.show.id, 40);
+    const draft = t.prepare(script(['Hello there, everyone.']));
+    await t.production.generate(draft.id, 1);
+    await t.worker.tick();
+    expect(t.production.agentEpisode(draft.id).heldForCredits).toMatchObject({needed: 6, available: 2});
+    t.production.resume(draft.id);
+    await t.worker.tick();
+    expect(t.fixture.calls.every(c => c.dry_run)).toBe(true);
+    expect(t.production.agentEpisode(draft.id).heldForCredits).toMatchObject({needed: 6, available: 2});
+    t.store.setShowFishLimit(t.show.id, null);
+    t.production.resume(draft.id);
+    await t.drain();
+    expect(t.fixture.calls.filter(c => !c.dry_run)).toHaveLength(1);
+    expect(t.store.used()).toBe(44);
+  } finally {
+    t.close();
+  }
+});
+
+test('generation uses the limit in force after Fish schema discovery', async () => {
+  const t = setup(fixtureFish(), 0);
+  try {
+    const draft = t.prepare(script(['Hello there, everyone.']));
+    const pending = t.production.generate(draft.id, 1);
+    t.store.setFishLimit('unlimited');
+    expect((await pending).status).toBe('generating');
+  } finally {
+    t.close();
   }
 });

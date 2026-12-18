@@ -4,7 +4,14 @@
 <div id="login"><input id="token" type="password" placeholder="Service pairing token" aria-label="Service pairing token"><button id="pair">Pair</button></div>
 <p><button id="pairdevice">Pair a device</button><span id="paircode" aria-live="polite"></span></p>
 <button id="connect">Connect Fish Audio</button><button id="schemas">Read Fish generation schema</button><button id="status">Refresh jobs</button>
-<section id="fishapi" hidden><h2>Fish HTTP API</h2><p><label>Send Fish voices through <select id="fishpath"><option value="mcp">Fish connection</option><option value="api">HTTP API</option></select></label></p><p>API key: <b id="keystate">loading…</b></p><input id="fishkey" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="Paste a key" aria-label="Fish API key"><button id="savefish">Save</button><button id="checkfish">Check key</button><button id="removefish" hidden>Remove saved key</button><p><small>The key is used only when voices are sent through the HTTP API (shows use this unless a show sets its own). A key saved here is stored encrypted on your service, replaces one set on the server, and is never shown again. Check key reads its format on your service; it never contacts Fish. The HTTP API spends your Fish API credit per UTF-8 byte of text; your spending limit still applies.</small></p></section>
+<section id="fishlimit" hidden>
+<h2>Fish credit limit</h2>
+<p><label><input id="fishunlimited" type="checkbox"> No limit</label></p>
+<label>Credits <input id="fishcap" type="number" min="0" max="1000000000" step="1" required></label>
+<button id="savecap">Save limit</button>
+<p><small>No limit allows spending without a global cap. Fish still charges for usage and each show's own limit still applies. Enter 0 to block new spending.</small></p>
+</section>
+<section id="fishapi" hidden><h2>Fish HTTP API</h2><p><label>Send Fish voices through <select id="fishpath"><option value="mcp">Fish connection</option><option value="api">HTTP API</option></select></label></p><p>API key: <b id="keystate">loading…</b></p><input id="fishkey" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="Paste a key" aria-label="Fish API key"><button id="savefish">Save</button><button id="checkfish">Check key</button><button id="removefish" hidden>Remove saved key</button><p><small>The key is used only when voices are sent through the HTTP API (shows use this unless a show sets its own). A key saved here is stored encrypted on your service, replaces one set on the server, and is never shown again. Check key reads its format on your service; it never contacts Fish. The HTTP API spends your Fish API credit per UTF-8 byte of text; any spending limits you set still apply.</small></p></section>
 <section id="episodes" hidden><h2>Episodes</h2><p><small>Archive an episode to move it out of the apps’ main lists. Nothing is deleted: its audio, takes, versions and history stay on this service and it stays readable. While archived, nothing new can be generated or retaken for it and agents can’t change it. Unarchive to work on it again.</small></p><div id="live"></div><details id="archivedbox"><summary id="archivedsummary">Archived</summary><div id="archived"></div></details></section>
 <section id="historybox" hidden><h2 id="historytitle">History</h2><p><small>Every change to the episode lands on the one live version that every device plays. Restore puts an earlier version back on top (nothing is lost: the version it replaces stays here); Revert takes back one change and keeps the ones after it.</small></p><div id="historylist"></div><p><button id="historymore" hidden>Show older</button><button id="historyclose">Close</button></p><details id="asidebox" hidden><summary id="asidesummary">Set aside</summary><p><small>Copies not in the live episode: a device’s work kept for comparison, or edits that waited before live editing. Restore makes one live as it is; Merge adds its changes to live.</small></p><div id="aside"></div></details></section>
 <p id="message" role="status"></p><details><summary>Live Fish tool schema</summary><pre id="schema">Connect Fish, then read its schema.</pre></details>
@@ -20,12 +27,29 @@ $('pairdevice').onclick=()=>run(async()=>{const r=await api('/v1/pairing/codes',
 $('connect').onclick=()=>run(async()=>{const r=await api('/connect',{});if(r.url)location.assign(r.url);});
 $('schemas').onclick=()=>run(async()=>{$('schema').textContent=JSON.stringify((await api('/v1/tools')).filter(t=>['text_to_speech','get_speech','search_voices'].includes(t.name)),null,2);});
 let fish={revision:0,cap:0};
-async function fishSettings(keepPath){const p=await api('/v1/providers?account=cached'),f=(p.providers||[]).find(x=>x.provider==='fish');if(!f||!f.fishProvider){$('fishapi').hidden=true;return;}fish={revision:p.revision,cap:f.cap,path:f.fishProvider};$('fishapi').hidden=false;if(!keepPath)$('fishpath').value=f.fishProvider;$('keystate').textContent=f.apiKeyError?`Can’t be used: ${f.apiKeyError}`:!f.apiKeyConfigured?'Not set':f.apiKeySource==='env'?'Set on the server (format OK)':'Saved (format OK)';$('removefish').hidden=f.apiKeySource!=='ui';}
-async function saveFish(key,path){try{await api('/v1/providers/settings',{expectedRevision:fish.revision,provider:'fish',key,cap:fish.cap,...(path?{fishProvider:path}:{})});}finally{$('fishkey').value='';await fishSettings(true).catch(()=>{});}$('fishpath').value=fish.path;}
-$('savefish').onclick=()=>{const v=$('fishkey').value.trim(),path=$('fishpath').value;if(!v&&path===fish.path){$('message').textContent='Nothing to save.';return;}run(()=>saveFish(v?{action:'replace',value:v}:{action:'keep'},path));};
+async function fishSettings(keepPath,keepLimit=false){const p=await api('/v1/providers?account=cached'),f=(p.providers||[]).find(x=>x.provider==='fish');if(!f||!f.fishProvider){$('fishlimit').hidden=$('fishapi').hidden=true;return;}fish={revision:p.revision,cap:f.cap,path:f.fishProvider};$('fishlimit').hidden=$('fishapi').hidden=false;
+if(!keepLimit){
+  $('fishunlimited').checked=f.cap===null;
+  $('fishcap').value=f.cap===null?'':String(f.cap);
+  $('fishcap').disabled=f.cap===null;
+}
+if(!keepPath)$('fishpath').value=f.fishProvider;$('keystate').textContent=f.apiKeyError?`Can’t be used: ${f.apiKeyError}`:!f.apiKeyConfigured?'Not set':f.apiKeySource==='env'?'Set on the server (format OK)':'Saved (format OK)';$('removefish').hidden=f.apiKeySource!=='ui';}
+$('fishunlimited').onchange=()=>{$('fishcap').disabled=$('fishunlimited').checked;};
+$('savecap').onclick=()=>run(async()=>{
+  const unlimited=$('fishunlimited').checked, value=$('fishcap').value.trim();
+  if(!unlimited&&(!/^\d+$/.test(value)||Number(value)>1000000000))throw Error('Enter a whole number from 0 to 1,000,000,000 or choose No limit.');
+  try {
+    await api('/v1/providers/settings',{expectedRevision:fish.revision,provider:'fish',key:{action:'keep'},cap:unlimited?'unlimited':Number(value)});
+  } finally {
+    await fishSettings(true).catch(()=>{});
+  }
+  await jobs();
+});
+async function saveFish(key,path){const cap=fish.cap===null?'unlimited':fish.cap;try{await api('/v1/providers/settings',{expectedRevision:fish.revision,provider:'fish',key,cap,...(path?{fishProvider:path}:{})});}finally{$('fishkey').value='';await fishSettings(true,true).catch(()=>{});}$('fishpath').value=fish.path;}
+$('savefish').onclick=()=>{const v=$('fishkey').value.trim(),path=$('fishpath').value;if(!v&&path===fish.path){$('message').textContent='Nothing to save.';return;}return run(()=>saveFish(v?{action:'replace',value:v}:{action:'keep'},path));};
 $('removefish').onclick=()=>{if(confirm('Remove the saved Fish API key? A key set on the server is used instead, if there is one.'))run(()=>saveFish({action:'remove'}));};
-$('checkfish').onclick=()=>run(()=>fishSettings(true));
-async function jobs(){const s=await api('/v1/status');$('limit').textContent=`${s.budget.toLocaleString('en-US')} credits (${s.reserved.toLocaleString('en-US')} counted so far)`;$('jobs').textContent=JSON.stringify(s,null,2);$('login').hidden=true;listen();}
+$('checkfish').onclick=()=>run(()=>fishSettings(true,true));
+async function jobs(){const s=await api('/v1/status');$('limit').textContent=`${s.budget===null?'No limit':s.budget.toLocaleString('en-US')+' credits'} (${s.reserved.toLocaleString('en-US')} counted so far)`;$('jobs').textContent=JSON.stringify(s,null,2);$('login').hidden=true;listen();}
 async function status(){await jobs();await fishSettings();await episodes();}
 let device;try{device=localStorage.getItem('console-device')||crypto.randomUUID();localStorage.setItem('console-device',device);}catch{device=device||crypto.randomUUID();}
 const KINDS={edit:'Edit',merge:'Edit merged onto live',adopt:'Take adopted',generation:'Generated',restore:'Restore',revert:'Revert',markers:'Ad breaks and chapters follow their lines',legacy:'Earlier change'};
@@ -44,7 +68,7 @@ function renderEpisodes(box,list,archived){box.replaceChildren();if(!list.length
 // Live: the service says when the library or an episode's production changed; the console reads them again (docs/LIVE-SYNC.md).
 // The Fish settings form is not re-read: it may hold an unsaved choice. A feed the service closed for good (the session
 // ended) is dropped, so signing in again opens a new one.
-let feed,feedTimer;const consoleTopic=t=>t==='library'||t==='jobs'||t.startsWith('show:')||/^episode:[^/]+(\/status)?$/.test(t);function reread(){clearTimeout(feedTimer);feedTimer=setTimeout(()=>Promise.all([jobs(),episodes()]).catch(()=>{}),300);}
+let feed,feedTimer;const consoleTopic=t=>t==='settings'||t==='library'||t==='jobs'||t.startsWith('show:')||/^episode:[^/]+(\/status)?$/.test(t);function reread(){clearTimeout(feedTimer);feedTimer=setTimeout(()=>Promise.all([jobs(),episodes()]).catch(()=>{}),300);}
 function listen(){if(feed||typeof EventSource==='undefined')return;const source=new EventSource('/v1/events');feed=source;source.addEventListener('change',e=>{let b;try{b=JSON.parse(e.data);}catch{return;}if((b.changes||[]).some(c=>consoleTopic(c.topic)))reread();});source.addEventListener('reset',reread);source.addEventListener('error',()=>{if(source.readyState===2&&feed===source)feed=null;});}
 $('status').onclick=()=>run(status);
 $('args').oninput=()=>{requestKey=crypto.randomUUID();};

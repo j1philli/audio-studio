@@ -1859,7 +1859,7 @@ component Studio
                     ChecklistRow(controlsActive=(e.id == top(nav).id), ident="check-script", done=(draftScriptIssues.length == 0 and production.lines.length > 0), title="Script", detail=(draftScriptIssues.length > 0 ? draftScriptIssues.join(" ") : `${production.lines.length} ${production.lines.length == 1 ? "turn" : "turns"} ready`), detailId="check-script-detail", disabled=false, perform=productionPanel("script"))
                     ChecklistRow(controlsActive=(e.id == top(nav).id), ident="check-voices", done=(draftVoiceIssues.length == 0), title="Voices", detail=(draftVoiceIssues.length > 0 ? draftVoiceIssues.join(" ") : "Every speaker has a voice"), detailId="check-voices-detail", disabled=false, perform=productionPanel("cast"))
                     if production.cast.filter(c => c.provider == "fish").length > 0
-                      ChecklistRow(controlsActive=(e.id == top(nav).id), ident="connect-fish", done=production.connected, title="Fish", detail=(production.connected ? `Connected · ${formatNumber(production.remaining, "decimal")} credits left under your limit` : "Not connected · tap to connect"), detailId="fish-status", disabled=(production.connected or pending(fishSignIn)), perform=connectFish)
+                      ChecklistRow(controlsActive=(e.id == top(nav).id), ident="connect-fish", done=production.connected, title="Fish", detail=(not production.connected ? "Not connected · tap to connect" : production.unlimited ? "Connected · no credit limit" : `Connected · ${formatNumber(production.remaining, "decimal")} credits left under your limit`), detailId="fish-status", disabled=(production.connected or pending(fishSignIn)), perform=connectFish)
                     if not production.generationReady and production.cast.filter(c => c.provider != "fish").length > 0
                       ChecklistRow(controlsActive=(e.id == top(nav).id), ident="generation-setup", done=false, title="Voice services", detail="Connect them and set spending limits in Settings", detailId="generation-setup-detail", disabled=false, perform=menuConnection)
                     ChecklistRow(controlsActive=(e.id == top(nav).id), ident="prepare-episode", done=(production.episodeId != ""), title=(production.episodeId == "" ? "Save for generation" : "Saved for generation"), detail=(production.episodeId == "" ? "Saves this script and cast to the service" : "Tap to save your latest changes"), detailId="prepare-episode-detail", disabled=(not draftReady or pending(productionSaved) or pending(productionAction) or production.title.trim() == "" or production.lines.length == 0), perform=prepareDraft)
@@ -2956,15 +2956,19 @@ component Studio
                     header
                       text "Spending limit"
                     row
-                      text "Limit"
-                      input id=routeControl(e.id, top(nav).id, "edit-provider-cap") type="text" inputmode="numeric" value=providerCap input=setProviderCap aria-label="Credit limit" text-align="end" flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "provider-cap")
-                      text "credits" color="-exact-secondary-label"
+                      text "No limit"
+                      input type="checkbox" switch checked=fishNoLimit change=setFishNoLimit aria-label="No limit" testId=routeControl(e.id, top(nav).id, "provider-fish-no-limit")
+                    if not fishNoLimit
+                      row
+                        text "Limit"
+                        input id=routeControl(e.id, top(nav).id, "edit-provider-cap") type="text" inputmode="numeric" value=providerCap input=setProviderCap aria-label="Credit limit" placeholder="Credits" text-align="end" flex=1 min-width=0 testId=routeControl(e.id, top(nav).id, "provider-cap")
+                        text "credits" color="-exact-secondary-label"
                     if providerError != "" and providerSaveFrom != "api" and not pending(providerSaved)
                       text providerError role="alert" font="-exact-subheadline" color="ink.warning" testId=routeControl(e.id, top(nav).id, "provider-error")
-                    button press=saveProvider("save") disabled=(pending(providerSaved) or providerLoaded != `${providerName}-${providerSettings.revision}` or providerCap.trim() == providerCapNow) class=RowAction testId=routeControl(e.id, top(nav).id, "save-provider")
+                    button press=saveProvider("save") disabled=(pending(providerSaved) or providerLoaded != `${providerName}-${providerSettings.revision}` or not providerCapChanged) class=RowAction testId=routeControl(e.id, top(nav).id, "save-provider")
                       text (pending(providerSaved) and providerSaveFrom != "api" ? "Saving…" : "Save")
                     footer
-                      text (p.limitChanged == "" ? "The most this service may spend on Fish Audio, separate from your Fish balance. Generation stops when it’s reached. A limit of 0 keeps Fish off." : `${p.limitChanged}. The most this service may spend on Fish Audio, separate from your Fish balance. Generation stops when it’s reached. A limit of 0 keeps Fish off.`) testId=routeControl(e.id, top(nav).id, "provider-fish-limit-note")
+                      text `${p.limitChanged == "" ? "" : `${p.limitChanged}. `}${p.unlimited ? "No limit: this service may spend Fish Audio credits until your Fish balance runs out. A show’s own limit still applies." : "The most this service may spend on Fish Audio, separate from your Fish balance. Generation stops when it’s reached. A limit of 0 keeps Fish off."}` testId=routeControl(e.id, top(nav).id, "provider-fish-limit-note")
                   section class=(hostCards ? HostCard : GroupedCard)
                     header
                       text "Usage"
@@ -2976,7 +2980,7 @@ component Studio
                       text `${formatNumber(p.reserved, "decimal")} credits` color="-exact-secondary-label" font-variant-numeric="tabular-nums" testId=routeControl(e.id, top(nav).id, "provider-fish-reserved")
                     row
                       text "Available"
-                      text `${formatNumber(p.available, "decimal")} credits` color="-exact-secondary-label" font-variant-numeric="tabular-nums" testId=routeControl(e.id, top(nav).id, "provider-fish-available")
+                      text (p.unlimited ? "No limit" : `${formatNumber(p.available, "decimal")} credits`) color="-exact-secondary-label" font-variant-numeric="tabular-nums" testId=routeControl(e.id, top(nav).id, "provider-fish-available")
                     footer
                       text "Each take holds its estimate while it runs. Available is what’s left under your limit."
               for p in providerSettings.providers.filter(p => p.provider == providerName and p.provider != "fish") key=p.provider
@@ -3900,7 +3904,7 @@ component TakeWorkbench
           textarea value=retakeText input=editRetakeText min-width=0 max-width="100%" box-sizing="border-box" min-height=120 maxlength=100000 aria-label="Words for the retake" id=componentControl(controlsActive, "edit-retake-text") testId=componentControl(controlsActive, "retake-text")
           textarea value=retakeDirection input=editRetakeDirection min-width=0 max-width="100%" box-sizing="border-box" min-height=80 maxlength=4000 placeholder="Direction, like [excited]" aria-label="Direction for the retake" id=componentControl(controlsActive, "edit-retake-direction") testId=componentControl(controlsActive, "retake-direction")
           text (takePanel.provider == "openai" ? "OpenAI uses the voice’s personality plus your direction." : takePanel.provider == "xai" ? "xAI uses delivery tags, language and speed. Put longer notes in the voice’s personality." : "Fish uses audio tags such as [excited]. Other direction is refused before anything is spent.") font="-exact-footnote" color="studio.muted"
-          text (takePanel.provider == "fish" ? `Up to ${retakeQuote.credits} ${retakeQuote.credits == 1 ? "credit" : "credits"} · ${takePanel.remaining} left` : `About ${retakeQuote.dollars}, within your limit`) font="-exact-subheadline" font-variant-numeric="tabular-nums" testId=componentControl(controlsActive, "retake-quote")
+          text (takePanel.provider == "fish" ? `Up to ${retakeQuote.credits} ${retakeQuote.credits == 1 ? "credit" : "credits"} · ${takePanel.unlimited ? "no limit" : `${takePanel.remaining} left`}` : `About ${retakeQuote.dollars}, within your limit`) font="-exact-subheadline" font-variant-numeric="tabular-nums" testId=componentControl(controlsActive, "retake-quote")
           if takePanel.provider != "fish" and retakeQuote.available != ""
             text retakeQuote.available font="-exact-footnote" color="studio.muted"
           if retakeQuote.error != ""
@@ -3912,7 +3916,7 @@ component TakeWorkbench
               text "Allow a separate paid retake"
             button press=requestSeparate disabled=(not authorizeSeparate or busyTake or not quoteReady or not retakeQuote.valid) buttonStyle="bordered" min-height=44 testId=componentControl(controlsActive, "request-uncertain-retake")
               text "Request separate retake"
-          button press=queueRetake disabled=(takePanel.uncertain or not quoteReady or not retakeQuote.valid or takePanel.audioRevision < 0 or retakeQuote.credits > takePanel.remaining or busyTake) buttonStyle="filled" min-height=44 testId=componentControl(controlsActive, "request-retake")
+          button press=queueRetake disabled=(takePanel.uncertain or not quoteReady or not retakeQuote.valid or takePanel.audioRevision < 0 or (not takePanel.unlimited and retakeQuote.credits > takePanel.remaining) or busyTake) buttonStyle="filled" min-height=44 testId=componentControl(controlsActive, "request-retake")
             text `Request retake from ${takePanel.provider == "fish" ? "Fish" : takePanel.provider == "openai" ? "OpenAI" : "xAI"}`
       if takeResult != ""
         text takeResult role="status" testId=componentControl(controlsActive, "take-result")

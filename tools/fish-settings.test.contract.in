@@ -69,6 +69,63 @@ test "Refresh rereads the balance, the credit limit saves, and OpenAI keeps its 
   clock settle
   expect text "provider-cap" == "25,000"
 
+test "No limit saves, reads back as no limit, and a number restores a limit"
+  size 402x874
+  at "/connection"
+  fail fetch "https://audio.j1philli.gg"
+  clock data
+  clock settle
+  type "endpoint" "http://127.0.0.1:4318"
+  tap "use-token"
+  clock settle
+  type "token" "fish-settings-fixture-only"
+  tap "connect-service"
+  clock data
+  clock settle
+  tap "provider-settings"
+  clock data
+  clock settle
+  expect state fishNoLimit == false
+  expect text "provider-cap" == "25,000"
+  expect disabled "save-provider"
+  type "provider-fish-no-limit" "true"
+  expect tree missing "provider-cap"
+  expect enabled "save-provider"
+  tap "save-provider"
+  clock data
+  clock settle
+  expect tree missing "provider-error"
+  expect state fishNoLimit == true
+  expect disabled "save-provider"
+  expect text "provider-fish-available" == "No limit"
+  expect text "provider-fish-limit-note" == "Changed just now on Josh’s Mac. No limit: this service may spend Fish Audio credits until your Fish balance runs out. A show’s own limit still applies."
+  expect state production.unlimited == true
+  type "provider-fish-no-limit" "false"
+  expect text "provider-cap" == ""
+  expect enabled "save-provider"
+  tap "save-provider"
+  clock data
+  clock settle
+  expect text "provider-error" == "Enter the limit as a whole number of credits."
+  type "provider-cap" "30,000"
+  tap "save-provider"
+  clock data
+  clock settle
+  expect tree missing "provider-error"
+  expect state fishNoLimit == false
+  expect text "provider-cap" == "30,000"
+  expect text "provider-fish-available" == "28,500 credits"
+  expect state production.unlimited == false
+  back
+  clock data
+  clock settle
+  tap "provider-settings"
+  clock data
+  clock settle
+  expect state fishNoLimit == false
+  expect text "provider-cap" == "30,000"
+  expect text "provider-fish-available" == "28,500 credits"
+
 test "Disconnect asks first, then signs the service out of Fish Audio"
   size 402x874
   at "/connection"

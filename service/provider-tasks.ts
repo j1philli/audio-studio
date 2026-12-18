@@ -324,7 +324,14 @@ export class TrialJobs {
       /** Every credit counted against the limit (reconciled charges, else reservations); kept for older consoles. */
       reserved: store.used(),
       /** The same split as `GET /v1/providers`: `reserved` is in flight or uncertain; `used` is settled. */
-      fish: {limit: budget, used, reserved, charged, available: Math.max(0, budget - used - reserved)},
+      fish: {
+        limit: budget,
+        showAvailable: store.showFishAvailable(),
+        used,
+        reserved,
+        charged,
+        available: budget === null ? null : Math.max(0, budget - used - reserved),
+      },
       jobs: store.list(),
     };
   }

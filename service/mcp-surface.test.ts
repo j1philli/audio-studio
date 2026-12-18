@@ -34,13 +34,14 @@ const fish = {
   begin: offline,
   finish: offline,
 };
-function service() {
+function service(providerKeys: {fishApi?: string} = {}) {
   const dir = mkdtempSync(tmpdir() + '/studio-surface-'),
     app = createService({
       dir,
       token: owner,
       fish: fish as any,
-      providerKeys: {},
+      providerKeys,
+      fishApiHttp: offline,
       providerTransport: offline,
       musicTransport: async () => Response.json({page: 1, page_count: 0, result_count: 0, results: []}),
       musicDownload: offline,
@@ -149,6 +150,72 @@ test('every read tool result, success or error, matches its advertised outputSch
       'not_ready',
     );
   } finally {
+    await close();
+  }
+});
+
+test('MCP credit results distinguish no limit from zero and respect a show limit on the Fish API path', async () => {
+  const {app, shows, episodes, close} = service({fishApi: 'test-only'}),
+    server = Bun.serve({port: 0, fetch: app.fetch}),
+    client = new LegacyClient({name: 'credit-schema', version: '1'}),
+    agent = app.agentTokens.issue({label: 'Credit test', scopes: ['read', 'generate'], days: 1}),
+    showId = shows[0].id,
+    episodeId = episodes[0].id;
+  try {
+    await client.connect(
+      new LegacyTransport(new URL('/mcp', server.url), {
+        requestInit: {headers: {Authorization: 'Bearer ' + agent.token}},
+      }),
+    );
+    // The SDK checks subsequent structured results against the advertised schemas.
+    await client.listTools();
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await client.callTool({name, arguments: args})).structuredContent;
+    app.providerConfig.update({
+      expectedRevision: 0,
+      provider: 'fish',
+      key: {action: 'keep'},
+      fishProvider: 'api',
+      cap: 0,
+    });
+    expect(await call('get_episode', {episodeId})).toMatchObject({creditLimit: 0, remaining: 0});
+    const generate = () => call('generate_episode', {episodeId, revision: 1});
+    expect(await generate()).toMatchObject({code: 'insufficient_credits'});
+    app.providerConfig.update({expectedRevision: 1, provider: 'fish', key: {action: 'keep'}, cap: 'unlimited'});
+    expect(await call('get_fish_credits', {showId})).toMatchObject({
+      limit: null,
+      available: null,
+      show: {limit: null, remaining: null},
+    });
+    expect(await call('get_episode', {episodeId})).toMatchObject({
+      creditLimit: null,
+      remaining: null,
+      estimateBasis: {source: 'api_bytes'},
+    });
+    expect(await call('list_line_takes', {episodeId, lineId: episodes[0].lines[0].id})).toMatchObject({
+      creditLimit: null,
+      remaining: null,
+    });
+    expect(await call('quote_episode', {episodeId})).toMatchObject({
+      creditLimit: null,
+      available: null,
+      fits: true,
+      shortBy: 0,
+    });
+    app.store.setShowFishLimit(showId, 0);
+    expect(await call('get_fish_credits', {showId})).toMatchObject({
+      limit: null,
+      available: null,
+      show: {limit: 0, remaining: 0},
+    });
+    expect(await call('quote_episode', {episodeId})).toMatchObject({creditLimit: null, available: 0, fits: false});
+    expect(await generate()).toMatchObject({code: 'insufficient_credits'});
+    app.store.setShowFishLimit(showId, null);
+    expect(await generate()).toMatchObject({status: 'generating', creditLimit: null, remaining: null});
+    expect(app.store.used()).toBeGreaterThan(0);
+  } finally {
+    await client.close();
+    server.stop(true);
     await close();
   }
 });

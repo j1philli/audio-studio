@@ -47,6 +47,8 @@ export function providerRow(p: any, now: number) {
     reserved: count(p.reserved),
     charged: count(p.charged),
     available: count(p.available),
+    // No Fish limit: the service reads back a null cap (and available). Only Fish has it.
+    unlimited: p.provider === 'fish' && p.cap === null,
     hasAccount: account !== null,
     plan: account && typeof account.plan === 'string' ? account.plan : '',
     remaining: account ? count(account.remaining) : 0,
@@ -66,8 +68,12 @@ export function providerRows(status: any, now: number) {
   return (Array.isArray(status.providers) ? status.providers : []).map((p: any) => providerRow(p, now));
 }
 
-/** A whole number of Fish credits, 0 to 1,000,000,000; thousands separators are allowed. */
-export function fishCredits(text: string) {
+/**
+ * A whole number of Fish credits, 0 to 1,000,000,000 (thousands separators are allowed), or `"unlimited"`:
+ * the No limit choice, which the service takes as the cap itself.
+ */
+export function fishCredits(text: string): number | 'unlimited' {
+  if (text.trim().toLowerCase() === 'unlimited') return 'unlimited';
   const plain = text.trim().replace(/[,\s']/g, '');
   if (!/^(0|[1-9]\d{0,9})$/.test(plain)) throw new Error('Enter the limit as a whole number of credits.');
   const value = Number(plain);

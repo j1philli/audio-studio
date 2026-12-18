@@ -740,7 +740,9 @@ shape Production
   episodes: EpisodeSummary[]
   cloudShows: ShowOption[]
   connected: bool
+  // Fish credits left for the draft (its show's limit within the service's); 0 and `unlimited` under No limit.
   remaining: number
+  unlimited: bool
   sessions: SavedSession[]
 
 shape Time
@@ -783,7 +785,9 @@ shape TakePanel
   currentId: string
   audioRevision: number
   total: number
+  // Fish credits left for this line's retakes; 0 and `unlimited` under No limit with no show limit.
   remaining: number
+  unlimited: bool
   text: string
   direction: string
   directionReference: string
@@ -965,6 +969,8 @@ shape ProviderStatus
   cap: number
   used: number
   available: number
+  // Fish only: no credit limit (the service reads cap and available as null; both read 0 here).
+  unlimited: bool
   unit: string
   hasAccount: bool
   plan: string

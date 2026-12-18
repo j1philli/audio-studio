@@ -21,7 +21,13 @@ test('cap includes UTF-8 bytes, reservations survive reopening, request keys pre
     // An explicit budget can only lower the owner's limit, never raise it.
     b.setFishLimit(13);
     expect(() => b.enqueue({text: 'a'}, 'other', 20)).toThrow('Fish credit limit of 13');
+    b.setFishLimit('unlimited');
     b.db.close();
+    const c = new Store(dir);
+    expect(c.fishLimit()).toBeNull();
+    expect(c.used()).toBe(22);
+    expect(c.enqueue({text: 'a'}, 'other').reserved).toBe(17);
+    c.db.close();
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

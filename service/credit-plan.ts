@@ -108,7 +108,7 @@ function assertRange(range?: LineRange) {
 /** The parts of an episode view the credit plan reads. */
 type CreditEpisode = {
   id: string;
-  remaining: number;
+  remaining: number | null;
   show: {id: string; cast: CastMember[]; renderWrapper?: RenderWrapper};
   pronunciations?: PronunciationRule[];
   fishSend?: FishSend;
@@ -226,7 +226,7 @@ export function episodeCredits(
             needed,
             available,
             message:
-              needed <= available
+              available === null || needed <= available
                 ? `${held.length} ${held.length === 1 ? 'line is' : 'lines are'} held unsubmitted for credits, and the limit now covers ${needed === 1 ? 'the 1 extra credit' : `the ${needed.toLocaleString('en-US')} extra credits`}: call resume_episode.`
                 : `${held.length} ${held.length === 1 ? 'line is' : 'lines are'} held unsubmitted: Fish quoted ${needed.toLocaleString('en-US')} more credits than reserved, and ${available.toLocaleString('en-US')} remain. The owner must raise the limit, then call resume_episode.`,
           };
@@ -247,7 +247,7 @@ export type Candidate<T> = T & {line: {id: string}; cost: number};
 export function selectLines<T>(
   candidates: Candidate<T>[],
   options: {lines?: LineRange; maxCredits?: number},
-  available: number,
+  available: number | null,
   refusal: (needed: number, available: number, count: number) => Error,
 ): Candidate<T>[] {
   assertRange(options.lines);
@@ -260,7 +260,7 @@ export function selectLines<T>(
       {code: 'no_lines', details: {lines: options.lines ?? null}},
     );
   if (options.maxCredits !== undefined) {
-    const budget = Math.min(options.maxCredits, available),
+    const budget = Math.min(options.maxCredits, available ?? Infinity),
       taken: Candidate<T>[] = [];
     let sum = 0;
     for (const c of pool) {
@@ -272,7 +272,7 @@ export function selectLines<T>(
     return taken;
   }
   const needed = pool.reduce((s, c) => s + c.cost, 0);
-  if (needed > available) throw refusal(needed, available, pool.length);
+  if (available !== null && needed > available) throw refusal(needed, available, pool.length);
   return pool;
 }
 
@@ -280,11 +280,18 @@ export function selectLines<T>(
 export function insufficientCredits(
   needed: number,
   available: number,
-  context: {lines: number; creditLimit: number; showCreditLimit: number | null; partial: boolean},
+  context: {lines: number; creditLimit: number | null; showCreditLimit: number | null; partial: boolean},
 ) {
   const n = (v: number) => v.toLocaleString('en-US');
+  const limits = [
+    context.creditLimit === null ? '' : `your ${n(context.creditLimit)}-credit limit`,
+    context.showCreditLimit === null ? '' : `this show's ${n(context.showCreditLimit)}-credit limit`,
+    context.partial ? 'the maxCredits you passed' : '',
+  ]
+    .filter(Boolean)
+    .join(' and ');
   return new Conflict(
-    `This needs ${n(needed)} Fish credits for ${context.lines} ${context.lines === 1 ? 'line' : 'lines'}, but only ${n(available)} remain under your ${n(context.creditLimit)}-credit limit${context.showCreditLimit === null ? '' : ` and this show's ${n(context.showCreditLimit)}-credit limit`}${context.partial ? ' (or the maxCredits you passed)' : ''}. Nothing was queued. Raise the limit in Settings › Providers & limits, shorten the script, or generate part of it: pass lines {from, to} or maxCredits (quote_episode shows Fish's exact total and how far the credits reach).`,
+    `This needs ${n(needed)} Fish credits for ${context.lines} ${context.lines === 1 ? 'line' : 'lines'}, but only ${n(available)} remain under ${limits}. Nothing was queued. Raise the limit in Settings › Providers & limits, shorten the script, or generate part of it: pass lines {from, to} or maxCredits (quote_episode shows Fish's exact total and how far the credits reach).`,
     {
       code: 'insufficient_credits',
       details: {
@@ -491,7 +498,7 @@ export async function quoteEpisode(
   let sum = 0,
     fitsThrough: string | null = null;
   for (const r of rows) {
-    if (sum + r.reserved > remaining) break;
+    if (remaining !== null && sum + r.reserved > remaining) break;
     sum += r.reserved;
     fitsThrough = r.id;
   }
@@ -535,8 +542,8 @@ export async function quoteEpisode(
     creditLimit: episode.creditLimit,
     showCreditLimit: episode.showCreditLimit,
     available: remaining,
-    fits: reserved <= remaining,
-    shortBy: Math.max(0, reserved - remaining),
+    fits: remaining === null || reserved <= remaining,
+    shortBy: remaining === null ? 0 : Math.max(0, reserved - remaining),
     fitsThrough,
     estimateBasis: basis,
   };

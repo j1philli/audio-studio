@@ -1,4 +1,4 @@
-import {changeLibrary} from './production';
+import {changeLibrary, fishBudget} from './production';
 // Provider settings, work and tasks.
 // Part of the data module composed in app.ts.
 import {cacheProviderTask, providerAttempt, providerTaskView} from './provider-tasks';
@@ -96,7 +96,7 @@ export const providerSources = {
       const saved = await changeLibrary(storage, '', l => ({
         ...l,
         connected: status.connected === true,
-        remaining: Math.max(0, (Number(status.budget) || 0) - (Number(status.reserved) || 0)),
+        ...fishBudget(status),
       }));
       if (!saved.ok) throw new Error(saved.error);
       return {ok: true, error: ''};
@@ -153,9 +153,24 @@ export const providerSources = {
         ...(fishProvider ? {fishProvider} : {}),
       });
       await saveProviderAvailability(storage, status);
+      // A Fish limit save is read by Generate at once (production refreshes after it), not at the next status read.
+      const row = provider === 'fish' && fishRowLimit(status);
+      if (row) {
+        const saved = await changeLibrary(storage, '', l => ({...l, ...row}));
+        if (!saved.ok) throw new Error(saved.error);
+      }
       return {ok: true, error: ''};
     } catch (e) {
       return refuse(e);
     }
   },
 } satisfies Partial<Sources>;
+
+/** The saved Fish limit from a provider list: a null cap is No limit; else what is left under it. */
+function fishRowLimit(status: any): {remaining: number; unlimited: boolean} | null {
+  const fish = (Array.isArray(status.providers) ? status.providers : []).find((p: any) => p?.provider === 'fish');
+  if (!fish) return null;
+  if (fish.cap === null) return {remaining: 0, unlimited: true};
+  if (typeof fish.available !== 'number' || !Number.isFinite(fish.available)) return null;
+  return {remaining: Math.max(0, fish.available), unlimited: false};
+}
