@@ -15,8 +15,19 @@ shows the real Fish account from the MCP tool `get_credit_balance`.
   `limitChangedAt` (epoch ms) and `limitChangedBy` (the owner's paired device name, else `"Owner"`) say
   when the credit limit last changed value; both null if it never changed (round 4, also on
   `get_fish_credits` and a show's `fish-limit`).
-- `POST /v1/providers/settings` (owner): `provider` accepts `"fish"`; for Fish `key` must be
-  `{action: "keep"}`; `cap` sets the credit limit (0–1,000,000,000). Same `expectedRevision` rules.
+- To change only the global limit, post `{"provider":"fish","key":{"action":"keep"},"expectedRevision":N,"cap":"unlimited"}`
+  to `/v1/providers/settings`, using the current revision for N. A whole number from 0 to 1,000,000,000
+  restores a cap. Zero blocks new spending. Missing and null caps are rejected.
+- With **No limit**, Fish `cap`, `budget`, `creditLimit`, global `limit` and global `available` read as
+  null in HTTP and MCP responses. Effective `remaining` and quote `available` stay numeric when a show
+  has a cap and are null otherwise. The owner status at `/v1/status` includes `fish.showAvailable`
+  keyed by show ID for shows with their own cap. Usage and reservations keep accumulating.
+  `maxCredits` still limits which lines are queued using their current reservations. A later
+  Fish dry-run can increase the reservation, subject to the active global and show caps.
+  Fish billing, account balance, API keys, provider path and dollar limits are independent.
+- The two non-null provider tables store -1 for unlimited Fish credits. Limit history records null.
+  An older server blocks new spending until the owner saves a numeric cap. Update older apps before
+  editing Fish settings because they can interpret a null cap as zero.
 - Existing installs keep today's behaviour: until the owner sets one, the Fish limit is 10,000.
   Replace every use of `FISH_CREDIT_CAP` with the configured limit (budget checks, reservations,
   `/v1/status.budget`, MCP tools). `FISH_CREDIT_CAP` stays only as the default.
@@ -31,7 +42,7 @@ shows the real Fish account from the MCP tool `get_credit_balance`.
     Disconnect (destructive, confirm). After Connect, the app checks the status every few seconds
     while Providers is open, for up to 3 minutes, and shows "Waiting for approval on fish.audio…".
   - **Account**: Plan, Credits remaining (from Fish), "Updated <relative time>", Refresh.
-  - **Spending limit**: credit limit field and Save, with a footer explaining it caps what this
+  - **Spending limit**: No limit option, credit limit field and Save, with a footer explaining it caps what this
     service may spend, independently of the Fish balance. The footer starts with "Changed <relative
     time> on <device>" once the limit has changed.
   - **Usage**: Used, Reserved, Available under the limit.

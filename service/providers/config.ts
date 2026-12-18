@@ -1,6 +1,6 @@
 import {z} from 'zod';
-import {Store, type LimitActor} from '../store';
-import {TaskJournal} from './journal';
+import type {Store, LimitActor} from '../store';
+import type {TaskJournal} from './journal';
 import {Credentials, isEnvelope} from '../credentials';
 import {FISH_CREDIT_LIMIT_MAX} from '../limits';
 import type {FishAccountSnapshot} from '../fish-account';
@@ -40,7 +40,7 @@ const fishInput = z
       z.object({action: z.literal('remove')}).strict(),
       z.object({action: z.literal('replace'), value: fishApiKey}).strict(),
     ]),
-    cap: z.number().int().min(0).max(FISH_CREDIT_LIMIT_MAX),
+    cap: z.union([z.number().int().min(0).max(FISH_CREDIT_LIMIT_MAX), z.literal('unlimited')]),
     fishProvider: fishPath.optional(),
   })
   .strict();
@@ -177,7 +177,7 @@ export class ProviderConfig {
       used,
       reserved,
       charged,
-      available: Math.max(0, cap - used - reserved),
+      available: cap === null ? null : Math.max(0, cap - used - reserved),
       /** When the credit limit last changed value (epoch ms) and who changed it; null when never. */
       limitChangedAt: changed?.at ?? null,
       limitChangedBy: changed?.by ?? null,
@@ -211,14 +211,14 @@ export class ProviderConfig {
           else if (input.key.action === 'remove') this.store.remove(purpose(input.provider));
         }
         // Lowering the Fish credit limit below reserved work blocks only new reservations.
-        if (input.provider === 'fish') this.store.setFishLimit(input.cap, by);
-        else this.journal.setLimit(input.provider, input.cap);
+        const storedCap = input.provider === 'fish' ? this.store.setFishLimit(input.cap, by) : input.cap;
+        if (input.provider !== 'fish') this.journal.setLimit(input.provider, input.cap);
         this.store.set('provider.configuration-revision', revision + 1);
         this.store.db
           .query(
             'INSERT INTO provider_configuration_events(provider,revision,cap,key_action,created) VALUES (?,?,?,?,?)',
           )
-          .run(input.provider, revision + 1, input.cap, input.key.action, this.now());
+          .run(input.provider, revision + 1, storedCap, input.key.action, this.now());
         return this.status();
       })
       .immediate();

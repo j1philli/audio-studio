@@ -368,12 +368,19 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
   };
   /** Agents are gated by the markup lint; the owner never is. */
   const gated = (c: {owner: boolean}) => !c.owner;
+  const creditLimit = () =>
+    z.number().int().nullable().describe('The owner’s global Fish credit limit, or null for no limit.');
+  const remainingCredits = () =>
+    z
+      .number()
+      .nullable()
+      .describe('Credits still available under all applicable Fish limits, or null if neither limit applies.');
   const credits = out({
-    limit: z.number().int().describe('The owner’s Fish credit limit (owner-set; agents cannot change it).'),
+    limit: creditLimit(),
     used: z.number().describe('Credits spent: reconciled charges plus older finished work at its reservation.'),
     reserved: z.number().describe('Credits held by lines in flight or awaiting review of an uncertain submission.'),
     charged: z.number().describe('The reconciled part of used: actual Fish charges.'),
-    available: z.number().describe('max(0, limit − used − reserved).'),
+    available: z.number().nullable().describe('max(0, limit − used − reserved), or null without a global limit.'),
     limitChangedAt: timestamp()
       .nullable()
       .describe('When the owner’s limit last changed value (epoch ms); null if it was never changed.'),
@@ -383,16 +390,12 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       .describe('Who changed it: the owner’s paired device name when known, else "Owner"; null if never changed.'),
     show: out({
       showId: id(),
-      limit: z
-        .number()
-        .int()
-        .nullable()
-        .describe('The show’s own Fish credit limit; null when only the global one applies.'),
+      limit: z.number().int().nullable().describe('The show’s own Fish credit limit, or null if unset.'),
       used: z.number(),
       reserved: z.number(),
       charged: z.number(),
       available: z.number().nullable().describe('Under the show limit; null without one.'),
-      remaining: z.number().describe('What this show may still reserve under both limits.'),
+      remaining: remainingCredits(),
       limitChangedAt: timestamp().nullable().describe('When the show’s limit last changed (epoch ms); null if never.'),
       limitChangedBy: z.string().nullable().describe('Who changed it: the owner’s device name, else "Owner".'),
     }).nullable(),
@@ -408,7 +411,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => (v.showId === undefined ? [] : {show: v.showId}),
       description:
-        'Read Fish credits: the owner’s credit limit with used, reserved and available credits, when the limit last changed and who changed it (limitChangedAt, limitChangedBy: tells an unsaved change from a delay), a show’s own limit and usage when showId is given, and the Fish account balance (plan, remaining). Free; generates no audio. Limits are owner-set and cannot be changed by agents. reservationRule explains how lines reserve and settle credits.',
+        'Read Fish credits: the owner’s credit limit with used, reserved and available credits, when the limit last changed and who changed it (limitChangedAt, limitChangedBy: tells an unsaved change from a delay), a show’s own limit and usage when showId is given, and the Fish account balance (plan, remaining). Free; generates no audio. Only the owner can change limits. A null limit or available means no cap at that level. show.remaining is null only if neither limit applies. reservationRule explains how lines reserve and settle credits.',
       annotations: readOnly,
       input: z.object({showId: uuid().optional()}).strict(),
       output: credits,
@@ -865,13 +868,13 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           example: z.string(),
         }),
         audioRevision: z.number().int(),
-        creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
+        creditLimit: creditLimit(),
         showCreditLimit: z
           .number()
           .int()
           .nullable()
           .describe('The show’s own Fish credit limit, if the owner set one.'),
-        remaining: z.number().describe('Fish credits still available under the owner’s limit and any show limit.'),
+        remaining: remainingCredits(),
         total: z.number().int(),
         takes: z.array(
           out({
@@ -930,7 +933,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'generate',
       archived: 'refused',
       scope: v => ({episode: v.episodeId}),
-      description: `Queue one directed Fish retake of an episode line within the owner’s Fish credit limit (list_line_takes returns creditLimit and remaining). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes. It does not update the owner’s review notes: when the change answers one, call address_review_note with this take id (or the liveVersion an adoption returns).`,
+      description: `Queue one directed Fish retake of an episode line within any global and show limits (list_line_takes returns null remaining if neither applies). The text as sent (show wrapper, respellings and any inline direction) is checked first: a paired tag span (<slow>…</slow> and the like) over 800 UTF-8 bytes, or text over the Fish account’s per-call limit, is refused (code text_too_long) with nothing queued. direction follows the model’s direction mode (list_line_takes directions.mode, get_episode lines[].directionMode, get_provider_capabilities fish directions): instructions takes any freeform direction; inline (every Fish model without a live instructions field, drama-3 included) takes only [tags] such as [conversational] or [tender] [quiet], prefixed to the text, with paired tags such as <soft>…</soft> written in text. A freeform direction for an inline model is refused with code direction_needs_inline_tags and details {provider, model, mode, suggestedDirection} (the [tag] form of a 1–3-word cue, else null), with nothing queued or reserved. A retake always calls Fish; it never reuses an earlier take. It sends the show’s current pronunciation picks (list_stale_pronunciations lists lines whose audio predates a pick change), and the show’s fishDictionary and fishLatency when set (save_show; takes[].fishDictionary records the dictionary sent, unverified). The current take stays adopted until you (or the owner) call adopt_line_take once the retake succeeds. Repeat the same requestKey and content to recover an uncertain HTTP response without another charge. Markup lint (R6): for agents, the take's full text (a span retake's whole line) is linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix, before anything is queued. acceptMarkup {lines, terms} lets a deliberate exception through, together with the episode's stored set (set_episode_markup_overrides). Next: poll list_line_takes. It does not update the owner’s review notes: when the change answers one, call address_review_note with this take id (or the liveVersion an adoption returns).`,
       annotations: idempotent,
       input: z
         .object({
@@ -1643,13 +1646,13 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         markupSummary,
         acceptMarkup: storedAcceptMarkup,
         musicReuse,
-        creditLimit: z.number().int().describe('The owner’s Fish credit limit.'),
+        creditLimit: creditLimit(),
         showCreditLimit: z
           .number()
           .int()
           .nullable()
           .describe('The show’s own Fish credit limit, if the owner set one.'),
-        remaining: z.number().describe('Fish credits still available under the owner’s limit and any show limit.'),
+        remaining: remainingCredits(),
         reserved: z
           .number()
           .describe(
@@ -1662,7 +1665,9 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           ),
         estimateBasis: out({
           creditsPerByte: z.number(),
-          source: z.enum(['history', 'default']).describe('history: observed from recently settled lines.'),
+          source: z
+            .enum(['history', 'default', 'api_bytes'])
+            .describe('history uses recently settled lines. api_bytes counts one credit per UTF-8 byte.'),
           settledJobs: z.number().int(),
           quotedLines: z.number().int().describe('Lines not yet queued that use a cached Fish quote.'),
         }),
@@ -1676,7 +1681,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         heldForCredits: out({
           lines: z.array(z.string()),
           needed: z.number().describe('Extra credits the held lines’ quotes need beyond what they already reserve.'),
-          available: z.number().describe('Credits available now under the limits.'),
+          available: remainingCredits(),
           message: z.string(),
         })
           .nullable()
@@ -1907,7 +1912,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Fish’s exact credit total for an episode before generating, from Fish’s free dry-run quotes (no audio, no credits spent, nothing reserved). Quotes every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under the owner’s and any show limit, fits (reserved ≤ available), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits, shortBy and pricedLines (quotedLines counts dry-run quotes only), retakes {lines, credits, reserved, notReady, note} sums them, and fitsThrough still covers only the lines generate_episode would queue. A retake reserves its billed bytes (×2 for a known foreign professional clone) +16 credits and settles at the actual charge; USD per million bytes is Fish’s API price unit, while these numbers are studio credits. needsOwnerConfirmation marks a line whose retake needs the owner (an earlier take awaits review). Retake them with request_line_retake. ' +
+        'Check Fish credits for an episode before generating (no audio, no credits spent, nothing reserved). The HTTP API path uses UTF-8 byte estimates without calling Fish. The MCP path requests free dry-run quotes for every Fish line not generated yet (or lines {from, to}) with exactly the arguments generate_episode will send (the show’s fishDictionary and fishLatency included: a show whose dictionary or latency Fish’s live schema does not take is refused with fish_dictionary_unsupported or fish_latency_unsupported, and nothing is quoted); identical arguments reuse a quote cached for 24 hours (refresh: true asks again). Lines that will reuse an identical earlier take cost 0 and are not quoted (reuse.savedCredits, at the expected rate). A line whose quote fails falls back to its expected charge (source estimate, error). Returns total (the expected charge: quotes plus any fallbacks), reserved (what generate_episode would reserve now: the quotes, offline estimates for unquoted lines), each line’s credits and source (dry_run, cached, estimate, reused, not_fish), available under any global and show limits (null if neither applies), fits (true if available is null or covers reserved), shortBy and fitsThrough (the last line, in order, that the remaining credits reach: generate_episode {maxCredits} or {lines: {from: 1, to: fitsThrough}} queues up to it). generate_episode then reserves these quotes instead of the offline estimates. Already-generated lines are skipped (alreadyGenerated counts them; reuseTakes does not change that). To price regenerating them, pass includeGenerated: true: each line request_line_retake would accept (succeeded, failed or needs_review) is added with retake: true and source estimate, priced on the show’s current Fish path at the UTF-8 bytes of the text a retake of its current text would send now (1 credit per byte, tags included; Fish bills its HTTP API in USD per million bytes), with no Fish call; they count in total, reserved, fits, shortBy and pricedLines (quotedLines counts dry-run quotes only), retakes {lines, credits, reserved, notReady, note} sums them, and fitsThrough still covers only the lines generate_episode would queue. A retake reserves its billed bytes (×2 for a known foreign professional clone) +16 credits and settles at the actual charge; USD per million bytes is Fish’s API price unit, while these numbers are studio credits. needsOwnerConfirmation marks a line whose retake needs the owner (an earlier take awaits review). Retake them with request_line_retake. ' +
         MARKUP_NOTE +
         MUSIC_REUSE_NOTE,
       annotations: {...readOnly, ...idempotent},
@@ -1988,9 +1993,9 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           .optional()
           .describe('includeGenerated only: the retake estimates in this quote.'),
         reuse: out({lines: z.number().int(), savedCredits: z.number()}),
-        creditLimit: z.number().int(),
+        creditLimit: creditLimit(),
         showCreditLimit: z.number().int().nullable(),
-        available: z.number(),
+        available: remainingCredits(),
         fits: z.boolean(),
         shortBy: z.number(),
         fitsThrough: z.string().nullable(),
@@ -2121,7 +2126,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       access: 'generate',
       archived: 'refused',
       scope: v => ({episode: v.episodeId}),
-      description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (over the Fish connection, s2.1-pro unless the cast sets drama-3; over Fish’s HTTP API, drama-3 unless the cast sets another API model). The show’s effective fishProvider (save_show; get_episode fishProvider) decides the path: an API show needs the owner’s Fish API key (fish_api_key_missing otherwise, nothing reserved) and takes no dry-run quote, so its lines stay reserved at their byte estimate and settle at the bytes sent. Fish spends within the owner’s Fish credit limit and any show limit (get_episode returns creditLimit, showCreditLimit and remaining; get_fish_credits the totals); OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Fish lines also send the show’s fishDictionary and fishLatency when set (save_show; lines[].fishDictionary records the dictionary each job sent, unverified), and a name the dictionary covers is sent as written. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception; the episode's stored set (prepare_episode acceptMarkup, set_episode_markup_overrides) applies too, unioned with the call's. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).`,
+      description: `Generate a prepared draft with each pinned speaker’s provider. Fish lines are sent with the pinned member’s model (over the Fish connection, s2.1-pro unless the cast sets drama-3; over Fish’s HTTP API, drama-3 unless the cast sets another API model). The show’s effective fishProvider (save_show; get_episode fishProvider) decides the path: an API show needs the owner’s Fish API key (fish_api_key_missing otherwise, nothing reserved) and takes no dry-run quote, so its lines stay reserved at their byte estimate and settle at the bytes sent. Fish enforces any global and show limits. In get_episode, null creditLimit or showCreditLimit means that limit is unset. Null remaining means neither applies. Usage is still tracked in get_fish_credits and maxCredits still applies. OpenAI/xAI use separately authorized dollar limits. Atomically reserves every line at its estimate (UTF-8 text bytes ×1, ×2 for a known foreign professional clone, +16 credits). Before submitting each MCP line the service takes Fish’s free dry-run quote and reserves exactly that; a quote that no longer fits a limit holds the line unsubmitted until the owner raises it and you resume_episode. Finished lines settle at their actual charge and release the rest; failed calls are refunded. Repeating the call reuses the existing jobs. Ambiguous submissions stay reserved and require review; they are never resubmitted automatically. The show’s current pronunciation picks (read when this call is made, not the copy taken at prepare) are applied to the text each provider receives (appliedPronunciations); the script is unchanged, and the estimate and quotes price the text actually sent. Fish lines also send the show’s fishDictionary and fishLatency when set (save_show; lines[].fishDictionary records the dictionary each job sent, unverified), and a name the dictionary covers is sent as written. Take reuse (on by default): a Fish line whose arguments are identical to an earlier succeeded take of the same show (the text as sent after the wrapper and respellings, voice, model, speed, language, instructions and every other field sent, billed fields included) reuses that take's audio instead of calling Fish. It is charged 0 credits, needs no reservation and records reusedFrom (the original job). Failed, uncertain, in-flight and span-retake jobs are never reused; an adopted take is preferred, then the newest. So re-preparing an episode (for example with a different duck default) bills only the lines whose sent text changed. Pass reuseTakes: false to generate every line fresh. Credits (round 4): a fresh quote from quote_episode is reserved instead of the offline estimate. If the lines to generate need more than remains, nothing is queued and the call fails with insufficient_credits {needed, available, shortBy}. To generate part of the episode, pass lines {from, to} (1-based, inclusive; must fit) and/or maxCredits (queues lines in order while their reservations fit maxCredits and what remains, stopping at the first that does not); the episode is then partial until you call generate_episode again for the rest (already queued lines are never queued twice). Markup lint (R6): for agents, the lines about to be queued are linted against the show's current pronunciation memory first; a blocking finding (a lift out of a tag span, <slow> around a name mid-line, a hand respelling of a show name, a name with no chosen pick) refuses with code markup_lint, listing each finding with its fix (details.findings), before anything is reserved or queued. Fix the script (suggestedText) and update the draft, or pass acceptMarkup {lines, terms} for a deliberate exception; the episode's stored set (prepare_episode acceptMarkup, set_episode_markup_overrides) applies too, unioned with the call's. Owner generation is not gated. Next: poll get_episode until ready_for_review (or partial).`,
       annotations: idempotent,
       input: z
         .object({
@@ -2288,7 +2293,8 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
     defineTool({
       name: 'trial_status',
       access: 'owner',
-      description: 'Owner-only legacy tool: direct Fish speech jobs and the owner’s Fish credit limit (budget).',
+      description:
+        'Owner-only legacy tool: direct Fish speech jobs and the owner’s Fish credit limit (budget is null for no limit).',
       annotations: readOnly,
       input: empty(),
       handler: () => trial.status(),

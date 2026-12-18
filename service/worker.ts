@@ -104,14 +104,20 @@ export class Worker {
     });
     this.record('job.provider-receipt:' + id, value);
   }
+  /** A failed re-quote must not let a resumed line bypass a limit that held it. */
+  private keepReservation(job: Job): boolean {
+    const prior = job.quoted;
+    if (prior == null || prior <= job.reserved) return true;
+    return (this.runOwnership ?? this.ownership)(() => this.store.applyFishQuote(job.id, prior));
+  }
   /**
    * Asks Fish for a free `dry_run` quote of exactly the arguments about to be submitted and reserves
    * exactly that quote. When the live schema has no `dry_run`, or the quote fails or is unrecognized,
-   * the job keeps its offline estimate. Returns false when the quote no longer fits a limit (held).
+   * the job keeps its reservation unless a prior quote requires more. Returns false when the quote no longer fits a limit (held).
    */
-  private quote(job: Job): true | Promise<boolean> {
+  private quote(job: Job): boolean | Promise<boolean> {
     // A Fish client without live tool discovery cannot offer dry runs; submit without an extra await.
-    if (typeof this.fish.tools !== 'function') return true;
+    if (typeof this.fish.tools !== 'function') return this.keepReservation(job);
     return this.dryRun(job);
   }
   private async dryRun(job: Job): Promise<boolean> {
@@ -119,17 +125,17 @@ export class Worker {
     try {
       schema = (await this.fish.tools()).find(t => t.name === 'text_to_speech')?.inputSchema;
     } catch {
-      return true;
+      return this.keepReservation(job);
     }
-    if (!supportsDryRun(schema)) return true;
+    if (!supportsDryRun(schema)) return this.keepReservation(job);
     const args = JSON.parse(job.args) as Record<string, unknown>;
     let quote: number | undefined;
     try {
       quote = parseFishQuote(await this.fish.call('text_to_speech', {...args, dry_run: true}, {timeoutMs: 30000}));
     } catch (error) {
-      log.warn('Fish dry-run quote failed; the offline estimate stays reserved.', {task: job.id, err: error});
+      log.warn('Fish dry-run quote failed. Checking the last known reservation.', {task: job.id, err: error});
     }
-    if (quote === undefined) return true;
+    if (quote === undefined) return this.keepReservation(job);
     const billed = fishBilledBytes(args, fishBilledFields(schema)),
       amount = quote;
     return (this.runOwnership ?? this.ownership)(() => {

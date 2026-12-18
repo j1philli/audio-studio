@@ -1934,22 +1934,27 @@ export class Production {
         cost = reused ? 0 : (quote ?? fishCallEstimate(args, {billedFields, pvc: pvc.has(fishVoiceOf(args))}));
       return {line, member, args, quote, cost};
     });
-    const selected = selectLines(prepared, options, episode.remaining, (needed, available, lines) =>
-      insufficientCredits(needed, available, {
-        lines,
-        creditLimit: episode.creditLimit,
-        showCreditLimit: episode.showCreditLimit,
-        partial: options.maxCredits !== undefined,
-      }),
-    );
-    options.gate?.(
-      episode,
-      selected.map(s => s.line),
-    );
     this.store.db
       .transaction(() => {
         // An archive or delete that landed while the Fish schema was read wins: nothing is queued.
         this.assertMayStart(id, 'generating');
+        // Limits and usage may have changed during schema discovery. Select and reserve together.
+        const selected = selectLines(
+          prepared,
+          options,
+          this.store.fishRemaining(episode.show.id),
+          (needed, available, lines) =>
+            insufficientCredits(needed, available, {
+              lines,
+              creditLimit: this.store.fishLimit(),
+              showCreditLimit: this.store.showFishLimit(episode.show.id),
+              partial: options.maxCredits !== undefined,
+            }),
+        );
+        options.gate?.(
+          episode,
+          selected.map(s => s.line),
+        );
         // A concurrent call may have queued some of these lines already: never queue a line twice.
         const queued = new Set(
           (this.store.db.query('SELECT line FROM episode_lines WHERE episode=?').all(id) as {line: string}[]).map(

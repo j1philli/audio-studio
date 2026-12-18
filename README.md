@@ -92,8 +92,10 @@ Creative/content/timing changes require review.
 
 Provider keys stay on the service; supplied OpenAI/Grok keys are encrypted at rest.
 Dollar limits default to zero. Fish has its own **credit limit**, set by the owner in
-Settings › Providers & limits (10,000 credits until changed); it caps what this service may
-spend on Fish, independently of the Fish account balance, which the app reads live from
+Settings › Providers & limits or the web console. It defaults to 10,000 credits. Choose **No limit**
+to remove the global cap while keeping per-show limits, request budgets and usage history.
+Save a number to restore the cap, including 0 to block new spending. Fish still bills for usage.
+The limit is independent of the Fish account balance, which the app reads live from
 Fish's `get_credit_balance` tool without spending credits. Lowering the limit never cancels
 work already reserved; it only blocks new requests. `POST /v1/fish/disconnect` forgets the
 Fish sign-in while keeping jobs and receipts readable.

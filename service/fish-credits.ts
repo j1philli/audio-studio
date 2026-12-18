@@ -173,7 +173,7 @@ export function fishCreditView(store: CreditStore, account: FishAccountSnapshot,
   return {
     limit,
     ...usage,
-    available: Math.max(0, limit - usage.used - usage.reserved),
+    available: limit === null ? null : Math.max(0, limit - usage.used - usage.reserved),
     limitChangedAt: changed?.at ?? null,
     limitChangedBy: changed?.by ?? null,
     show: showView,

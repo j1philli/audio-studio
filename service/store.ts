@@ -3,7 +3,7 @@ import {LiveBus} from './live';
 import {Database} from 'bun:sqlite';
 import {mkdirSync, chmodSync, copyFileSync, existsSync, linkSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {FISH_CREDIT_CAP, FISH_CREDIT_LIMIT_MAX} from './limits';
+import {FISH_CREDIT_CAP, FISH_CREDIT_LIMIT_MAX, FISH_UNLIMITED_DB} from './limits';
 import {migrate} from './migrations';
 import {fishCallEstimate, fishVoiceOf} from './fish-credits';
 /**
@@ -69,22 +69,24 @@ export class Store {
     return (this.db.query(`SELECT COALESCE(SUM(${COUNTED}),0) AS n FROM jobs`).get() as {n: number}).n;
   }
   /** The owner's Fish credit limit; installs that never set one keep the former 10,000 default. */
-  fishLimit(): number {
+  fishLimit(): number | null {
     const row = this.db.query("SELECT cap FROM provider_limits WHERE provider='fish'").get() as {cap: number} | null;
-    return row?.cap ?? FISH_CREDIT_CAP;
+    return row?.cap === FISH_UNLIMITED_DB ? null : (row?.cap ?? FISH_CREDIT_CAP);
   }
   /**
    * Owner settings only (`ProviderConfig.update`); in-flight jobs keep their reservations. A change
    * of value is recorded with who made it (`by`, default the owner) for `limitChangedAt`/`By`.
    */
-  setFishLimit(cap: number, by: LimitActor = OWNER) {
-    if (!Number.isSafeInteger(cap) || cap < 0 || cap > FISH_CREDIT_LIMIT_MAX)
+  setFishLimit(cap: number | 'unlimited', by: LimitActor = OWNER) {
+    if (cap !== 'unlimited' && (!Number.isSafeInteger(cap) || cap < 0 || cap > FISH_CREDIT_LIMIT_MAX))
       throw new Error('Invalid Fish credit limit.');
     const previous = this.db.query("SELECT cap FROM provider_limits WHERE provider='fish'").get() as {
       cap: number;
     } | null;
-    this.db.query("INSERT OR REPLACE INTO provider_limits VALUES ('fish',?)").run(cap);
-    if (previous?.cap !== cap) this.recordLimitChange('owner', cap, by);
+    const stored = cap === 'unlimited' ? FISH_UNLIMITED_DB : cap;
+    this.db.query("INSERT OR REPLACE INTO provider_limits VALUES ('fish',?)").run(stored);
+    if (previous?.cap !== stored) this.recordLimitChange('owner', cap === 'unlimited' ? null : cap, by);
+    return stored;
   }
   private recordLimitChange(scope: string, cap: number | null, by: LimitActor) {
     this.db
@@ -149,13 +151,24 @@ export class Store {
       .get(id) as {show: string | null} | null;
     return row?.show ?? null;
   }
+  /** Keep show budgets independent so a settings refresh can lift the global cap on a prepared draft. */
+  showFishAvailable(): Record<string, number> {
+    const limits = this.db.query('SELECT show,cap FROM show_fish_limits').all() as {show: string; cap: number}[];
+    return Object.fromEntries(
+      limits.map(({show, cap}) => {
+        const {used, reserved} = this.showFishUsage(show);
+        return [show, Math.max(0, cap - used - reserved)];
+      }),
+    );
+  }
   /** Credits still available under the owner's Fish limit, and under `show`'s own limit when given. */
-  fishRemaining(show?: string): number {
-    const global = Math.max(0, this.fishLimit() - this.used()),
+  fishRemaining(show?: string): number | null {
+    const limit = this.fishLimit(),
+      global = limit === null ? null : Math.max(0, limit - this.used()),
       cap = show ? this.showFishLimit(show) : null;
     if (cap === null) return global;
     const usage = this.showFishUsage(show!);
-    return Math.min(global, Math.max(0, cap - usage.used - usage.reserved));
+    return Math.min(global ?? Infinity, Math.max(0, cap - usage.used - usage.reserved));
   }
   /**
    * Fish usage split like the other providers: `reserved` is held by unreconciled work in flight or
@@ -185,8 +198,8 @@ export class Store {
   }
   /** Throws when `extra` more credits would pass the global limit (or `budget`), or `show`'s limit. */
   private checkFishLimits(extra: number, show: string | null, budget = Number.POSITIVE_INFINITY) {
-    const limit = Math.min(budget, this.fishLimit());
-    if (extra + this.used() > limit) throw new Error(limitError(limit, false));
+    const limit = Math.min(budget, this.fishLimit() ?? Infinity);
+    if (Number.isFinite(limit) && extra + this.used() > limit) throw new Error(limitError(limit, false));
     const cap = show ? this.showFishLimit(show) : null;
     if (cap !== null) {
       const usage = this.showFishUsage(show!);

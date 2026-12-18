@@ -26,7 +26,8 @@ const fish = {
   approved: false,
   connects: 0,
   checksSinceConnect: 0,
-  cap: 10000,
+  // null is No limit (saved as cap "unlimited"): cap, available and budget then read null.
+  cap: 10000 as number | null,
   used: 1200,
   reserved: 300,
   revision: 1,
@@ -51,7 +52,7 @@ const providers = () => ({
       used: fish.used,
       reserved: fish.reserved,
       charged: fish.used,
-      available: Math.max(0, fish.cap - fish.used - fish.reserved),
+      available: fish.cap === null ? null : Math.max(0, fish.cap - fish.used - fish.reserved),
       limitChangedAt: fish.limitChangedAt,
       limitChangedBy: fish.limitChangedBy,
       account: fish.connected ? fish.account : null,
@@ -134,10 +135,11 @@ const server = Bun.serve({
         return refuse(409, 'revision_conflict', 'Provider settings changed. Review them and try again.');
       if (body.provider !== 'fish' || body.key?.action !== 'keep')
         return refuse(400, 'invalid_request', 'Fish Audio has no key to change.');
-      if (!Number.isSafeInteger(body.cap) || body.cap < 0 || body.cap > 1_000_000_000)
+      if (body.cap !== 'unlimited' && (!Number.isSafeInteger(body.cap) || body.cap < 0 || body.cap > 1_000_000_000))
         return refuse(400, 'invalid_request', 'The limit must be between 0 and 1,000,000,000 credits.');
-      if (fish.cap !== body.cap) Object.assign(fish, {limitChangedAt: Date.now(), limitChangedBy: 'Josh’s Mac'});
-      fish.cap = body.cap;
+      const cap = body.cap === 'unlimited' ? null : body.cap;
+      if (fish.cap !== cap) Object.assign(fish, {limitChangedAt: Date.now(), limitChangedBy: 'Josh’s Mac'});
+      fish.cap = cap;
       fish.revision++;
       return Response.json(providers());
     }
@@ -210,8 +212,12 @@ try {
   await run('fish-settings');
   check(
     saves,
-    [{expectedRevision: 1, provider: 'fish', key: {action: 'keep'}, cap: 25000}],
-    'One credit-limit save, with the key kept',
+    [
+      {expectedRevision: 1, provider: 'fish', key: {action: 'keep'}, cap: 25000},
+      {expectedRevision: 2, provider: 'fish', key: {action: 'keep'}, cap: 'unlimited'},
+      {expectedRevision: 3, provider: 'fish', key: {action: 'keep'}, cap: 30000},
+    ],
+    'Three credit-limit saves (a limit, No limit, a limit again), each with the key kept',
   );
   check(
     fish.connects,

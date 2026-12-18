@@ -11,6 +11,7 @@ import {
   deleteShow as deleteLocalShow,
   remoteShowOf,
   detectCast,
+  fishBudget,
   productionView,
   readLibrary,
   type Library,
@@ -374,6 +375,12 @@ export const productionSources = {
             ...(typeof ep.archived === 'boolean' ? archiveOf(ep) : archiveOf(l.episodes.find(e => e.id === ep.id))),
           },
         ],
+        // With both limits set, remaining may be clamped by the global cap. Keep the
+        // independent show balance from /v1/status until the next refresh.
+        showAvailable:
+          ep.showCreditLimit != null && ep.creditLimit !== null
+            ? l.showAvailable
+            : {...l.showAvailable, [ep.show.id]: ep.showCreditLimit == null ? null : ep.remaining},
       }));
     } catch (e) {
       return refuse(e);
@@ -657,7 +664,7 @@ function mergeCloudLibrary(l: Library, remote: any, status: any, seen: number, e
       ...Object.fromEntries(remote.shows.map((s: any) => [s.id, remoteOwner(l, s.id)])),
     },
     connected: status.connected,
-    remaining: Math.max(0, status.budget - (status.reserved || 0)),
+    ...fishBudget(status),
   };
 }
 /** Whether a pull changed nothing this device shows from the service. */
@@ -671,6 +678,8 @@ function sameCloudLibrary(a: Library, b: Library) {
       l.remoteOwners,
       l.connected,
       l.remaining,
+      l.unlimited,
+      l.showAvailable,
       l.service,
       l.deleted,
     ]);

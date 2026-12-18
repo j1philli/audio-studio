@@ -151,6 +151,7 @@ export const takeSources = {
       direction: '',
       directionReference: '',
       remaining: 0,
+      unlimited: false,
       takes: [],
     };
     try {
@@ -173,7 +174,8 @@ export const takeSources = {
         revision,
         clipId: id,
         takes,
-        remaining: (cache.entries[context.key] as any)?.remaining || 0,
+        // No limit reads null, never 0 left (which would refuse every retake).
+        ...retakeCredits(cache.entries[context.key]?.remaining),
       };
     } catch (e) {
       return {...blank, error: errorMessage(e)};
@@ -330,3 +332,8 @@ export const takeSources = {
     }
   },
 } satisfies Partial<Sources>;
+/** A line's credits left for retakes as the panel reads them: null is No limit; missing (older) is 0 left. */
+function retakeCredits(remaining: unknown) {
+  if (remaining === null) return {remaining: 0, unlimited: true};
+  return {remaining: typeof remaining === 'number' && Number.isFinite(remaining) ? remaining : 0, unlimited: false};
+}

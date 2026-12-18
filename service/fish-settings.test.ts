@@ -6,6 +6,7 @@ import type {CallToolResult, Tool} from '@modelcontextprotocol/client';
 import {createService} from './server';
 import {FishAccount, parseCreditBalance, type FishBalanceSource} from './fish-account';
 import {FISH_CREDIT_CAP} from './limits';
+import {quoteEpisode} from './credit-plan';
 
 const origin = 'http://127.0.0.1:4318',
   token = 'fish-settings-owner';
@@ -162,6 +163,61 @@ test('Fish settings round-trip through the shared revision, refuse bad keys and 
       {provider: 'fish', cap: 250000, key_action: 'keep'},
       {provider: 'fish', cap: 0, key_action: 'keep'},
       {provider: 'fish', cap: 1000000000, key_action: 'keep'},
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+test('No limit lets a blocked episode generate, keeps usage and respects show and request budgets', async () => {
+  const t = service();
+  try {
+    const {production, store} = t.app;
+    const show = production.saveShow({name: 'Show', cast: [{name: 'Maya', voiceId: 'maya', personality: 'Warm'}]});
+    const draft = production.prepare({
+      requestKey: 'limit',
+      showId: show.id,
+      title: 'Limit',
+      script: 'Maya: Hello.',
+      pause: 0,
+    });
+    const save = (expectedRevision: number, cap: unknown) =>
+      t.request('/v1/providers/settings', {expectedRevision, provider: 'fish', key: {action: 'keep'}, cap});
+    expect((await save(0, 0)).status).toBe(200);
+    await expect(production.generate(draft.id, 1)).rejects.toMatchObject({code: 'insufficient_credits'});
+    expect((await quoteEpisode(production, draft.id)).fits).toBe(false);
+    for (const bad of [null, undefined, -1, '0', false]) expect((await save(1, bad)).status).toBe(400);
+    expect((await save(1, 'unlimited')).status).toBe(200);
+    expect(await t.fishEntry()).toMatchObject({cap: null, available: null, used: 0});
+    expect((await t.request('/v1/status')).body).toMatchObject({budget: null, fish: {available: null}});
+    expect(await quoteEpisode(production, draft.id)).toMatchObject({
+      creditLimit: null,
+      available: null,
+      fits: true,
+      shortBy: 0,
+      fitsThrough: '1',
+    });
+    await expect(production.generate(draft.id, 1, {maxCredits: 1})).rejects.toThrow('maxCredits');
+    expect(() => store.enqueue({text: 'Budget'}, 'direct', 1)).toThrow('Fish credit limit');
+    store.setShowFishLimit(show.id, 1);
+    expect((await t.request('/v1/status')).body.fish.showAvailable).toEqual({[show.id]: 1});
+    expect(await quoteEpisode(production, draft.id)).toMatchObject({creditLimit: null, available: 1, fits: false});
+    await expect(production.generate(draft.id, 1)).rejects.toThrow("this show's 1-credit limit");
+    store.setShowFishLimit(show.id, null);
+    const generated = await production.generate(draft.id, 1);
+    expect(generated).toMatchObject({creditLimit: null, remaining: null, status: 'generating'});
+    const id = generated.lines[0].jobId;
+    expect(store.used()).toBeGreaterThan(0);
+    expect(store.applyFishQuote(id, 1000000001)).toBe(true);
+    expect(await t.fishEntry()).toMatchObject({reserved: 1000000001, available: null});
+    store.update(id, 'succeeded', {result: {}});
+    expect((await save(2, 5)).status).toBe(200);
+    expect(await t.fishEntry()).toMatchObject({cap: 5, available: 0, used: 1000000001, reserved: 0});
+    expect(() => store.enqueue({text: 'Again'}, 'again')).toThrow('Fish credit limit');
+    expect(store.db.query("SELECT cap FROM fish_limit_changes WHERE scope='owner' ORDER BY sequence").all()).toEqual([
+      {cap: 0},
+      {cap: null},
+      {cap: 5},
     ]);
   } finally {
     await t.close();

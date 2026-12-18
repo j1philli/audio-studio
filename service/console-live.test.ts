@@ -21,7 +21,7 @@ const element = (): El => ({
   replaceChildren: () => {},
 });
 
-test('the console opens one change feed after sign-in and re-reads on library and production changes only', async () => {
+test('the console opens one change feed after sign-in and re-reads on library, production and settings changes', async () => {
   const script = readFileSync(join(import.meta.dir, 'console.html'), 'utf8')
     .split('<script>')[1]!
     .split('</script>')[0]!;
@@ -89,13 +89,17 @@ test('the console opens one change feed after sign-in and re-reads on library an
   change('jobs');
   await wait(350);
   expect(statusReads()).toBe(statusBefore + 1);
+  change('settings');
+  await wait(350);
+  expect(statusReads()).toBe(statusBefore + 2);
+  expect(fishReads()).toBe(fishBefore);
   // Reading again opens no second feed.
   expect(feeds.length).toBe(1);
 
   // The service restarted or the feed fell behind: read everything once.
   feeds[0]!.on.get('reset')!({data: '{}'});
   await wait(350);
-  expect(libraryReads()).toBe(before + 3);
+  expect(libraryReads()).toBe(before + 4);
 
   // The session ended: the service refused the reconnect and the browser gave up. Signing in again reopens it.
   feeds[0]!.source.readyState = 2;
@@ -103,4 +107,58 @@ test('the console opens one change feed after sign-in and re-reads on library an
   byId.get('status')!.onclick?.();
   await wait(20);
   expect(feeds.length).toBe(2);
+});
+
+test('the console can remove and restore the Fish limit without changing the key or path', async () => {
+  const script = readFileSync(join(import.meta.dir, 'console.html'), 'utf8')
+    .split('<script>')[1]!
+    .split('</script>')[0]!;
+  const elements = new Map<string, El & {checked?: boolean}>();
+  const get = (id: string) => elements.get(id) ?? elements.set(id, element()).get(id)!;
+  let cap: number | null = 100;
+  const writes: unknown[] = [];
+  const fetch = async (path: string, init: {body?: string}) => {
+    if (init.body) {
+      const body = JSON.parse(init.body);
+      writes.push(body);
+      cap = body.cap === 'unlimited' ? null : body.cap;
+    }
+    const result =
+      path === '/v1/status'
+        ? {budget: cap, reserved: 40}
+        : path === '/v1/library'
+          ? {episodes: [], shows: []}
+          : {revision: writes.length, providers: [{provider: 'fish', fishProvider: 'api', cap}]};
+    return {ok: true, status: 200, json: async () => result};
+  };
+  new Function('document', 'fetch', 'location', 'crypto', 'EventSource', script)(
+    {getElementById: get, createElement: element},
+    fetch,
+    {hash: ''},
+    crypto,
+    undefined,
+  );
+  await Bun.sleep(10);
+  expect(get('fishcap').value).toBe('100');
+  get('fishkey').value = 'unsaved';
+  get('fishunlimited').checked = true;
+  await get('checkfish').onclick?.();
+  expect(get('fishunlimited').checked).toBe(true);
+  await get('savecap').onclick?.();
+  expect(writes).toEqual([{provider: 'fish', expectedRevision: 0, key: {action: 'keep'}, cap: 'unlimited'}]);
+  expect(get('limit').textContent).toContain('No limit');
+  expect(get('limit').textContent).toContain('40');
+  expect(get('fishkey').value).toBe('unsaved');
+  get('fishkey').value = '';
+  get('fishpath').value = 'mcp';
+  await get('savefish').onclick?.();
+  expect(writes[1]).toMatchObject({fishProvider: 'mcp', cap: 'unlimited'});
+  get('fishunlimited').checked = false;
+  get('fishcap').value = '';
+  await get('savecap').onclick?.();
+  expect(writes.length).toBe(2);
+  get('fishcap').value = '0';
+  await get('savecap').onclick?.();
+  expect(writes[2]).toEqual({provider: 'fish', expectedRevision: 2, key: {action: 'keep'}, cap: 0});
+  expect(get('limit').textContent).toContain('0 credits');
 });

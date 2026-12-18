@@ -32,7 +32,8 @@ export type TakeEntry = {
   directionMode?: 'instructions' | 'inline';
   audioRevision: number;
   total: number;
-  remaining?: number;
+  /** Fish credits left for this line's retakes; null under No limit (no show limit either). */
+  remaining?: number | null;
   takes: Candidate[];
   pending?: {key: string; text: string; direction: string; options?: Record<string, unknown>};
 };

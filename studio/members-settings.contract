@@ -25,6 +25,8 @@ members Studio
   state providerName = "fish"
   state providerKey = ""
   state providerCap = "0"
+  // Fish's No limit switch as set on the Spending limit card; Save sends cap "unlimited" while it is on.
+  state fishNoLimit = false
   // DEV-42: Fish's global path as chosen on the HTTP API card, and which card's Save last ran ("limit" or "api").
   state fishPath = "mcp"
   state providerSaveFrom = ""
@@ -70,7 +72,12 @@ members Studio
   derive fishWaiting = fishWaitUntil > 0 and not fishConnected
   derive fishAccountError = match fishAccountRefreshed { case some(r) => r.error, case none => "" }
   derive fishDisconnectError = match fishDisconnected { case some(r) => r.error, case none => "" }
-  derive providerCapNow = providerName == "fish" ? formatNumber(sum(providerSettings.providers.filter(p => p.provider == "fish").map(p => p.cap)), "decimal") : `${sum(providerSettings.providers.filter(p => p.provider == providerName).map(p => p.cap)) / 1000000}`
+  // The service's saved Fish limit is No limit (it reads the cap as null); the field then starts empty.
+  derive fishUnlimitedNow = providerSettings.providers.filter(p => p.provider == "fish" and p.unlimited).length > 0
+  derive providerCapNow = providerName == "fish" ? (fishUnlimitedNow ? "" : formatNumber(sum(providerSettings.providers.filter(p => p.provider == "fish").map(p => p.cap)), "decimal")) : `${sum(providerSettings.providers.filter(p => p.provider == providerName).map(p => p.cap)) / 1000000}`
+  // The saved Fish limit as a save sends it, so a save of the key or path keeps No limit.
+  derive fishCapSaved = fishUnlimitedNow ? "unlimited" : providerCapNow
+  derive providerCapChanged = providerName == "fish" and fishNoLimit != fishUnlimitedNow ? true : providerName == "fish" and fishNoLimit ? false : providerCap.trim() != providerCapNow
   task watchFishApproval when top(nav).name == "providers" and fishWaitUntil > 0
     every(3000, watchFishApproval)
   action watchFishApproval
@@ -94,6 +101,7 @@ members Studio
   action loadProviderForm
     providerLoaded = `${providerName}-${providerSettings.revision}`
     providerCap = providerCapNow
+    fishNoLimit = fishUnlimitedNow
     providerKey = ""
     fishPath = fishPathNow == "" ? "mcp" : fishPathNow
   task clearSettingsSecrets when top(nav).name != "providers" and (providerKey != "" or not agentConnectionRoute(top(nav).name)) key=top(nav).url
@@ -126,6 +134,9 @@ members Studio
     providerKey = v
   action setProviderCap(v: string)
     providerCap = v
+  action setFishNoLimit(on: bool)
+    fishNoLimit = on
+    providerSaved = none
   action setFishPath(v: string)
     fishPath = v
   action checkFishKey
@@ -133,18 +144,20 @@ members Studio
   // Fish's limit Save keeps its API key and path; only the HTTP API card changes those.
   action saveProvider(action: string)
     providerSaveFrom = "limit"
-    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, providerName, providerName == "fish" ? "keep" : action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerName == "fish" ? "" : providerKey, providerCap, "")
+    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, providerName, providerName == "fish" ? "keep" : action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", providerName == "fish" ? "" : providerKey, providerName == "fish" and fishNoLimit ? "unlimited" : providerCap, "")
   // The HTTP API card: Save sends the path and any new key; Remove drops the saved key and keeps the path.
   // Both send the saved limit, not one being typed.
   action saveFishApi(action: string)
     providerSaveFrom = "api"
     fishKeyChecked = none
-    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, "fish", action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", action == "save" ? providerKey : "", providerCapNow, action == "save" and fishPathNow != "" ? fishPath : "")
+    send providerSaved = saveProviderSettings(endpoint, token, providerSettings.revision, "fish", action == "save" ? (providerKey == "" ? "keep" : "replace") : "remove", action == "save" ? providerKey : "", fishCapSaved, action == "save" and fishPathNow != "" ? fishPath : "")
   action afterProviderSaved
     match providerSaved
       case some(r)
         if r.ok
           providerKey = ""
+          if providerName == "fish" and canPullTakes and serviceLinked
+            pullLiveTakes()
       case none
   action setConnectionLabel(v: string)
     connectionLabel = v

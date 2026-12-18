@@ -96,7 +96,7 @@ members Studio
       liveTakesDone = liveTakesWant
       send takesPulled = refreshTakes(project.src, focusedClip, endpoint, token, false)
   state liveTakesDone = ""
-  derive liveTakesWant = `${focusedClip}|${liveEpisodeKey(live, project.src, "takes")}`
+  derive liveTakesWant = `${focusedClip}|${liveEpisodeKey(live, project.src, "takes")}|${liveSettingsWant}|${live.topics.filter(t => t.topic.startsWith("show:")).map(t => t.n).join(",")}`
   task liveTakesPull when canPullTakes and liveUp and liveTakesWant != liveTakesDone
     every(400, pullLiveTakes)
   task pollTakes when canPullTakes and serviceLinked and not liveUp

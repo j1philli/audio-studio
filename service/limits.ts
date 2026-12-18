@@ -7,6 +7,8 @@
 export const FISH_CREDIT_CAP = 10000;
 /** Largest Fish credit limit the owner may set. */
 export const FISH_CREDIT_LIMIT_MAX = 1000000000;
+/** Both provider tables require integers. This Fish-only value fails closed on older servers. */
+export const FISH_UNLIMITED_DB = -1;
 /** Largest accepted HTTP request body (Bun.serve maxRequestBodySize). */
 export const REQUEST_BODY_BYTES = 20 * 1024 * 1024;
 
