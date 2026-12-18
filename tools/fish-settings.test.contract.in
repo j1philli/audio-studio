@@ -116,6 +116,15 @@ test "No limit saves, reads back as no limit, and a number restores a limit"
   expect text "provider-cap" == "30,000"
   expect text "provider-fish-available" == "28,500 credits"
   expect state production.unlimited == false
+  back
+  clock data
+  clock settle
+  tap "provider-settings"
+  clock data
+  clock settle
+  expect state fishNoLimit == false
+  expect text "provider-cap" == "30,000"
+  expect text "provider-fish-available" == "28,500 credits"
 
 test "Disconnect asks first, then signs the service out of Fish Audio"
   size 402x874

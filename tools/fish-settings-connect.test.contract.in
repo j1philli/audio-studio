@@ -26,6 +26,10 @@ test "Fish Audio is the default; Connect waits for approval on fish.audio and no
   expect tree missing "provider-fish-plan"
   expect text "provider-cap" == "10,000"
   expect text "provider-fish-available" == "8,500 credits"
+  // Finish the library's launch status read before counting approval checks.
+  clock +1600
+  clock data
+  clock settle
   tap "provider-connect-fish"
   clock data
   clock settle
