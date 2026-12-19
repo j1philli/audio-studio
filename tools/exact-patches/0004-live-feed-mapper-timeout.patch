@@ -1,0 +1,72 @@
+diff --git a/js/src/resume.rs b/js/src/resume.rs
+index f75fb3c6e2..6d53481802 100644
+--- a/js/src/resume.rs
++++ b/js/src/resume.rs
+@@ -436,7 +436,7 @@ impl Module {
+             self.overruns += 1;
+             let message = format!("`{source}` {}", overrun.why);
+             self.report_overrun(key.0, source, &overrun, &message);
+-            return Err(DataError::Overrun(message));
++            return Err(overrun.mapper_error(source, deadline, message));
+         }
+         match result? {
+             Step::Done(r) => r.map(Answer::Now),
+diff --git a/js/src/turn.rs b/js/src/turn.rs
+index de5204f54f..87e5b3f24d 100644
+--- a/js/src/turn.rs
++++ b/js/src/turn.rs
+@@ -56,6 +56,20 @@ pub(crate) struct Overrun {
+ }
+
+ impl Overrun {
++    // Audio Studio reconnects a failed feed. Keep the refusal and its diagnostic, but a
++    // wall-only stall in this mapper is a timeout for the runner, so it needs no dev pill.
++    pub(crate) fn mapper_error(
++        &self,
++        source: &str,
++        deadline: bool,
++        message: String,
++    ) -> crate::DataError {
++        if source == "liveFeed" && !deadline && self.own_ms <= self.budget_ms {
++            return crate::DataError::Failed(crate::FailureCode::Timeout, message, String::new());
++        }
++        crate::DataError::Overrun(message)
++    }
++
+     /// Enrich `why` with call-vs-drain CPU split and any foreign microtask steps
+     /// observed during this turn's drain.
+     pub(crate) fn with_drain(mut self, foreign_steps: u64) -> Self {
+@@ -366,6 +380,33 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn live_feed_mapper_wall_stall_is_a_recoverable_timeout() {
++        use crate::{DataError, FailureCode};
++        let refused = |source, own, deadline| {
++            let timing = took(own, 2163.1);
++            let overrun = Overrun {
++                why: timing.over(100.0, deadline).unwrap(),
++                own_ms: timing.own_ms,
++                wall_ms: timing.wall_ms,
++                budget_ms: 100.0,
++                drain_own_ms: None,
++            };
++            overrun.mapper_error(source, deadline, overrun.why.clone())
++        };
++        assert!(matches!(
++            refused("liveFeed", 8.2, false),
++            DataError::Failed(FailureCode::Timeout, detail, _) if detail.contains("2163.1 ms")
++        ));
++        for error in [
++            refused("liveFeed", 101.0, false),
++            refused("liveFeed", 8.2, true),
++            refused("anotherStream", 8.2, false),
++        ] {
++            assert!(matches!(error, DataError::Overrun(_)));
++        }
++    }
++
+     #[test]
+     fn overrun_formats_call_drain_split_and_foreign_steps() {
+         let base = Overrun {

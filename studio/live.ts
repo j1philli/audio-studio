@@ -33,6 +33,8 @@ export type LiveEvent = {
 
 /** Topics held in the value: far more than one screen follows; the least recently changed go first. */
 const KEPT = 128;
+// The service can replay 5,000 topics in one event. Bound the JSON and topic work of a mapper turn.
+const MAX_CHANGE_CHARS = 64 * 1024;
 
 export function liveFeedState() {
   return {service: '', cursor: '', tick: 0, resets: 0, topics: new Map<string, number>()};
@@ -66,14 +68,21 @@ export function mapLive(feed: LiveFeedState, event: LiveEvent): LiveFeed {
     if (kind === 'Response' && (status === 401 || status === 403)) return snapshot(feed, 'unauthorized');
     return snapshot(feed, 'down');
   }
+  const id =
+    typeof event.lastEventId === 'string' && /^[0-9a-f]+:\d+$/.test(event.lastEventId) ? event.lastEventId : '';
+  // Every view's key includes resets. One catch-up covers the entire batch without parsing it
+  // or temporarily adding thousands of entries to the map. Resume after the covered batch.
+  if (event.type === 'change' && typeof event.data === 'string' && event.data.length > MAX_CHANGE_CHARS) {
+    feed.resets++;
+    if (id) feed.cursor = id;
+    return snapshot(feed, 'open');
+  }
   let message: {epoch?: unknown; seq?: unknown; changes?: unknown} = {};
   try {
     message = typeof event.data === 'string' ? JSON.parse(event.data) : {};
   } catch {
     return snapshot(feed, 'open');
   }
-  const id =
-    typeof event.lastEventId === 'string' && /^[0-9a-f]+:\d+$/.test(event.lastEventId) ? event.lastEventId : '';
   if (event.type === 'hello') {
     // A first connection has nothing to replay: what is shown may be old, so it is pulled once. A resumed one
     // gets its replay (or a reset) next.
