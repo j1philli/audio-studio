@@ -11,17 +11,19 @@ members Studio
   // the last session's "open".
   derive liveGate = serviceLinked and page.onLine and not page.frozen
   resource live = liveFeed(endpoint, token) when liveGate as shape LiveFeed else empty() transient
-  // A closed gate keeps the last answer, and a re-ask shows the old one until the new one lands: only a current
-  // answer behind an open gate counts.
-  derive liveUp = liveGate and current(live) and live.status == "open"
+  // Exact keeps the previous answer current for the same arguments, even when a mapper turn
+  // failed or a refresh is waiting for hello. Keep polling in both cases.
+  derive liveReady = liveGate and current(live) and not pending(live) and not failed(live)
+  derive liveUp = liveReady and live.status == "open"
+  // A refused turn ends the stream without delivering the mapper's "down" event.
+  derive liveDown = liveGate and not pending(live) and (failed(live) or (current(live) and live.status == "down"))
   // Said only when the link is broken; silence means current. "Reconnecting…" waits out the first two quick retries,
   // so a blip (an app resume, a network handover) shows nothing.
-  derive liveNotice = not page.onLine ? "Offline" : (serviceLinked and not page.frozen and live.status == "down" and liveAttempt >= 2) ? "Reconnecting…" : ""
+  derive liveNotice = not page.onLine ? "Offline" : (liveGate and liveAttempt >= 2 and (liveDown or pending(live))) ? "Reconnecting…" : ""
 
   // Exact never reopens a stream that ended: wait 1, 2, 5, 10, then 30 s between tries (never while a try is still
   // connecting), and start over once the stream has stayed open a while or the gate closed.
   state liveAttempt = 0
-  derive liveDown = liveGate and current(live) and live.status == "down"
   task liveRetry1 when liveDown and liveAttempt == 0
     after(1000, reconnectLive)
   task liveRetry2 when liveDown and liveAttempt == 1
@@ -42,7 +44,7 @@ members Studio
     liveAttempt = 0
   // A 404 is an older service (polling as before), or a proxy answering for one that is restarting: ask again now and
   // then.
-  task liveRetryOld when liveGate and current(live) and live.status == "unsupported"
+  task liveRetryOld when liveReady and live.status == "unsupported"
     every(300000, reopenLive)
   action reopenLive
     if liveGate

@@ -76,8 +76,11 @@ background. **Conflict handling does not change.** Autosync keeps today's rebase
     commits once loses nothing.
   - An old server's 404 maps to `unsupported`: polling as today, and the stream is tried again every 5 minutes (a proxy
     can answer 404 while the service restarts).
-  - Reconnect backs off from 1 s to 30 s, never while a try is still connecting. The resource is `transient`, and
-    `liveUp` needs an open gate and a current answer, so a closed gate or a launch never reads a stale "open".
+  - A change larger than 65,536 characters triggers one catch-up using its event ID. This bounds the JSON parsing
+    and map updates on a single turn even when the server replays all 5,000 topics.
+  - Reconnect backs off from 1 s to 30 s, never while a try is still connecting. A refused stream turn can leave
+    the previous "open" answer current for the same arguments. While the resource is failed or pending, polling
+    covers the gap. A failure retries just like a dropped connection. See Exact patch 0004 for wall-clock stalls.
   - The cursor moves only with a replay, a reset or a live change, never with `hello`, so a drop between `hello` and
     its replay asks again from the same place. Forgetting a topic (over 128 kept) counts as a reset.
   - `exactStream` does not change the app's compatibility id (Fable checked `bake/src/compat.rs`).

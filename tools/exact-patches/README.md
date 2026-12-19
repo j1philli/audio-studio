@@ -26,6 +26,17 @@ iOS only (`host/apple/Sources/ExactControls/IOS/RangeIOS.swift`).
 - **Fix.** `rangeMoved` ignores a `valueChanged` when the slider is not tracking a touch. The release's `change` carries the final value. VoiceOver and the agent's `type` move the slider through `commitRange`, so this doesn't affect them.
 - **Test.** The agent's `type` doesn't use UIKit's touch path, so no contract test reaches this. It was checked with a real drag on the iOS 27.3 simulator: before the fix the clock stayed at 0:13 while playing; after it, it moved on from 0:14 to 0:18.
 
+## 0004 makes a wall-clock stall in the live feed recoverable
+
+Exact times a stream message after it arrives. A turn that used 8.2 ms of CPU but took 2,163.1 ms of wall time
+hit the 1,000 ms backstop. The runtime dropped the stream, kept its last value and sent the diagnostic to the
+Apple development window. The service's response time is outside that measurement.
+
+The patch keeps the refusal, overrun counter, error event and log. Only a wall-only refusal in the `liveFeed`
+mapper reaches the runner as a timeout. CPU overruns, snapshot deadlines and other sources keep their warnings.
+Studio handles the failure with polling and backoff in `members-live.contract`. For an existing checkout, run
+`sh tools/bootstrap.sh` to apply the patch before rebuilding the native app. Run `cargo test --locked -p exact-js --lib live_feed_mapper_wall_stall` in the patched checkout to check it.
+
 ## Dropped on 2026-12-01 (not needed by the app)
 
 These were local changes in the checkout. Upstream doesn't have them either. They were dropped because the app no longer calls `storage.fs.flock`; the data module uses in-memory gates instead (`studio/gates.ts`).
