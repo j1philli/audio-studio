@@ -96,3 +96,43 @@ test('the value stays small: the least recently changed topics go first, and wha
   // Under the cap nothing is forgotten and nothing starts over.
   expect(mapLive(feed, change(3, [{topic: 'provider-task:199'}])).resets).toBe(resets + 1);
 });
+
+test('a full replay requests one catch-up without folding thousands of topics into one turn', () => {
+  const feed = liveFeedState();
+  openLive(feed, 'https://studio.example');
+  mapLive(feed, hello(0));
+  const last = mapLive(feed, change(1, [{topic: 'library'}]));
+  // The service remembers up to 5,000 topics. One reset covers every view, including topics we never kept.
+  const replay = change(
+    5001,
+    Array.from({length: 5000}, (_, i) => ({topic: `episode:${i}/notes`})),
+  );
+  const value = mapLive(feed, replay);
+  expect(value.resets).toBe(last.resets + 1);
+  expect(value.topics).toEqual(last.topics);
+  expect(liveUrl(feed)).toEndWith('since=a1b2c3d4e5f6%3A5001');
+  expect(mapLive(feed, change(5002, [{topic: 'library'}])).topics[0].n).toBeGreaterThan(last.topics[0].n);
+});
+
+test('the next hello carries changes from a mapper turn Exact refused after it ran', () => {
+  const feed = liveFeedState();
+  openLive(feed, 'https://studio.example');
+  const last = mapLive(feed, hello(1));
+  mapLive(feed, change(2, [{topic: 'episode:e/sync'}])); // No commit to the view.
+  openLive(feed, 'https://studio.example');
+  expect(liveUrl(feed)).toEndWith('since=a1b2c3d4e5f6%3A2');
+  const resumed = mapLive(feed, hello(3));
+  expect(last.topics).toEqual([]);
+  expect(tick(resumed, 'episode:e/sync')).toBeGreaterThan(0);
+  expect(liveUrl(feed)).toEndWith('since=a1b2c3d4e5f6%3A2');
+});
+
+test('a change at the size limit still updates individual topics', () => {
+  const feed = liveFeedState();
+  openLive(feed, 'https://studio.example');
+  const opened = mapLive(feed, hello(0));
+  const event = change(1, [{topic: 'library'}]);
+  const value = mapLive(feed, {...event, data: event.data.padEnd(65536)});
+  expect(value.resets).toBe(opened.resets);
+  expect(tick(value, 'library')).toBeGreaterThan(0);
+});

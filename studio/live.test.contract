@@ -1,0 +1,63 @@
+// A refused turn fails the resource outside the SSE mapper. Replay that boundary once, then let the
+// next request wait longer than a default turn's wall limit for its first event. All replies are local.
+test "a failed liveFeed retries quietly and a slow hello gets only one connection"
+  size 402x874
+  at "/connection"
+  answer fetch "https://audio.j1philli.gg/" with 200 {}
+  answer fetch "https://audio.j1philli.gg/v1/library" with 200 {"shows": [], "episodes": []}
+  answer fetch "https://audio.j1philli.gg/v1/status" with 200 {"connected":false}
+  answer fetch "https://audio.j1philli.gg/v1/providers" with 200 {"providers": []}
+  answer stream "https://audio.j1philli.gg/v1/events" with 200
+    event {"epoch":"abc","seq":1} name "hello" id "abc:1" after 2163
+  fail source liveFeed "liveFeed waited 2163.1 ms of wall (8.2 ms of CPU), over the 1000 ms a turn may take" times 1
+  clock data
+  clock settle
+  tap "use-token"
+  type "token" "fixture"
+  tap "connect-service"
+  clock data
+  expect state serviceLinked == true
+  expect state liveUp == false
+  expect state liveAttempt == 0
+  clock +500
+  expect state liveAttempt == 0
+  clock +500
+  expect state liveAttempt == 1
+  expect state liveNotice == ""
+  clock +2100
+  expect state liveAttempt == 1
+  expect state liveUp == false
+  clock +100
+  expect state liveUp == true
+  expect state liveNotice == ""
+  clock +10000
+  expect state liveAttempt == 0
+  // The last "down" is still current while a refresh with the same arguments waits for hello.
+  drop stream "https://audio.j1philli.gg/v1/events"
+  clock data
+  expect state liveUp == false
+  clock +1000
+  expect state liveAttempt == 1
+  clock +2100
+  expect state liveAttempt == 1
+  expect state liveNotice == ""
+  clock +100
+  expect state liveUp == true
+  clock +10000
+  // Fail the same feed again after it has a value. A kept "open" must not disable polling.
+  fail source liveFeed "stream unavailable" times 2
+  tap "connect-service"
+  clock data
+  expect state live.status == "open"
+  expect state liveUp == false
+  expect state liveDown == true
+  clock +1000
+  expect state liveAttempt == 1
+  expect state liveNotice == ""
+  clock +2000
+  expect state liveAttempt == 2
+  expect state liveNotice == "Reconnecting…"
+  expect state liveUp == false
+  clock +2200
+  expect state liveUp == true
+  expect state liveNotice == ""
