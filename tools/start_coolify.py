@@ -7,7 +7,7 @@ def start(expected):
  if archive.is_symlink() or archive.stat().st_size>2*1024*1024:raise SystemExit('Invalid deployment source archive.')
  body=archive.read_bytes()
  if hashlib.sha256(body).hexdigest()!=expected:raise SystemExit('Deployment source identity mismatch.')
- allowed={'service/server.ts','service/console.html','tools/audio_metadata.py'}
+ allowed={'service/server.ts','service/aadd_worker.py','service/console.html','tools/audio_metadata.py'}
  with tarfile.open(fileobj=io.BytesIO(body),mode='r:xz') as tar:
   members=tar.getmembers()
   if len(members)!=len(allowed) or {m.name for m in members}!=allowed or any(not m.isfile() or m.size>2*1024*1024 for m in members) or sum(m.size for m in members)>2*1024*1024:raise SystemExit('Invalid deployment source contents.')

@@ -141,6 +141,7 @@ Modern streamable HTTP and older MCP clients are supported. Start with tool disc
 - `list_review_notes` (read scope), `link_review_note` and `address_review_note` (propose scope)
   for the owner’s notes. See [Review notes](#review-notes) below.
 - `add_review_note` (propose scope; shown in the app's Review section under the connection's name);
+- `analyze_mix`, `audit_audio_range`, `analyze_speech_delivery`, `compare_mix_versions` (read scope, [mix checks](#mix-checks)).
 - `list_sync_versions`, `get_sync_version`, `get_sync_review_note`, `propose_sync_edits` (gain up
   to +12 dB, timing, remove, automation swells/dips, and split, so a branch can cut a sentence inside a
   clip), `begin_sync_audio_upload` (`duration` = PCM frames ÷ sample rate, ±0.001 s).
@@ -181,6 +182,138 @@ For pending fixes, pass `includePraise: false`, `includeDeleted: false` and
 notes marked `readOnly` when linking or addressing work. `counts` totals live notes by
 state across the episode, including praise unless explicitly excluded. Only unfixed,
 live Fix taps that can be addressed together appear in `emptyClusters`.
+
+## Mix checks
+
+These four MCP tools run locally against the Studio timeline. They need read access to
+the episode, including **both** versions for comparisons. No provider calls, exports,
+saved review markers or edits are made by a check. The service decodes temporary PCM
+for the relevant sources and sums the mix in blocks. A full pass still processes the
+whole episode. Prefer a range for a local edit.
+
+1. Call `analyze_mix` with `{"episodeId":"<id>"}` for the published head or, if none,
+   the completed generated timeline. Keep the returned `versionId` to pin follow-up
+   work. Generated timelines use the loudness data currently available and have no
+   version ID. Publish a version for a reproducible comparison.
+2. Call `audit_audio_range` with
+   `{"versionId":"<id>","start":380,"end":455,"checks":["clicks","silence"]}`.
+   Start and end are episode seconds, up to 300 seconds apart. The extra nine seconds
+   of context on each side preserve detection across boundaries. A finding can begin
+   outside the selection if it overlaps it. `clips` gives up to 12 overlapping clips
+   and source offsets. Listen to confirm which clip caused a mixed signal event.
+   Omit `checks` for standard checks, or select from `stereo`, `hum`, `pops`, `balance`, `ducking`, `levels`, `pauses`,
+   `pacing`, `clipping`, `clicks`, `silence`, `duplicates`, `seams` and optional `neural`.
+3. Use `analyze_speech_delivery` with the same source to inspect pauses within
+   speech clips, unusual script words per minute and line levels. Previously checked
+   takes can include nearby pronunciation terms. Review the audio with
+   `list_name_occurrences` or check the take with `check_episode_lines`.
+4. After an authorized edit, call `compare_mix_versions` with
+   `{"beforeVersionId":"<old>","afterVersionId":"<new>"}`. Findings match by kind,
+   clip IDs and timestamps within 150 ms. A timing edit can move a finding enough to
+   appear as resolved and introduced. `identicalPcm` tests exact equality of guarded
+   stereo samples at 44.1 kHz. Small differences may be inaudible. For delivered LUFS
+   and true peak, use `render_episode_mix` and `get_render`.
+
+All four accept `start` and `end` together. Repeat a `running` request with the same
+version and range until `checked`. Results can be reused for ten minutes. Each new
+version, range and detector combination counts toward the agent's separate mix-check allowance of 20 per hour.
+For 44.1 kHz stereo PCM16 WAV, analysis reads source samples directly. For other
+formats the server may reuse decoded PCM from the same source and seek position.
+It keeps up to 16 decoded files (700 MiB total) in `renders/decode-cache` for
+ten minutes after last use. Active readers retain their files until they finish.
+The service removes idle files on shutdown. The storage sweep clears abandoned
+cache files after 24 hours. Budget extra disk space for active mixes and exclude
+this temporary directory from backups.
+
+A response returns up to 100 findings per list, 200 clips and 100 speakers.
+If `truncated`, check smaller ranges before treating a missing finding as resolved.
+
+Clip and speaker RMS includes pauses, after clip controls and before the master.
+The balance meter uses simultaneous 100 ms speech/music windows. A gap below 8 dB
+for at least 300 ms is a cue to listen. Pauses use 20 ms windows below −50 dBFS for
+at least 0.7 seconds in short clips and 1.5 seconds in recordings over 30 seconds.
+Both sides of an internal pause must contain audible material. The pace estimate uses complete clips with at least five
+script words. These are heuristics. They cannot judge intent or pronunciation,
+separate speakers baked into one file, or identify a bed already mixed into a voice track.
+
+### Reviewing findings and proposed edits
+
+Findings are ordered by production impact, then time. Priority 1 means check first
+(e.g. lost audio, polarity cancellation, distortion or obscured dialogue), 2 means
+audition a potential defect, and 3 covers lower-priority cues such as phrasing.
+`occurrences` counts nearby warnings grouped for the same clips. `related` counts
+overlapping symptoms, such as clicks and bass peaks during a clipping event.
+Select a specific check in `audit_audio_range` to inspect the underlying symptoms.
+Range checks use local context, so level and frequency estimates can differ.
+
+Every finding has `recommendation.action` alongside its timeline interval and
+source offsets. For one fully measured music clip, `recommendation.operation`
+may suggest a gain reduction (aiming for 18 dB speech over music, up to 30 dB
+attenuation) or a 1.3 s duck hold for pumping. Existing loop seam cues can also
+supply a crossfade in `op`. Audition the whole affected clip, deduplicate operations
+and check the version before proposing any edit via `propose_sync_edits`. For
+source defects, verify the recording before replacing or processing audio.
+The checks never apply their own suggestions.
+
+The standard CPU pass checks for a silent side and negative stereo correlation,
+narrow 50/60 Hz tones, brief bass bursts, and sustained dialogue dips relative
+to nearby active windows. Try `{"versionId":"<id>","start":120,"end":180,"checks":["hum","pops","stereo","levels"]}`.
+These checks run without Python. Intentional panning, bass notes and expressive
+changes in voice can also trigger them. The level detector uses the speech bus
+and energy thresholds, without transcription or speaker identification.
+
+Run `QC_DEMO=1 bun test service/mix-qc.test.ts` for an isolated, authenticated loopback
+demo. It changes only its temporary episode and compares both a full pass and a
+fractional-second selection with one reference WAV. To add the long-form test,
+set `QC_SPOKEN_WAV` to the absolute path of a 30-minute spoken WAV with speech during
+the first 20 seconds. The test adds an intentionally loud intro, lowers it through
+MCP and verifies a later section is unchanged.
+
+### Neural audio checks on CPU
+
+The optional [AADD 3.1](https://github.com/gertelrina/aadd) worker listens to the
+guarded master before delivery normalization. Its four cues are `noise`, `reverb`,
+`bandwidth` (loss of high frequencies) and `possible_clipping`. The score is the
+peak smoothed model output. Listen before acting. Loud music can also trigger a
+noise cue, and mono analysis cannot diagnose stereo routing. Use the conventional
+checks for dialogue balance, timing and sample peaks.
+
+- Request `analyze_mix` with `{"versionId":"<id>","neural":true}`.
+- To check only neural cues in a passage, call `audit_audio_range` with
+  `{"versionId":"<id>","start":60,"end":82,"checks":["neural"]}`. For the model,
+  the lead-in can extend up to seven additional seconds to align inference windows.
+- To verify an edit, call `compare_mix_versions` with
+  `{"beforeVersionId":"<old>","afterVersionId":"<new>","neural":true}`.
+  Repeat the same request while the status is `running`. The `neural` result
+  includes computed and reused batch counts. Comparisons report both versions.
+  A missing or failed detector returns `neural_unavailable`. Standard checks
+  remain independent and require no Python model.
+
+The service streams PCM over a private pipe to one CPU worker. It converts audio
+to 16 kHz mono, scores eight overlapping eight-second windows at a time, and caches
+up to 160 batches in memory by episode and exact input. The worker exits after
+ten idle minutes. A recheck still mixes and resamples the requested timeline.
+Timing changes can invalidate many batches. A repeated identical request can
+return the cached report, including its original batch counts.
+
+For a local installation with Python 3.11 or newer, venv and curl, use a dedicated
+directory outside the data store. The installer downloads the dependencies and
+verifies the two model files. The worker rechecks them at startup and runs offline.
+
+```sh
+sh tools/install_aadd.sh "$PWD/.tools/aadd"
+export AADD_PYTHON="$PWD/.tools/aadd/venv/bin/python"
+export AADD_MODEL_DIR="$PWD/.tools/aadd/models"
+# Optional AADD_THREADS defaults to 2 and accepts 1–16.
+bun service/server.ts
+```
+
+For the container build, set `--build-arg WITH_AADD=1`. Set runtime variables
+`AADD_PYTHON=/opt/aadd/venv/bin/python` and `AADD_MODEL_DIR=/opt/aadd/models`.
+The default build skips the dependencies. Run the 30-minute demo above with
+`QC_NEURAL=1` and the two AADD variables set to include an independent cold
+rescan of the edited episode. The test checks the samples, model scores and
+findings against the cached comparison.
 
 ## Run locally
 

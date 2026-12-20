@@ -9,6 +9,7 @@ import {CreativeApi, creativeTools} from './creative-api';
 import {SyncApi, syncTools} from './sync-api';
 import {Renders, renderPublicRoutes, renderRoutes, renderTools} from './renders';
 import {LineChecks, lineCheckTools, recognizerFrom, type Recognizer} from './line-checks';
+import {MixQC} from './mix-qc-tools';
 import {AudioAudits, auditTools} from './audio-audit';
 import {qaRoutes} from './qa-routes';
 import {NameClips, nameClipRoutes, nameClipTools} from './name-clips';
@@ -254,6 +255,7 @@ export function createService(options: ServiceOptions = {}) {
   const trial = new TrialJobs({store, fish, kick});
   const initialAgentContext = (id: string) => sync.initialAgentContext(id);
 
+  const mixQC = new MixQC(renders, lineChecks, env.aadd);
   const startBackground = (start: {standby?: boolean} = {}) => {
     renders.resume();
     lineChecks.resume();
@@ -262,6 +264,7 @@ export function createService(options: ServiceOptions = {}) {
   };
   const stopBackground = async () => {
     await renders.stop();
+    await mixQC.stop();
     await lineChecks.stop();
     await audits.stop();
     return background.stop();
@@ -275,6 +278,7 @@ export function createService(options: ServiceOptions = {}) {
       ...nameClipTools(nameClips),
       ...staleTools(staleAudit),
       ...auditTools(audits),
+      ...mixQC.tools(),
       ...creativeTools(creative),
       ...serviceTools({
         live: episode => sync.liveSummary(episode),

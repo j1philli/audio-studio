@@ -29,6 +29,9 @@ const schema = z.object({
   /** DEV-42: Fish's HTTP API key (optional). A key saved in the owner's settings wins over it. */
   AUDIO_STUDIO_FISH_API_KEY: optional,
   AUDIO_STUDIO_CREDENTIAL_KEY: optional,
+  AADD_PYTHON: optional,
+  AADD_MODEL_DIR: optional,
+  AADD_THREADS: z.preprocess(unset, z.coerce.number().int().min(1).max(16).default(2)),
   ASR_WHISPER_BIN: optional,
   ASR_WHISPER_MODEL: optional,
   ASR_THREADS: z.preprocess(unset, z.coerce.number().int().min(1).max(16).default(2)),
@@ -57,6 +60,7 @@ export type Env = {
    * lines are recognized at once with `threads` threads each (default 2 × 2, the four production cores).
    */
   asr: {bin?: string; model?: string; threads: number; parallel: number};
+  aadd?: {python: string; dir: string; threads: number};
   assets: typeof assets;
 };
 
@@ -72,6 +76,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
         '.',
     );
   const e = parsed.data;
+  if (Boolean(e.AADD_PYTHON) !== Boolean(e.AADD_MODEL_DIR))
+    throw new Error('Set AADD_PYTHON and AADD_MODEL_DIR together.');
   if (e.HOST === '0.0.0.0' && !e.PUBLIC_ORIGIN) throw new Error('PUBLIC_ORIGIN is required when listening publicly.');
   return {
     host: e.HOST,
@@ -87,6 +93,9 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
       fishApi: e.AUDIO_STUDIO_FISH_API_KEY,
     },
     credentialKey: e.AUDIO_STUDIO_CREDENTIAL_KEY,
+    ...(e.AADD_PYTHON && e.AADD_MODEL_DIR
+      ? {aadd: {python: e.AADD_PYTHON, dir: resolve(e.AADD_MODEL_DIR), threads: e.AADD_THREADS}}
+      : {}),
     asr: {bin: e.ASR_WHISPER_BIN, model: e.ASR_WHISPER_MODEL, threads: e.ASR_THREADS, parallel: e.ASR_PARALLEL},
     assets,
   };

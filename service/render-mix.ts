@@ -234,10 +234,14 @@ export function clipWindow(clip: SampleClip, at: number, count: number) {
   return end > first && clip.gain > 0 ? {first, end} : null;
 }
 
+const INV_32768 = 1 / 32768;
+
 /**
  * Adds one clip into `out` (interleaved stereo floats for frames `[at, at+count)`). `source` holds
  * interleaved PCM16 stereo frames starting at the clip's source frame for `first`; frames past
  * `available` (a short source) are silence, as an `AVAudioFile` read past its end is.
+ * When `solo` is supplied, writes this clip's isolated contribution into `solo` in the same pass
+ * while preserving exact float32 accumulation order in `out`.
  */
 export function mixClip(
   out: Float32Array,
@@ -248,7 +252,74 @@ export function mixClip(
   available: number,
   speech: SamplePlan['speech'],
   origin: number,
+  solo?: Float32Array,
 ) {
+  if (available <= 0) return;
+  const control = clip.controls;
+  const baseOffset = first - clip.start;
+  const baseDst = (first - at) << 1;
+  // Fast path: clip with no fades, ducking, splice, or automation. Split into edge guards and constant-gain interior.
+  if (!control) {
+    const clipGain = clip.gain;
+    const midStart = Math.max(0, Math.min(available, EDGE - baseOffset));
+    const midEnd = Math.max(midStart, Math.min(available, clip.length - 1 - EDGE - baseOffset + 1));
+    const tailEdgeStart = clip.length - 1 - baseOffset;
+    // Leading edge (at most EDGE frames).
+    for (let i = 0; i < midStart; i++) {
+      const offset = baseOffset + i;
+      const edge = Math.max(0, Math.min(1, Math.min(offset / EDGE, (tailEdgeStart - i) / EDGE)));
+      const scale = clipGain * edge * INV_32768;
+      const src = i << 1,
+        dst = baseDst + src;
+      const v0 = source[src] * scale,
+        v1 = source[src + 1] * scale;
+      out[dst] += v0;
+      out[dst + 1] += v1;
+      if (solo) {
+        solo[dst] = v0;
+        solo[dst + 1] = v1;
+      }
+    }
+    // Constant-gain interior (edge === 1). Since 32768 = 2^15, source[s] * (gain / 32768) is bit-exact.
+    const scale = clipGain * INV_32768;
+    if (solo) {
+      for (let i = midStart; i < midEnd; i++) {
+        const src = i << 1,
+          dst = baseDst + src;
+        const v0 = source[src] * scale,
+          v1 = source[src + 1] * scale;
+        out[dst] += v0;
+        out[dst + 1] += v1;
+        solo[dst] = v0;
+        solo[dst + 1] = v1;
+      }
+    } else {
+      for (let i = midStart; i < midEnd; i++) {
+        const src = i << 1,
+          dst = baseDst + src;
+        out[dst] += source[src] * scale;
+        out[dst + 1] += source[src + 1] * scale;
+      }
+    }
+    // Trailing edge (at most EDGE frames).
+    for (let i = midEnd; i < available; i++) {
+      const offset = baseOffset + i;
+      const edge = Math.max(0, Math.min(1, Math.min(offset / EDGE, (tailEdgeStart - i) / EDGE)));
+      const scale = clipGain * edge * INV_32768;
+      const src = i << 1,
+        dst = baseDst + src;
+      const v0 = source[src] * scale,
+        v1 = source[src + 1] * scale;
+      out[dst] += v0;
+      out[dst + 1] += v1;
+      if (solo) {
+        solo[dst] = v0;
+        solo[dst + 1] = v1;
+      }
+    }
+    return;
+  }
+
   let low = 0,
     high = speech.length;
   while (low < high) {
@@ -257,64 +328,73 @@ export function mixClip(
     else high = middle;
   }
   let voice = low - 1;
-  const control = clip.controls,
-    duck = control?.duck,
-    points = control?.automation ?? [];
+  const duck = control.duck,
+    points = control.automation ?? [],
+    fadeIn = control.fadeIn,
+    fadeOut = control.fadeOut,
+    curveIn = control.curveIn === true,
+    curveOut = control.curveOut === true,
+    spanMinus1 = control.span - 1,
+    splice = control.splice,
+    ctrlOffset = control.offset,
+    clipGain = clip.gain,
+    clipLenMinus1 = clip.length - 1,
+    worldBase = origin + first,
+    hasPoints = points.length > 0;
   // Automation cursor: the number of points that have started at the clip's first original frame.
   let point = 0;
-  while (point < points.length && points[point].at <= control!.offset + first - clip.start) point++;
+  while (point < points.length && points[point].at <= ctrlOffset + baseOffset) point++;
   for (let i = 0; i < available; i++) {
-    const offset = first - clip.start + i,
-      world = origin + first + i;
-    const edge = Math.max(0, Math.min(1, Math.min(offset / EDGE, (clip.length - 1 - offset) / EDGE)));
+    const offset = baseOffset + i,
+      world = worldBase + i;
+    const edge =
+      offset >= EDGE && clipLenMinus1 - offset >= EDGE
+        ? 1
+        : Math.max(0, Math.min(1, Math.min(offset / EDGE, (clipLenMinus1 - offset) / EDGE)));
     let effect = 1,
       envelope = 1;
-    if (control) {
-      const original = control.offset + offset;
-      if (control.fadeIn > 0) {
-        const x = Math.max(0, original / control.fadeIn);
-        effect = Math.min(effect, control.curveIn ? equalPower(x) : x);
+    const original = ctrlOffset + offset;
+    if (fadeIn > 0 && original < fadeIn) {
+      const x = original > 0 ? original / fadeIn : 0;
+      effect = Math.min(effect, curveIn ? equalPower(x) : x);
+    }
+    if (fadeOut > 0 && spanMinus1 - original < fadeOut) {
+      const x = spanMinus1 > original ? (spanMinus1 - original) / fadeOut : 0;
+      effect = Math.min(effect, curveOut ? equalPower(x) : x);
+    }
+    if (splice) {
+      if (splice.in > 0 && original < splice.from + splice.in)
+        envelope *= equalPower((original - splice.from) / splice.in);
+      if (splice.out > 0 && original > splice.to - splice.out)
+        envelope *= equalPower((splice.to - original) / splice.out);
+    }
+    if (duck) {
+      while (voice + 1 < speech.length && speech[voice + 1].start <= world) voice++;
+      if (voice >= 0) {
+        const last = speech[voice];
+        if (world <= last.end) effect = Math.min(effect, duck.floor);
+        // Phrase hold: a gap shorter than `hold` before the next region stays at the floor, unless
+        // it is a scene break (`open`).
+        else if (
+          duck.hold > 0 &&
+          !last.open &&
+          voice + 1 < speech.length &&
+          speech[voice + 1].start - last.end < duck.hold
+        )
+          effect = Math.min(effect, duck.floor);
+        else if (duck.release > 0 && world < last.end + duck.release)
+          effect = Math.min(effect, duck.floor + (1 - duck.floor) * duckCurve((world - last.end) / duck.release));
       }
-      if (control.fadeOut > 0) {
-        const x = Math.max(0, (control.span - 1 - original) / control.fadeOut);
-        effect = Math.min(effect, control.curveOut ? equalPower(x) : x);
-      }
-      const splice = control.splice;
-      if (splice) {
-        if (splice.in > 0 && original < splice.from + splice.in)
-          envelope *= equalPower((original - splice.from) / splice.in);
-        if (splice.out > 0 && original > splice.to - splice.out)
-          envelope *= equalPower((splice.to - original) / splice.out);
-      }
-      if (duck) {
-        while (voice + 1 < speech.length && speech[voice + 1].start <= world) voice++;
-        if (voice >= 0) {
-          const last = speech[voice];
-          if (world <= last.end) effect = Math.min(effect, duck.floor);
-          // Phrase hold: a gap shorter than `hold` before the next region stays at the floor, unless
-          // it is a scene break (`open`).
-          else if (
-            duck.hold > 0 &&
-            !last.open &&
-            voice + 1 < speech.length &&
-            speech[voice + 1].start - last.end < duck.hold
-          )
-            effect = Math.min(effect, duck.floor);
-          else if (duck.release > 0 && world < last.end + duck.release)
-            effect = Math.min(effect, duck.floor + (1 - duck.floor) * duckCurve((world - last.end) / duck.release));
-        }
-        if (voice + 1 < speech.length && duck.attack > 0) {
-          const next = speech[voice + 1];
-          if (world > next.start - duck.attack)
-            effect = Math.min(
-              effect,
-              1 - (1 - duck.floor) * duckCurve((world - (next.start - duck.attack)) / duck.attack),
-            );
-        }
+      if (voice + 1 < speech.length && duck.attack > 0) {
+        const next = speech[voice + 1];
+        if (world > next.start - duck.attack)
+          effect = Math.min(
+            effect,
+            1 - (1 - duck.floor) * duckCurve((world - (next.start - duck.attack)) / duck.attack),
+          );
       }
     }
-    if (points.length) {
-      const original = control!.offset + offset;
+    if (hasPoints) {
       while (point < points.length && points[point].at <= original) point++;
       if (point > 0) {
         const p = points[point - 1];
@@ -324,10 +404,17 @@ export function mixClip(
             : p.target;
       }
     }
-    const gain = clip.gain * edge * effect * envelope,
-      destination = (first - at + i) * 2;
-    out[destination] += (source[i * 2] / 32768) * gain;
-    out[destination + 1] += (source[i * 2 + 1] / 32768) * gain;
+    const gain = clipGain * edge * effect * envelope,
+      src = i << 1,
+      dst = baseDst + src;
+    const v0 = source[src] * INV_32768 * gain,
+      v1 = source[src + 1] * INV_32768 * gain;
+    out[dst] += v0;
+    out[dst + 1] += v1;
+    if (solo) {
+      solo[dst] = v0;
+      solo[dst + 1] = v1;
+    }
   }
 }
 
