@@ -128,33 +128,144 @@ export type AuditResult = {
   measurement: string;
 };
 
-/** In-place radix-2 FFT (re, im of length n, a power of two). */
-function fft(re: Float64Array, im: Float64Array) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
+/** Precomputed tables for the N-point real-input FFT (executed as an N/2-point complex FFT + unpack). */
+const FFT_N = AUDIT_SETTINGS.window;
+const FFT_M = FFT_N >> 1;
+const FFT_HALF_M = FFT_M >> 1;
+const HANN = Float64Array.from({length: FFT_N}, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFT_N));
+// Log-spaced band edges between 150 Hz and 7 kHz, as FFT bins.
+const BAND_EDGES = Int32Array.from({length: AUDIT_SETTINGS.bands + 1}, (_, i) =>
+  Math.max(1, Math.round((150 * (7000 / 150) ** (i / AUDIT_SETTINGS.bands) * FFT_N) / RATE)),
+);
+const BAND_END = Int32Array.from({length: AUDIT_SETTINGS.bands}, (_, b) =>
+  Math.max(BAND_EDGES[b] + 1, BAND_EDGES[b + 1]),
+);
+const BAND_INV_WIDTH = Float64Array.from(
+  {length: AUDIT_SETTINGS.bands},
+  (_, b) => 1 / Math.max(1, BAND_EDGES[b + 1] - BAND_EDGES[b]),
+);
+const MAX_BAND_BIN = Math.max(...BAND_END);
+const LEVEL_INV_SCALE = 1 / (1.5 * (FFT_N / 4) ** 2);
+// Exact upper bound on windowed time-domain energy below floorDB (Parseval: total <= FFT_M * energy).
+const FLOOR_ENERGY_THRESH = ((10 ** (AUDIT_SETTINGS.floorDB / 10) - 1e-12) / (FFT_M * LEVEL_INV_SCALE)) * 0.999999;
+
+// Bit-reversed indices pre-scaled by 2 for fused Hann window + size-4 radix-4 stage.
+const FFT_REV2 = (() => {
+  const rev = new Uint16Array(FFT_M);
+  for (let i = 1, j = 0; i < FFT_M; i++) {
+    let bit = FFT_M >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
     j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
-    }
+    rev[i] = j << 1;
   }
-  for (let size = 2; size <= n; size <<= 1) {
-    const step = (-2 * Math.PI) / size;
-    for (let start = 0; start < n; start += size)
-      for (let k = 0; k < size / 2; k++) {
-        const a = start + k,
-          b = a + size / 2,
-          wr = Math.cos(step * k),
-          wi = Math.sin(step * k),
-          tr = re[b] * wr - im[b] * wi,
-          ti = re[b] * wi + im[b] * wr;
-        re[b] = re[a] - tr;
-        im[b] = im[a] - ti;
-        re[a] += tr;
-        im[a] += ti;
+  return rev;
+})();
+// Precomputed radix-4 twiddles W_{4q}^k, W_{4q}^{2k}, W_{4q}^{3k} for q = 4, 16, 64 (sizes 16, 64, 256).
+const R4_W1_RE = new Float64Array(FFT_M);
+const R4_W1_IM = new Float64Array(FFT_M);
+const R4_W2_RE = new Float64Array(FFT_M);
+const R4_W2_IM = new Float64Array(FFT_M);
+const R4_W3_RE = new Float64Array(FFT_M);
+const R4_W3_IM = new Float64Array(FFT_M);
+for (let q = 4; q < FFT_HALF_M; q <<= 2) {
+  const step = (-2 * Math.PI) / (q << 2);
+  for (let k = 0; k < q; k++) {
+    R4_W1_RE[q + k] = Math.cos(step * k);
+    R4_W1_IM[q + k] = Math.sin(step * k);
+    R4_W2_RE[q + k] = Math.cos(step * 2 * k);
+    R4_W2_IM[q + k] = Math.sin(step * 2 * k);
+    R4_W3_RE[q + k] = Math.cos(step * 3 * k);
+    R4_W3_IM[q + k] = Math.sin(step * 3 * k);
+  }
+}
+// Final radix-2 stage twiddles W_{FFT_M}^k for k = 0..FFT_HALF_M-1.
+const FFT_LAST_RE = Float64Array.from({length: FFT_HALF_M}, (_, k) => Math.cos((-Math.PI * k) / FFT_HALF_M));
+const FFT_LAST_IM = Float64Array.from({length: FFT_HALF_M}, (_, k) => Math.sin((-Math.PI * k) / FFT_HALF_M));
+// Unpack twiddles W_N^k for k = 0..MAX_BAND_BIN.
+const FFT_UNPACK_RE = Float64Array.from({length: MAX_BAND_BIN + 1}, (_, k) => Math.cos((-2 * Math.PI * k) / FFT_N));
+const FFT_UNPACK_IM = Float64Array.from({length: MAX_BAND_BIN + 1}, (_, k) => Math.sin((-2 * Math.PI * k) / FFT_N));
+
+/** Radix-4 DIT stages for sizes 16, 64, 256 (after fused size-4 stage in `feature`). */
+function fftRadix4Middle(re: Float64Array, im: Float64Array) {
+  for (let q = 4; q < FFT_HALF_M; q <<= 2) {
+    const size = q << 2,
+      q2 = q << 1,
+      q3 = q2 + q;
+    for (let start = 0; start < FFT_M; start += size) {
+      // k = 0: all twiddles are 1.
+      {
+        const i0 = start,
+          i1 = i0 + q,
+          i2 = i0 + q2,
+          i3 = i0 + q3;
+        const r0 = re[i0],
+          m0 = im[i0],
+          r1 = re[i1],
+          m1 = im[i1],
+          r2 = re[i2],
+          m2 = im[i2],
+          r3 = re[i3],
+          m3 = im[i3];
+        const t0r = r0 + r1,
+          t0i = m0 + m1,
+          t1r = r0 - r1,
+          t1i = m0 - m1,
+          t2r = r2 + r3,
+          t2i = m2 + m3,
+          t3r = r2 - r3,
+          t3i = m2 - m3;
+        re[i0] = t0r + t2r;
+        im[i0] = t0i + t2i;
+        re[i1] = t1r + t3i;
+        im[i1] = t1i - t3r;
+        re[i2] = t0r - t2r;
+        im[i2] = t0i - t2i;
+        re[i3] = t1r - t3i;
+        im[i3] = t1i + t3r;
       }
+      for (let k = 1; k < q; k++) {
+        const i0 = start + k,
+          i1 = i0 + q,
+          i2 = i0 + q2,
+          i3 = i0 + q3;
+        const w1r = R4_W1_RE[q + k],
+          w1i = R4_W1_IM[q + k],
+          w2r = R4_W2_RE[q + k],
+          w2i = R4_W2_IM[q + k],
+          w3r = R4_W3_RE[q + k],
+          w3i = R4_W3_IM[q + k];
+        const a1r = re[i1],
+          a1i = im[i1],
+          b1r = a1r * w2r - a1i * w2i,
+          b1i = a1r * w2i + a1i * w2r;
+        const a2r = re[i2],
+          a2i = im[i2],
+          b2r = a2r * w1r - a2i * w1i,
+          b2i = a2r * w1i + a2i * w1r;
+        const a3r = re[i3],
+          a3i = im[i3],
+          b3r = a3r * w3r - a3i * w3i,
+          b3i = a3r * w3i + a3i * w3r;
+        const r0 = re[i0],
+          m0 = im[i0];
+        const t0r = r0 + b1r,
+          t0i = m0 + b1i,
+          t1r = r0 - b1r,
+          t1i = m0 - b1i,
+          t2r = b2r + b3r,
+          t2i = b2i + b3i,
+          t3r = b2r - b3r,
+          t3i = b2i - b3i;
+        re[i0] = t0r + t2r;
+        im[i0] = t0i + t2i;
+        re[i1] = t1r + t3i;
+        im[i1] = t1i - t3r;
+        re[i2] = t0r - t2r;
+        im[i2] = t0i - t2i;
+        re[i3] = t1r - t3i;
+        im[i3] = t1i + t3r;
+      }
+    }
   }
 }
 
@@ -167,17 +278,27 @@ export class AudioAuditor {
   // Duplicate features.
   private readonly mono: Float64Array;
   private monoFill = 0;
-  private readonly features: number[] = [];
-  private readonly levels: number[] = [];
-  private readonly hann: Float64Array;
-  private readonly edges: number[];
+  private readonly re = new Float64Array(FFT_M);
+  private readonly im = new Float64Array(FFT_M);
+  private readonly mag2 = new Float64Array(MAX_BAND_BIN);
+  private readonly bands = new Float64Array(AUDIT_SETTINGS.bands);
+  private featureCount = 0;
+  private featureCap = 4096;
+  private features: Float64Array;
+  private levels: Float64Array;
+  private readonly speechRegions: {start: number; end: number}[] | null;
+  private speechCursor = 0;
   // Clicks: |second difference| history with a context window either side.
   private l1 = 0;
   private l2 = 0;
   private r1 = 0;
   private r2 = 0;
-  private d2 = new Float64Array(0);
+  private d2 = new Int32Array(0);
+  private d2Len = 0;
   private d2Start = 0;
+  private d2FirstCand = Infinity;
+  private d2LastCand = -1;
+  private clickPrefix = new Float64Array(0);
   private clickTimes: {at: number; size: number}[] = [];
   // Clipping and silence runs.
   private clipStart = -1;
@@ -188,50 +309,151 @@ export class AudioAuditor {
   constructor(private readonly plan: Pick<RenderPlan, 'duration' | 'speech' | 'clips'> | null = null) {
     const s = AUDIT_SETTINGS;
     this.mono = new Float64Array(s.window);
-    this.hann = Float64Array.from({length: s.window}, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / s.window));
-    // Log-spaced band edges between 150 Hz and 7 kHz, as FFT bins.
-    this.edges = Array.from({length: s.bands + 1}, (_, i) =>
-      Math.max(1, Math.round((150 * (7000 / 150) ** (i / s.bands) * s.window) / RATE)),
-    );
-  }
-  push(samples: Int16Array) {
-    const s = AUDIT_SETTINGS,
-      frames = samples.length >> 1,
-      base = this.d2.length,
-      d2 = new Float64Array(base + frames);
-    d2.set(this.d2);
-    this.d2 = d2;
-    for (let i = 0; i < frames; i++) {
-      const l = samples[2 * i],
-        r = samples[2 * i + 1],
-        at = this.frame + i;
-      // Clipping: either channel at full scale.
-      if (l >= 32767 || l <= -32768 || r >= 32767 || r <= -32768) {
-        if (this.clipStart < 0) this.clipStart = at;
-        this.clipLength++;
-      } else this.closeClip(at);
-      // Digital silence: both channels within one LSB.
-      if (l >= -1 && l <= 1 && r >= -1 && r <= 1) {
-        if (this.silenceStart < 0) this.silenceStart = at;
-      } else this.closeSilence(at);
-      // Second difference, the larger of the two channels.
-      const dl = Math.abs(l - 2 * this.l1 + this.l2),
-        dr = Math.abs(r - 2 * this.r1 + this.r2);
-      this.l2 = this.l1;
-      this.l1 = l;
-      this.r2 = this.r1;
-      this.r1 = r;
-      d2[base + i] = at < 2 ? 0 : dl > dr ? dl : dr;
-      // Mono for features.
-      this.mono[this.monoFill++] = (l + r) / 65536;
-      if (this.monoFill === s.window) {
-        this.feature();
-        this.mono.copyWithin(0, s.hop);
-        this.monoFill = s.window - s.hop;
+    this.features = new Float64Array(this.featureCap * s.bands);
+    this.levels = new Float64Array(this.featureCap);
+    const regions = plan?.speech;
+    if (regions?.length) {
+      const sorted = regions.filter(r => r.end > r.start).sort((a, b) => a.start - b.start);
+      const merged: {start: number; end: number}[] = [];
+      for (const r of sorted) {
+        const last = merged.at(-1);
+        if (last && r.start <= last.end) last.end = Math.max(last.end, r.end);
+        else merged.push({start: r.start, end: r.end});
       }
+      this.speechRegions = merged;
+    } else {
+      this.speechRegions = null;
     }
+  }
+  /** With an isolated speech bus, test repetition on voices only. Other checks always hear the master. */
+  push(samples: Int16Array, dialogue?: Float32Array) {
+    const frames = samples.length >> 1;
+    if (frames === 0) return;
+    this.pass1(samples, frames);
+    if (dialogue) this.pushMonoFromDialogue(dialogue, frames);
+    else this.pushMonoFromPcm(samples, frames);
     this.frame += frames;
     this.scanClicks(false);
+  }
+  private pass1(samples: Int16Array, frames: number) {
+    const s = AUDIT_SETTINGS,
+      base = this.d2Len,
+      needed = base + frames;
+    if (this.d2.length < needed) {
+      const next = new Int32Array(needed);
+      if (base > 0) next.set(this.d2.subarray(0, base));
+      this.d2 = next;
+    }
+    const d2 = this.d2,
+      startFrame = this.frame;
+    let l1 = this.l1,
+      l2 = this.l2,
+      r1 = this.r1,
+      r2 = this.r2,
+      clipStart = this.clipStart,
+      clipLength = this.clipLength,
+      silenceStart = this.silenceStart,
+      firstCand = this.d2FirstCand,
+      lastCand = this.d2LastCand;
+    const clickAbs = s.clickAbs;
+    // Pass 1: clipping, digital silence, and |second difference| over master PCM16.
+    for (let i = 0, j = 0; i < frames; i++, j += 2) {
+      const l = samples[j],
+        r = samples[j + 1];
+      // Clipping: either channel at full scale (Int16: 32767 or -32768).
+      if ((l ^ (l >> 15)) === 32767 || (r ^ (r >> 15)) === 32767) {
+        if (clipStart < 0) clipStart = startFrame + i;
+        clipLength++;
+      } else if (clipStart >= 0) {
+        this.clipStart = clipStart;
+        this.clipLength = clipLength;
+        this.closeClip(startFrame + i);
+        clipStart = -1;
+        clipLength = 0;
+      }
+      // Digital silence: both channels within one LSB (-1..1).
+      if ((l + 1) >>> 0 <= 2 && (r + 1) >>> 0 <= 2) {
+        if (silenceStart < 0) silenceStart = startFrame + i;
+      } else if (silenceStart >= 0) {
+        this.silenceStart = silenceStart;
+        this.closeSilence(startFrame + i);
+        silenceStart = -1;
+      }
+      // Second difference, the larger of the two channels (branchless 32-bit integer arithmetic).
+      const dl0 = l - (l1 << 1) + l2,
+        ml = dl0 >> 31,
+        dl = (dl0 ^ ml) - ml;
+      const dr0 = r - (r1 << 1) + r2,
+        mr = dr0 >> 31,
+        dr = (dr0 ^ mr) - mr;
+      l2 = l1;
+      l1 = l;
+      r2 = r1;
+      r1 = r;
+      const diff = dl - dr,
+        d = dl - (diff & (diff >> 31));
+      const idx = base + i;
+      d2[idx] = d;
+      if (d >= clickAbs) {
+        if (idx < firstCand) firstCand = idx;
+        lastCand = idx;
+      }
+    }
+    if (startFrame < 2) {
+      if (startFrame === 0) d2[base] = 0;
+      if (startFrame + frames > 1) d2[base + 1 - startFrame] = 0;
+    }
+    this.l1 = l1;
+    this.l2 = l2;
+    this.r1 = r1;
+    this.r2 = r2;
+    this.clipStart = clipStart;
+    this.clipLength = clipLength;
+    this.silenceStart = silenceStart;
+    this.d2FirstCand = firstCand;
+    this.d2LastCand = lastCand;
+    this.d2Len = needed;
+  }
+  private pushMonoFromDialogue(dialogue: Float32Array, frames: number) {
+    const s = AUDIT_SETTINGS,
+      mono = this.mono,
+      win = s.window,
+      hop = s.hop;
+    let fill = this.monoFill,
+      pos = 0;
+    while (pos < frames) {
+      const take = Math.min(frames - pos, win - fill);
+      for (let k = 0, j = pos << 1; k < take; k++, j += 2) mono[fill + k] = (dialogue[j] + dialogue[j + 1]) * 0.5;
+      fill += take;
+      pos += take;
+      if (fill === win) {
+        this.feature();
+        mono.copyWithin(0, hop);
+        fill = win - hop;
+      }
+    }
+    this.monoFill = fill;
+  }
+  private pushMonoFromPcm(samples: Int16Array, frames: number) {
+    const s = AUDIT_SETTINGS,
+      mono = this.mono,
+      win = s.window,
+      hop = s.hop,
+      inv = 1 / 65536;
+    let fill = this.monoFill,
+      pos = 0;
+    while (pos < frames) {
+      const take = Math.min(frames - pos, win - fill);
+      for (let k = 0, j = pos << 1; k < take; k++, j += 2) mono[fill + k] = (samples[j] + samples[j + 1]) * inv;
+      fill += take;
+      pos += take;
+      if (fill === win) {
+        this.feature();
+        mono.copyWithin(0, hop);
+        fill = win - hop;
+      }
+    }
+    this.monoFill = fill;
   }
   private closeClip(at: number) {
     if (this.clipStart < 0) return;
@@ -253,109 +475,293 @@ export class AudioAuditor {
       this.silences.push({start: this.silenceStart / RATE, end: at / RATE});
     this.silenceStart = -1;
   }
+  private growFeatures() {
+    const s = AUDIT_SETTINGS;
+    const nextCap = Math.ceil(this.featureCap * 1.5);
+    const nextF = new Float64Array(nextCap * s.bands);
+    nextF.set(this.features);
+    const nextL = new Float64Array(nextCap);
+    nextL.set(this.levels);
+    this.features = nextF;
+    this.levels = nextL;
+    this.featureCap = nextCap;
+  }
   private feature() {
-    const s = AUDIT_SETTINGS,
-      re = new Float64Array(s.window),
-      im = new Float64Array(s.window);
-    for (let i = 0; i < s.window; i++) re[i] = this.mono[i] * this.hann[i];
-    fft(re, im);
-    const bands = new Float64Array(s.bands);
-    let mean = 0,
-      total = 0;
-    for (let k = 1; k < s.window / 2; k++) total += re[k] * re[k] + im[k] * im[k];
+    const s = AUDIT_SETTINGS;
+    if (this.featureCount === this.featureCap) this.growFeatures();
+    if (this.speechRegions !== null) {
+      const at = (this.featureCount * s.hop + (FFT_N >> 1)) / RATE;
+      const regions = this.speechRegions;
+      let idx = this.speechCursor;
+      while (idx < regions.length && regions[idx].end <= at) idx++;
+      this.speechCursor = idx;
+      if (idx >= regions.length || at < regions[idx].start) {
+        this.levels[this.featureCount++] = -Infinity;
+        return;
+      }
+    }
+    const mono = this.mono,
+      re = this.re,
+      im = this.im,
+      mag2 = this.mag2,
+      bands = this.bands;
+    // Fused Hann window + bit-reversal + size-4 radix-4 stage + time-domain energy.
+    let energy = 0;
+    for (let i = 0; i < FFT_M; i += 4) {
+      const j0 = FFT_REV2[i],
+        j1 = FFT_REV2[i + 1],
+        j2 = FFT_REV2[i + 2],
+        j3 = FFT_REV2[i + 3];
+      const r0 = mono[j0] * HANN[j0],
+        i0 = mono[j0 + 1] * HANN[j0 + 1];
+      const r1 = mono[j1] * HANN[j1],
+        i1 = mono[j1 + 1] * HANN[j1 + 1];
+      const r2 = mono[j2] * HANN[j2],
+        i2 = mono[j2 + 1] * HANN[j2 + 1];
+      const r3 = mono[j3] * HANN[j3],
+        i3 = mono[j3 + 1] * HANN[j3 + 1];
+      energy += r0 * r0 + i0 * i0 + r1 * r1 + i1 * i1 + r2 * r2 + i2 * i2 + r3 * r3 + i3 * i3;
+      const t0r = r0 + r1,
+        t0i = i0 + i1,
+        t1r = r0 - r1,
+        t1i = i0 - i1,
+        t2r = r2 + r3,
+        t2i = i2 + i3,
+        t3r = r2 - r3,
+        t3i = i2 - i3;
+      re[i] = t0r + t2r;
+      im[i] = t0i + t2i;
+      re[i + 1] = t1r + t3i;
+      im[i + 1] = t1i - t3r;
+      re[i + 2] = t0r - t2r;
+      im[i + 2] = t0i - t2i;
+      re[i + 3] = t1r - t3i;
+      im[i + 3] = t1i + t3r;
+    }
+    if (energy <= FLOOR_ENERGY_THRESH) {
+      this.levels[this.featureCount++] = -120;
+      return;
+    }
+    fftRadix4Middle(re, im);
+    // Exact Parseval total for bins 1..FFT_M-1: FFT_M * sum(w^2) - |Z[0]|^2.
+    const dcRe = re[0] + re[FFT_HALF_M],
+      dcIm = im[0] + im[FFT_HALF_M];
+    const total = FFT_M * energy - (dcRe * dcRe + dcIm * dcIm);
+    const level = 10 * Math.log10((total > 0 ? total : 0) * LEVEL_INV_SCALE + 1e-12);
+    if (level <= s.floorDB) {
+      this.levels[this.featureCount++] = level;
+      return;
+    }
+    // Final radix-2 stage (size FFT_M) for bins 1..FFT_M-1.
+    for (let k = 1; k < FFT_HALF_M; k++) {
+      const b = k + FFT_HALF_M,
+        wr = FFT_LAST_RE[k],
+        wi = FFT_LAST_IM[k],
+        rb = re[b],
+        ib = im[b],
+        tr = rb * wr - ib * wi,
+        ti = rb * wi + ib * wr;
+      re[b] = re[k] - tr;
+      im[b] = im[k] - ti;
+      re[k] += tr;
+      im[k] += ti;
+    }
+    // Unpack real-input power spectrum |X[k]|^2 only for bins < MAX_BAND_BIN.
+    for (let k = 1; k < MAX_BAND_BIN; k++) {
+      const kp = FFT_M - k,
+        r1 = re[k],
+        i1 = im[k],
+        r2 = re[kp],
+        i2 = im[kp];
+      const er = 0.5 * (r1 + r2),
+        ei = 0.5 * (i1 - i2),
+        or = 0.5 * (i1 + i2),
+        oi = 0.5 * (r2 - r1),
+        c = FFT_UNPACK_RE[k],
+        sn = FFT_UNPACK_IM[k],
+        tr = c * or - sn * oi,
+        ti = c * oi + sn * or,
+        xr = er + tr,
+        xi = ei + ti;
+      mag2[k] = xr * xr + xi * xi;
+    }
+    let mean = 0;
+    const invBands = 1 / s.bands;
     for (let b = 0; b < s.bands; b++) {
-      let energy = 0;
-      for (let k = this.edges[b]; k < Math.max(this.edges[b] + 1, this.edges[b + 1]); k++)
-        energy += re[k] * re[k] + im[k] * im[k];
-      bands[b] = 10 * Math.log10(energy / Math.max(1, this.edges[b + 1] - this.edges[b]) + 1e-12);
-      mean += bands[b] / s.bands;
+      let bandEnergy = 0;
+      for (let k = BAND_EDGES[b], end = BAND_END[b]; k < end; k++) bandEnergy += mag2[k];
+      const val = 10 * Math.log10(bandEnergy * BAND_INV_WIDTH[b] + 1e-12);
+      bands[b] = val;
+      mean += val * invBands;
     }
     let norm = 0;
     for (let b = 0; b < s.bands; b++) {
-      bands[b] -= mean;
-      norm += bands[b] * bands[b];
+      const v = bands[b] - mean;
+      bands[b] = v;
+      norm += v * v;
     }
-    norm = Math.sqrt(norm) || 1;
-    for (let b = 0; b < s.bands; b++) this.features.push(bands[b] / norm);
+    const invNorm = norm > 0 ? 1 / Math.sqrt(norm) : 1;
+    const base = this.featureCount * s.bands;
+    for (let b = 0; b < s.bands; b++) this.features[base + b] = bands[b] * invNorm;
     // Frame level relative to a full-scale sine through the Hann window (approximate dBFS).
-    this.levels.push(10 * Math.log10(total / (1.5 * (s.window / 4) ** 2) + 1e-12));
+    this.levels[this.featureCount++] = level;
   }
   /** Finds isolated spikes in the second difference; keeps `clickContext` samples for the next block. */
   private scanClicks(final: boolean) {
     const s = AUDIT_SETTINGS,
       w = s.clickContext,
       d = this.d2,
-      limit = final ? d.length : d.length - w - 2;
+      len = this.d2Len,
+      limit = final ? len : len - w - 2;
     if (limit <= 0) return;
-    const prefix = new Float64Array(d.length + 1);
-    for (let i = 0; i < d.length; i++) prefix[i + 1] = prefix[i] + d[i];
-    const mean = (from: number, to: number) => {
-      from = Math.max(0, from);
-      to = Math.min(d.length, to);
-      return to > from ? (prefix[to] - prefix[from]) / (to - from) : 0;
-    };
     const first = this.d2Start === 0 ? 2 : w + 2;
-    for (let i = first; i < limit; i++) {
-      const v = d[i];
-      if (v < s.clickAbs) continue;
-      if (v < d[i - 1] || v < d[i + 1] || v < (d[i - 2] ?? 0) || v < (d[i + 2] ?? 0)) continue;
-      const around = Math.max(mean(i - w - 2, i - 2), mean(i + 3, i + w + 3), 30);
-      if (v < s.clickRatio * around) continue;
-      const at = (this.d2Start + i) / RATE,
-        last = this.clickTimes.at(-1);
-      if (last && at - last.at <= s.clickMerge) last.size = Math.max(last.size, v);
-      else this.clickTimes.push({at, size: v});
+    if (this.d2FirstCand < limit && this.d2LastCand >= first) {
+      let prefix: Float64Array | null = null;
+      let directChecks = 0;
+      const ensurePrefix = () => {
+        if (this.clickPrefix.length < len + 1) this.clickPrefix = new Float64Array(len + 1);
+        const p = this.clickPrefix;
+        p[0] = 0;
+        for (let j = 0; j < len; j++) p[j + 1] = p[j] + d[j];
+        return p;
+      };
+      const mean = (from: number, to: number) => {
+        if (from < 0) from = 0;
+        if (to > len) to = len;
+        if (to <= from) return 0;
+        if (prefix) return (prefix[to] - prefix[from]) / (to - from);
+        let sum = 0;
+        for (let j = from; j < to; j++) sum += d[j];
+        return sum / (to - from);
+      };
+      const scanStart = this.d2FirstCand > first ? this.d2FirstCand : first;
+      const scanEnd = this.d2LastCand + 1 < limit ? this.d2LastCand + 1 : limit;
+      for (let i = scanStart; i < scanEnd; i++) {
+        const v = d[i];
+        if (v < s.clickAbs) continue;
+        if (v < d[i - 1] || (i + 1 < len && v < d[i + 1]) || v < d[i - 2] || (i + 2 < len && v < d[i + 2])) continue;
+        if (!prefix && ++directChecks > 64) prefix = ensurePrefix();
+        const around = Math.max(mean(i - w - 2, i - 2), mean(i + 3, i + w + 3), 30);
+        if (v < s.clickRatio * around) continue;
+        const at = (this.d2Start + i) / RATE,
+          last = this.clickTimes.at(-1);
+        if (last && at - last.at <= s.clickMerge) last.size = Math.max(last.size, v);
+        else this.clickTimes.push({at, size: v});
+      }
     }
     // Keep the trailing context (and the samples not yet evaluated) for the next block.
     const keep = Math.max(0, limit - w - 2);
-    if (!final) {
-      this.d2 = d.slice(keep);
+    if (!final && keep > 0) {
+      d.copyWithin(0, keep, len);
+      this.d2Len = len - keep;
       this.d2Start += keep;
+      if (this.d2LastCand < limit) {
+        this.d2FirstCand = Infinity;
+        this.d2LastCand = -1;
+      } else {
+        this.d2FirstCand = Math.max(limit, this.d2FirstCand) - keep;
+        this.d2LastCand -= keep;
+      }
     }
   }
   /** Duplicated speech: runs of ≥ minDuplicate similar frames at the same lag. */
   private duplicates() {
     const s = AUDIT_SETTINGS,
-      n = this.levels.length,
+      n = this.featureCount,
       f = this.features,
-      seconds = (frame: number) => (frame * s.hop + s.window / 2) / RATE;
-    // Candidate frames: inside a scheduled speech region (when known) and above the floor.
-    const regions = this.plan?.speech;
+      levels = this.levels,
+      minDup = s.minDuplicate,
+      levelDB = s.levelDB,
+      similarity = s.similarity,
+      halfWin = s.window / 2,
+      seconds = (frame: number) => (frame * s.hop + halfWin) / RATE;
+    // Candidate frames: already gated by speechRegions in `feature()`, so level > floorDB suffices.
     const speech = new Uint8Array(n);
-    for (let t = 0; t < n; t++) {
-      const at = seconds(t);
-      speech[t] =
-        this.levels[t] > s.floorDB && (!regions?.length || regions.some(r => at >= r.start && at < r.end)) ? 1 : 0;
-    }
+    for (let t = 0; t < n; t++) speech[t] = levels[t] > s.floorDB ? 1 : 0;
     const found: {a: number; b: number; length: number}[] = [];
     const covered = new Uint8Array(n);
-    for (let lag = s.minDuplicate; lag <= s.maxLag; lag++) {
-      let run = 0;
-      for (let t = 0; t + lag < n; t++) {
-        let ok =
-          speech[t] === 1 && speech[t + lag] === 1 && Math.abs(this.levels[t] - this.levels[t + lag]) <= s.levelDB;
-        if (ok) {
-          let dot = 0;
-          const a = t * s.bands,
-            b = (t + lag) * s.bands;
-          for (let k = 0; k < s.bands; k++) dot += f[a + k] * f[b + k];
-          ok = dot >= s.similarity;
+    const match = (t: number, lag: number) => {
+      const t2 = t + lag;
+      if (speech[t] !== 1 || speech[t2] !== 1) return false;
+      const dl = levels[t] - levels[t2];
+      if (dl > levelDB || dl < -levelDB) return false;
+      const a = t << 4,
+        b = t2 << 4;
+      const dot =
+        f[a] * f[b] +
+        f[a + 1] * f[b + 1] +
+        f[a + 2] * f[b + 2] +
+        f[a + 3] * f[b + 3] +
+        f[a + 4] * f[b + 4] +
+        f[a + 5] * f[b + 5] +
+        f[a + 6] * f[b + 6] +
+        f[a + 7] * f[b + 7] +
+        f[a + 8] * f[b + 8] +
+        f[a + 9] * f[b + 9] +
+        f[a + 10] * f[b + 10] +
+        f[a + 11] * f[b + 11] +
+        f[a + 12] * f[b + 12] +
+        f[a + 13] * f[b + 13] +
+        f[a + 14] * f[b + 14] +
+        f[a + 15] * f[b + 15];
+      return dot >= similarity;
+    };
+    // Exact strided-probe scan: any run of length >= minDup starting in [t, t + minDup - 1]
+    // must contain p = t + minDup - 1; if p fails, skip directly to p + 1.
+    for (let lag = minDup; lag <= s.maxLag; lag++) {
+      const limit = n - lag;
+      let t = 0;
+      while (t + minDup <= limit) {
+        const p = t + minDup - 1;
+        const p2 = p + lag;
+        if (speech[p] !== 1 || speech[p2] !== 1) {
+          t = p + 1;
+          continue;
         }
-        if (ok) run++;
-        if (!ok || t + lag === n - 1) {
-          const end = ok ? t + 1 : t;
-          if (run >= s.minDuplicate) {
-            const start = end - run;
-            // Report each repeated stretch once, at its shortest lag.
-            let overlap = 0;
-            for (let x = start; x < end; x++) overlap += covered[x + lag];
-            if (overlap < run / 2) {
-              found.push({a: start, b: start + lag, length: run});
-              for (let x = start; x < end; x++) covered[x + lag] = 1;
-            }
+        const dl = levels[p] - levels[p2];
+        if (dl > levelDB || dl < -levelDB) {
+          t = p + 1;
+          continue;
+        }
+        const a = p << 4,
+          b = p2 << 4;
+        if (
+          f[a] * f[b] +
+            f[a + 1] * f[b + 1] +
+            f[a + 2] * f[b + 2] +
+            f[a + 3] * f[b + 3] +
+            f[a + 4] * f[b + 4] +
+            f[a + 5] * f[b + 5] +
+            f[a + 6] * f[b + 6] +
+            f[a + 7] * f[b + 7] +
+            f[a + 8] * f[b + 8] +
+            f[a + 9] * f[b + 9] +
+            f[a + 10] * f[b + 10] +
+            f[a + 11] * f[b + 11] +
+            f[a + 12] * f[b + 12] +
+            f[a + 13] * f[b + 13] +
+            f[a + 14] * f[b + 14] +
+            f[a + 15] * f[b + 15] <
+          similarity
+        ) {
+          t = p + 1;
+          continue;
+        }
+        let start = p;
+        while (start > t && match(start - 1, lag)) start--;
+        let end = p + 1;
+        while (end < limit && match(end, lag)) end++;
+        const run = end - start;
+        if (run >= minDup) {
+          // Report each repeated stretch once, at its shortest lag.
+          let overlap = 0;
+          for (let x = start; x < end; x++) overlap += covered[x + lag];
+          if (overlap < run / 2) {
+            found.push({a: start, b: start + lag, length: run});
+            for (let x = start; x < end; x++) covered[x + lag] = 1;
           }
-          run = 0;
         }
+        t = end + 1;
       }
     }
     return found
@@ -515,14 +921,16 @@ export async function auditWav(path: string, plan: RenderPlan | null, check: () 
     }
     if (!dataBytes) throw new Error('The rendered file has no audio data.');
     const auditor = new AudioAuditor(plan),
-      block = Buffer.alloc(65536 * 4);
+      buf = new ArrayBuffer(65536 * 4),
+      block = Buffer.from(buf),
+      pcm = new Int16Array(buf);
     for (let offset = 0; offset < dataBytes; ) {
       check();
       const want = Math.min(block.length, dataBytes - offset),
         {bytesRead: got} = await file.read(block, 0, want, dataStart + offset);
       if (!got) break;
       const usable = got - (got % 4);
-      auditor.push(new Int16Array(block.buffer.slice(block.byteOffset, block.byteOffset + usable)));
+      auditor.push(pcm.subarray(0, usable >> 1));
       offset += usable;
       // Yield to the event loop between blocks.
       await new Promise(resolve => setImmediate(resolve));

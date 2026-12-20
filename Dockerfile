@@ -35,6 +35,10 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --chown=bun:bun package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
+# Optional CPU detector. Enable at build time and configure paths at runtime.
+ARG WITH_AADD=0
+COPY --chown=bun:bun tools/install_aadd.sh ./tools/install_aadd.sh
+RUN if [ "$WITH_AADD" = 1 ]; then apt-get update && apt-get install -y --no-install-recommends python3-venv libgomp1 && rm -rf /var/lib/apt/lists/* && sh tools/install_aadd.sh /opt/aadd; fi
 COPY --chown=bun:bun service ./service
 COPY --chown=bun:bun studio/*.ts studio/*.json ./studio/
 COPY --chown=bun:bun tools/audio_metadata.py ./tools/audio_metadata.py

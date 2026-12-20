@@ -118,6 +118,130 @@ const MP3_PEAK_MARGIN = 0.1;
 const BLOCK = 16384;
 const OPEN_FILES = 32;
 const DECODE_CONCURRENCY = 4;
+const DECODE_CACHE_MAX_BYTES = 700 * 1024 * 1024;
+const DECODE_CACHE_MAX_ENTRIES = 16;
+const DECODE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+type DecodedAnalysisFile = {path: string; frames: number; byteOffset?: number; release?: () => void};
+type DecodeCacheEntry = {
+  key: string;
+  expiry?: ReturnType<typeof setTimeout>;
+  duration: number;
+  path: string;
+  frames: number;
+  bytes: number;
+  lastUsed: number;
+  refs: number;
+  evicted: boolean;
+};
+
+type AudioHeaderInfo =
+  | {kind: 'pcm16-wav'; channels: 1 | 2; dataStart: number; totalFrames: number}
+  | {kind: 'channels'; channels: number};
+
+/** Fast header read for common WAV/FLAC files to skip `ffprobe` and detect direct 44.1 kHz PCM16 WAVs. */
+async function inspectAudioHeader(input: string, fileSize: number): Promise<AudioHeaderInfo | null> {
+  const fh = await open(input, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(Math.min(4096, fileSize));
+    const {bytesRead} = await fh.read(buf, 0, buf.length, 0);
+    if (bytesRead >= 44 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WAVE') {
+      let at = 12,
+        audioFormat = 0,
+        channels = 0,
+        sampleRate = 0,
+        alignment = 0,
+        bitsPerSample = 0,
+        dataStart = 0,
+        dataSize = 0;
+      while (at + 8 <= bytesRead) {
+        const id = buf.toString('latin1', at, at + 4),
+          size = buf.readUInt32LE(at + 4);
+        if (id === 'fmt ' && size >= 16 && at + 24 <= bytesRead) {
+          audioFormat = buf.readUInt16LE(at + 8);
+          channels = buf.readUInt16LE(at + 10);
+          sampleRate = buf.readUInt32LE(at + 12);
+          alignment = buf.readUInt16LE(at + 20);
+          bitsPerSample = buf.readUInt16LE(at + 22);
+        } else if (id === 'data') {
+          dataStart = at + 8;
+          dataSize = size;
+          break;
+        }
+        at += 8 + size + (size & 1);
+      }
+      if (
+        audioFormat === 1 &&
+        bitsPerSample === 16 &&
+        sampleRate === RATE &&
+        (channels === 1 || channels === 2) &&
+        alignment === channels * 2 &&
+        dataSize % alignment === 0 &&
+        dataStart > 0 &&
+        dataSize > 0 &&
+        dataSize !== 0xffffffff &&
+        dataStart + dataSize <= fileSize
+      ) {
+        return {kind: 'pcm16-wav', channels, dataStart, totalFrames: Math.floor(dataSize / (channels * 2))};
+      }
+      if (channels >= 1 && channels <= 8) return {kind: 'channels', channels};
+      return null;
+    }
+    // FLAC magic + STREAMINFO block (type 0, length >= 34 bytes).
+    if (bytesRead >= 42 && buf.toString('latin1', 0, 4) === 'fLaC' && (buf[4] & 0x7f) === 0) {
+      const channels = ((buf[20] >> 1) & 0x07) + 1;
+      if (channels >= 1 && channels <= 8) return {kind: 'channels', channels};
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Bit-exact equivalent of `ffmpeg -ar 44100 -af pan=stereo|c0=c0|c1=c0 -c:a pcm_s16le -f s16le` on mono 44.1 kHz PCM16 WAVs. */
+async function upmixMonoWav(input: string, dataStart: number, startFrame: number, frameCount: number, outPath: string) {
+  const src = await open(input, 'r');
+  let dst: FileHandle | undefined;
+  try {
+    dst = await open(outPath, 'w');
+    const chunkFrames = 65536;
+    const inBuf = new ArrayBuffer(chunkFrames * 2),
+      inBytes = Buffer.from(inBuf),
+      inSamples = new Int16Array(inBuf);
+    const outBuf = new ArrayBuffer(chunkFrames * 4),
+      outBytes = Buffer.from(outBuf),
+      outSamples = new Int16Array(outBuf);
+    let remaining = frameCount,
+      filePos = dataStart + startFrame * 2;
+    while (remaining > 0) {
+      const wantFrames = Math.min(remaining, chunkFrames),
+        wantBytes = wantFrames * 2;
+      let got = 0;
+      while (got < wantBytes) {
+        const {bytesRead} = await src.read(inBytes, got, wantBytes - got, filePos + got);
+        if (!bytesRead) throw new Error('Incomplete mono WAV read.');
+        got += bytesRead;
+      }
+      const framesRead = got >> 1;
+      for (let i = 0, j = 0; i < framesRead; i++, j += 2) {
+        const s = inSamples[i];
+        outSamples[j] = s;
+        outSamples[j + 1] = s;
+      }
+      for (let written = 0; written < framesRead * 4; ) {
+        const {bytesWritten} = await dst.write(outBytes, written, framesRead * 4 - written);
+        if (!bytesWritten) throw new Error('Incomplete PCM write.');
+        written += bytesWritten;
+      }
+      filePos += framesRead * 2;
+      remaining -= framesRead;
+    }
+  } finally {
+    await Promise.allSettled([src.close(), dst?.close()]);
+  }
+}
 /** Default podcast loudness target: −16 LUFS integrated, −1.5 dBTP true peak (LRA 11), two-pass loudnorm. */
 export const LOUDNESS_DEFAULTS = {lufs: -16, truePeak: -1.5} as const;
 const LRA = 11;
@@ -368,6 +492,9 @@ export class Renders {
   readonly quotas: Readonly<RenderQuotas>;
   private readonly hourly = new Map<string, HourlyWindow>();
   private readonly progress = new Map<string, number>();
+  private readonly decodeCache = new Map<string, DecodeCacheEntry>();
+  private readonly decodeInFlight = new Map<string, Promise<DecodeCacheEntry>>();
+  private decodeCacheBytes = 0;
   private pumping: Promise<void> | null = null;
   private stopped = false;
   constructor(
@@ -1149,6 +1276,38 @@ export class Renders {
   async stop() {
     this.stopped = true;
     await this.drain();
+    await this.clearDecodeCache();
+  }
+  private get decodeCacheDir() {
+    return join(this.dir, 'decode-cache');
+  }
+  private releaseDecodeEntry(entry: DecodeCacheEntry) {
+    entry.refs = Math.max(0, entry.refs - 1);
+    if (entry.evicted && entry.refs === 0) {
+      rm(entry.path, {force: true}).catch(() => {});
+    }
+  }
+  private async discardDecode(entry: DecodeCacheEntry) {
+    if (this.decodeCache.get(entry.key) !== entry) return;
+    this.decodeCache.delete(entry.key);
+    this.decodeCacheBytes -= entry.bytes;
+    clearTimeout(entry.expiry);
+    entry.evicted = true;
+    if (!entry.refs) await rm(entry.path, {force: true}).catch(() => {});
+  }
+  private evictDecodeCache(now: number) {
+    for (const entry of this.decodeCache.values()) {
+      if (
+        now - entry.lastUsed >= DECODE_CACHE_TTL_MS ||
+        this.decodeCache.size > DECODE_CACHE_MAX_ENTRIES ||
+        this.decodeCacheBytes > DECODE_CACHE_MAX_BYTES
+      )
+        void this.discardDecode(entry);
+    }
+  }
+  private async clearDecodeCache() {
+    // Other server instances or active readers may still be using the directory.
+    await Promise.all(Array.from(this.decodeCache.values(), entry => this.discardDecode(entry)));
   }
   private async pump() {
     while (!this.stopped) {
@@ -1228,65 +1387,251 @@ export class Renders {
   }
   /** Decodes each audible source once to 44.1 kHz stereo PCM16 (mono is duplicated at unity). */
   private async decode(payload: Payload, work: string, deadline: number) {
-    const entries = Object.entries(payload.sources),
-      decoded = new Map<string, {path: string; frames: number}>();
+    return this.decodeInputs(
+      Object.entries(payload.sources).map(([key, source]) => ({key, input: this.sourcePath(source)})),
+      work,
+      deadline,
+    );
+  }
+
+  /** Resolve the same scoped project as an export, without scheduling an export. */
+  analysisSource(input: {episodeId?: string; versionId?: string}) {
+    const r = this.resolve(renderRequest.parse({...input, format: 'wav'}));
+    return {
+      episodeId: r.episode,
+      versionId: r.version,
+      project: r.project,
+      check: (deadline: number) => this.check(deadline),
+      decode: (
+        windows: {key: string; src: string; start: number; duration: number}[],
+        work: string,
+        deadline: number,
+      ) =>
+        this.decodeAnalysisInputs(
+          windows.map(({src, ...w}) => ({...w, input: this.sourcePath(r.audio(src))})),
+          work,
+          deadline,
+        ),
+    };
+  }
+
+  private async probeChannels(input: string, header: AudioHeaderInfo | null) {
+    if (header) return header.channels;
+    const probe = await runProcess(
+      ['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels', '-of', 'csv=p=0', input],
+      {timeoutMs: 20000, failure: 'A source recording could not be read.'},
+    );
+    return Number(probe.stdout.trim());
+  }
+
+  private async decodeSingleToRaw(
+    input: string,
+    raw: string,
+    start: number | undefined,
+    duration: number | undefined,
+    header: AudioHeaderInfo | null,
+    deadline: number,
+  ) {
+    if (header?.kind === 'pcm16-wav' && header.channels === 1) {
+      const startFrame = start ? Math.round(start * RATE) : 0;
+      const avail = Math.max(0, header.totalFrames - startFrame);
+      const maxFrames = Math.ceil((duration ?? RENDER_LIMITS.seconds + 1) * RATE);
+      await upmixMonoWav(input, header.dataStart, startFrame, Math.min(avail, maxFrames), raw);
+      return;
+    }
+    // Mono is duplicated into both channels at unity, as Core Audio's converter does natively;
+    // ffmpeg's default upmix would attenuate it by 3 dB.
+    const channels = await this.probeChannels(input, header);
+    await runProcess(
+      [
+        'ffmpeg',
+        '-v',
+        'error',
+        '-nostdin',
+        '-y',
+        ...(start ? ['-ss', String(start)] : []),
+        '-i',
+        input,
+        '-t',
+        String(duration ?? RENDER_LIMITS.seconds + 1),
+        '-ar',
+        String(RATE),
+        ...(channels === 1 ? ['-af', 'pan=stereo|c0=c0|c1=c0'] : ['-ac', '2']),
+        '-c:a',
+        'pcm_s16le',
+        '-f',
+        's16le',
+        raw,
+      ],
+      {
+        timeoutMs: Math.max(1000, deadline - Date.now()),
+        failure: 'A source recording could not be decoded.',
+        timeout: 'Rendering timed out.',
+      },
+    );
+  }
+
+  /** Decodes analysis source windows with direct 44.1 kHz stereo WAV reads and a bounded, stat-validated PCM cache. */
+  private async decodeAnalysisInputs(
+    entries: {key: string; input: string; start?: number; duration?: number}[],
+    work: string,
+    deadline: number,
+  ): Promise<Map<string, DecodedAnalysisFile>> {
+    const decoded = new Map<string, DecodedAnalysisFile>();
+    const leased: (() => void)[] = [];
+    const pin = (entry: DecodeCacheEntry): DecodedAnalysisFile => {
+      entry.refs++;
+      entry.lastUsed = this.now();
+      if (!entry.evicted) {
+        clearTimeout(entry.expiry);
+        entry.expiry = setTimeout(() => void this.discardDecode(entry), DECODE_CACHE_TTL_MS);
+        entry.expiry.unref();
+      }
+      let done = false;
+      const release = () => {
+        if (done) return;
+        done = true;
+        this.releaseDecodeEntry(entry);
+      };
+      leased.push(release);
+      return {path: entry.path, frames: entry.frames, release};
+    };
     let next = 0;
     const worker = async () => {
       while (next < entries.length) {
-        const [src, source] = entries[next],
+        const {key: src, input, start = 0, duration} = entries[next],
           index = next++;
         this.check(deadline);
-        const input = this.sourcePath(source),
-          raw = join(work, `source-${index}.s16`);
-        if (!existsSync(input)) throw new Error('A source recording is missing on the service.');
-        // Mono is duplicated into both channels at unity, as Core Audio's converter does natively;
-        // ffmpeg's default upmix would attenuate it by 3 dB.
-        const probe = await runProcess(
-            [
-              'ffprobe',
-              '-v',
-              'error',
-              '-select_streams',
-              'a:0',
-              '-show_entries',
-              'stream=channels',
-              '-of',
-              'csv=p=0',
-              input,
-            ],
-            {timeoutMs: 20000, failure: 'A source recording could not be read.'},
-          ),
-          channels = Number(probe.stdout.trim());
-        await runProcess(
-          [
-            'ffmpeg',
-            '-v',
-            'error',
-            '-nostdin',
-            '-y',
-            '-i',
-            input,
-            '-t',
-            String(RENDER_LIMITS.seconds + 1),
-            '-ar',
-            String(RATE),
-            ...(channels === 1 ? ['-af', 'pan=stereo|c0=c0|c1=c0'] : ['-ac', '2']),
-            '-c:a',
-            'pcm_s16le',
-            '-f',
-            's16le',
-            raw,
-          ],
-          {
-            timeoutMs: Math.max(1000, deadline - Date.now()),
-            failure: 'A source recording could not be decoded.',
-            timeout: 'Rendering timed out.',
-          },
-        );
+        let st;
+        try {
+          st = await stat(input);
+        } catch {
+          throw new Error('A source recording is missing on the service.');
+        }
+        const header = await inspectAudioHeader(input, st.size);
+        // Fast path: 44.1 kHz stereo PCM16 WAV can be read directly with zero decode or disk copy.
+        if (header?.kind === 'pcm16-wav' && header.channels === 2) {
+          const startFrames = Math.round(start * RATE);
+          const avail = Math.max(0, header.totalFrames - startFrames);
+          const maxFrames = Math.ceil((duration ?? RENDER_LIMITS.seconds + 1) * RATE);
+          decoded.set(src, {
+            path: input,
+            frames: Math.min(avail, maxFrames),
+            byteOffset: header.dataStart + startFrames * 4,
+          });
+          continue;
+        }
+        const dur = duration ?? RENDER_LIMITS.seconds + 1;
+        const sig = `${input}\0${st.size}\0${st.mtimeMs}\0${st.ino}`;
+        const cacheKey = `${sig}\0${start}`;
+        const now = this.now();
+        this.evictDecodeCache(now);
+        const existing = this.decodeCache.get(cacheKey);
+        if (existing && !existing.evicted && existing.duration >= dur - 1e-6 && existsSync(existing.path)) {
+          // Refresh LRU position.
+          this.decodeCache.delete(cacheKey);
+          this.decodeCache.set(cacheKey, existing);
+          decoded.set(src, pin(existing));
+          continue;
+        }
+        const inflight = this.decodeInFlight.get(cacheKey);
+        if (inflight) {
+          const entry = await inflight;
+          if (!entry.evicted && entry.duration >= dur - 1e-6 && existsSync(entry.path)) {
+            decoded.set(src, pin(entry));
+            continue;
+          }
+        }
+        // Cache miss: decode into decodeCacheDir (or `work` if service is stopping).
+        const canCache = !this.stopped;
+        const raw = canCache
+          ? join(this.decodeCacheDir, `${crypto.randomUUID()}.s16`)
+          : join(work, `source-${index}.s16`);
+        if (!canCache) {
+          await this.decodeSingleToRaw(input, raw, start || undefined, duration, header, deadline);
+          decoded.set(src, {path: raw, frames: Math.floor((await stat(raw)).size / 4)});
+          continue;
+        }
+        const build = (async (): Promise<DecodeCacheEntry> => {
+          await mkdir(this.decodeCacheDir, {recursive: true, mode: 0o700});
+          try {
+            await this.decodeSingleToRaw(input, raw, start || undefined, duration, header, deadline);
+            const rawStat = await stat(raw);
+            const entry: DecodeCacheEntry = {
+              key: cacheKey,
+              duration: dur,
+              path: raw,
+              frames: Math.floor(rawStat.size / 4),
+              bytes: rawStat.size,
+              lastUsed: this.now(),
+              refs: 0,
+              evicted: false,
+            };
+            if (this.stopped || entry.bytes > DECODE_CACHE_MAX_BYTES) {
+              entry.evicted = true;
+              return entry;
+            }
+            const prev = this.decodeCache.get(cacheKey);
+            if (prev) void this.discardDecode(prev);
+            this.decodeCache.set(cacheKey, entry);
+            this.decodeCacheBytes += entry.bytes;
+            this.evictDecodeCache(entry.lastUsed);
+            return entry;
+          } catch (error) {
+            await rm(raw, {force: true}).catch(() => {});
+            throw error;
+          }
+        })();
+        this.decodeInFlight.set(cacheKey, build);
+        try {
+          const entry = await build;
+          decoded.set(src, pin(entry));
+        } finally {
+          if (this.decodeInFlight.get(cacheKey) === build) this.decodeInFlight.delete(cacheKey);
+        }
+      }
+    };
+    const workers = await Promise.allSettled(
+      Array.from({length: Math.min(DECODE_CONCURRENCY, entries.length)}, worker),
+    );
+    const failure = workers.find(w => w.status === 'rejected');
+    if (failure) {
+      for (const release of leased) release();
+      throw failure.reason;
+    }
+    return decoded;
+  }
+
+  private async decodeInputs(
+    entries: {key: string; input: string; start?: number; duration?: number}[],
+    work: string,
+    deadline: number,
+  ) {
+    const decoded = new Map<string, {path: string; frames: number}>();
+    let next = 0;
+    const worker = async () => {
+      while (next < entries.length) {
+        const {key: src, input, start, duration} = entries[next],
+          index = next++;
+        this.check(deadline);
+        const raw = join(work, `source-${index}.s16`);
+        let st;
+        try {
+          st = await stat(input);
+        } catch {
+          throw new Error('A source recording is missing on the service.');
+        }
+        const header = await inspectAudioHeader(input, st.size);
+        await this.decodeSingleToRaw(input, raw, start, duration, header, deadline);
         decoded.set(src, {path: raw, frames: Math.floor((await stat(raw)).size / 4)});
       }
     };
-    await Promise.all(Array.from({length: Math.min(DECODE_CONCURRENCY, entries.length)}, worker));
+    // Wait for peers before the caller removes the scratch directory on a failed decode.
+    const workers = await Promise.allSettled(
+      Array.from({length: Math.min(DECODE_CONCURRENCY, entries.length)}, worker),
+    );
+    const failure = workers.find(w => w.status === 'rejected');
+    if (failure) throw failure.reason;
     return decoded;
   }
   /** The master mix: a 44.1 kHz stereo PCM16 WAV written block by block (bounded memory). */
@@ -1615,6 +1960,14 @@ export class Renders {
       (this.db.query("SELECT id FROM renders WHERE status='running'").all() as {id: string}[]).map(r => r.id),
     );
     const work = await sweepStaleEntries(join(this.dir, 'work'), now - 24 * 3600 * 1000, name => !running.has(name));
+    // Recover orphaned PCM after an unclean exit. Live entries expire on their own timer.
+    this.evictDecodeCache(now);
+    const live = new Set(Array.from(this.decodeCache.values(), entry => entry.path));
+    const decoded = await sweepStaleEntries(
+      this.decodeCacheDir,
+      now - 24 * 3600 * 1000,
+      name => name.endsWith('.s16') && !live.has(join(this.decodeCacheDir, name)),
+    );
     // Artwork is only needed until its render finishes; a later request fetches it again.
     const pending = new Set(
         (
@@ -1628,8 +1981,8 @@ export class Renders {
         ? await sweepStaleEntries(join(this.dir, 'artwork'), now - 24 * 3600 * 1000, name => !pending.has(name))
         : {removed: [], bytes: 0};
     return {
-      removed: [...result.removed, ...work.removed, ...art.removed],
-      bytes: result.bytes + work.bytes + art.bytes,
+      removed: [...result.removed, ...work.removed, ...decoded.removed, ...art.removed],
+      bytes: result.bytes + work.bytes + decoded.bytes + art.bytes,
     };
   }
   /** Bytes retained by finished render files. */

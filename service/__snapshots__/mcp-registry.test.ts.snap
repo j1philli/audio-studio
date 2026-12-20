@@ -390,6 +390,626 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
   {
     "annotations": {
       "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "Check stereo loss, polarity, hum, bass pops and sustained level dips. Measure per-speaker and per-clip RMS levels, speech over music, pumping, loop seams, silence and pre-guard headroom. Optional start and end. Uses a versionId or the episodeId’s published head (otherwise generated audio). Times are episode seconds. Grouped by issue, priority 1 first. Preview recommendations before editing. Local, no export or credits. If running, repeat the call with the same version and range.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "neural": {
+          "description": "Set true for local CPU AADD checks for noise, reverb, bandwidth loss and clipping distortion. Requires a configured detector. Off by default.",
+          "type": "boolean",
+        },
+        "start": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "versionId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string",
+        },
+      },
+      "type": "object",
+    },
+    "name": "analyze_mix",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "end": {
+              "type": "number",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "findings": {
+              "items": {
+                "properties": {
+                  "check": {
+                    "enum": [
+                      "stereo",
+                      "hum",
+                      "pops",
+                      "balance",
+                      "ducking",
+                      "levels",
+                      "pauses",
+                      "pacing",
+                      "clipping",
+                      "clicks",
+                      "silence",
+                      "duplicates",
+                      "seams",
+                      "neural",
+                    ],
+                    "type": "string",
+                  },
+                  "clips": {
+                    "items": {
+                      "properties": {
+                        "clipId": {
+                          "type": "string",
+                        },
+                        "sourceSeconds": {
+                          "type": "number",
+                        },
+                      },
+                      "required": [
+                        "clipId",
+                        "sourceSeconds",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "kind": {
+                    "type": "string",
+                  },
+                  "label": {
+                    "type": "string",
+                  },
+                  "occurrences": {
+                    "type": "number",
+                  },
+                  "priority": {
+                    "maximum": 3,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "recommendation": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                      },
+                      "operation": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "gain": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "gain",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "gain",
+                            ],
+                            "type": "object",
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "hold": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "duck",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "hold",
+                            ],
+                            "type": "object",
+                          },
+                        ],
+                      },
+                    },
+                    "required": [
+                      "action",
+                    ],
+                    "type": "object",
+                  },
+                  "related": {
+                    "additionalProperties": {
+                      "type": "number",
+                    },
+                    "type": "object",
+                  },
+                  "score": {
+                    "type": "number",
+                  },
+                  "severity": {
+                    "type": "string",
+                  },
+                  "start": {
+                    "type": "number",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "start",
+                  "end",
+                  "severity",
+                  "label",
+                  "priority",
+                  "occurrences",
+                  "related",
+                  "recommendation",
+                  "clips",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "lines": {
+              "items": {
+                "properties": {
+                  "clipId": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "clipId",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "metrics": {
+              "properties": {},
+              "type": "object",
+            },
+            "neural": {
+              "properties": {
+                "computedBatches": {
+                  "type": "number",
+                },
+                "device": {
+                  "type": "string",
+                },
+                "model": {
+                  "type": "string",
+                },
+                "reusedBatches": {
+                  "type": "number",
+                },
+                "scoresSha256": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "model",
+                "device",
+                "reusedBatches",
+                "computedBatches",
+                "scoresSha256",
+              ],
+              "type": "object",
+            },
+            "next": {
+              "type": "string",
+            },
+            "pcmSha256": {
+              "type": "string",
+            },
+            "speakers": {
+              "items": {
+                "properties": {
+                  "speaker": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "speaker",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "start": {
+              "type": "number",
+            },
+            "status": {
+              "enum": [
+                "running",
+                "checked",
+              ],
+              "type": "string",
+            },
+            "truncated": {
+              "type": "boolean",
+            },
+            "versionId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+          },
+          "required": [
+            "status",
+            "episodeId",
+            "next",
+            "versionId",
+            "start",
+            "end",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "Find internal pauses, unusual estimated speaking rates and uneven dialogue levels, optionally between start and end. Uses script word counts and isolated speech energy. Includes nearby terms when word timings are cached. Cannot verify pronunciation or intent. Uses a versionId or the episodeId’s published head (otherwise generated audio). Times are episode seconds. Grouped by issue, priority 1 first. Preview recommendations before editing. Local, no export or credits. If running, repeat the call with the same version and range.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "start": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "versionId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string",
+        },
+      },
+      "type": "object",
+    },
+    "name": "analyze_speech_delivery",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "end": {
+              "type": "number",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "findings": {
+              "items": {
+                "properties": {
+                  "check": {
+                    "enum": [
+                      "stereo",
+                      "hum",
+                      "pops",
+                      "balance",
+                      "ducking",
+                      "levels",
+                      "pauses",
+                      "pacing",
+                      "clipping",
+                      "clicks",
+                      "silence",
+                      "duplicates",
+                      "seams",
+                      "neural",
+                    ],
+                    "type": "string",
+                  },
+                  "clips": {
+                    "items": {
+                      "properties": {
+                        "clipId": {
+                          "type": "string",
+                        },
+                        "sourceSeconds": {
+                          "type": "number",
+                        },
+                      },
+                      "required": [
+                        "clipId",
+                        "sourceSeconds",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "kind": {
+                    "type": "string",
+                  },
+                  "label": {
+                    "type": "string",
+                  },
+                  "occurrences": {
+                    "type": "number",
+                  },
+                  "priority": {
+                    "maximum": 3,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "recommendation": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                      },
+                      "operation": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "gain": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "gain",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "gain",
+                            ],
+                            "type": "object",
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "hold": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "duck",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "hold",
+                            ],
+                            "type": "object",
+                          },
+                        ],
+                      },
+                    },
+                    "required": [
+                      "action",
+                    ],
+                    "type": "object",
+                  },
+                  "related": {
+                    "additionalProperties": {
+                      "type": "number",
+                    },
+                    "type": "object",
+                  },
+                  "score": {
+                    "type": "number",
+                  },
+                  "severity": {
+                    "type": "string",
+                  },
+                  "start": {
+                    "type": "number",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "start",
+                  "end",
+                  "severity",
+                  "label",
+                  "priority",
+                  "occurrences",
+                  "related",
+                  "recommendation",
+                  "clips",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "lines": {
+              "items": {
+                "properties": {
+                  "clipId": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "clipId",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "metrics": {
+              "properties": {},
+              "type": "object",
+            },
+            "neural": {
+              "properties": {
+                "computedBatches": {
+                  "type": "number",
+                },
+                "device": {
+                  "type": "string",
+                },
+                "model": {
+                  "type": "string",
+                },
+                "reusedBatches": {
+                  "type": "number",
+                },
+                "scoresSha256": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "model",
+                "device",
+                "reusedBatches",
+                "computedBatches",
+                "scoresSha256",
+              ],
+              "type": "object",
+            },
+            "next": {
+              "type": "string",
+            },
+            "pcmSha256": {
+              "type": "string",
+            },
+            "speakers": {
+              "items": {
+                "properties": {
+                  "speaker": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "speaker",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "start": {
+              "type": "number",
+            },
+            "status": {
+              "enum": [
+                "running",
+                "checked",
+              ],
+              "type": "string",
+            },
+            "truncated": {
+              "type": "boolean",
+            },
+            "versionId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+          },
+          "required": [
+            "status",
+            "episodeId",
+            "next",
+            "versionId",
+            "start",
+            "end",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
     },
     "description": "Owner-only. Apply waiting edits (versions, or all of them), oldest first: each moves the head or merges cleanly over it; stops at the first overlap (stopped) and leaves the rest. expectedHead must be the current head. Persist requestKey before sending; a retry returns the first reply.",
     "inputSchema": {
@@ -550,6 +1170,342 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "changed",
             "heldCredits",
             "heldProviderMicroUSD",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "Inspect up to 300 seconds with surrounding context. Returns overlapping issues with clip IDs and source offsets. Omit checks for standard checks. Include "neural" in checks to run CPU AADD for noise, reverb, bandwidth loss and clipping distortion. Uses a versionId or the episodeId’s published head (otherwise generated audio). Times are episode seconds. Grouped by issue, priority 1 first. Preview recommendations before editing. Local, no export or credits. If running, repeat the call with the same version and range.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "enum": [
+              "stereo",
+              "hum",
+              "pops",
+              "balance",
+              "ducking",
+              "levels",
+              "pauses",
+              "pacing",
+              "clipping",
+              "clicks",
+              "silence",
+              "duplicates",
+              "seams",
+              "neural",
+            ],
+            "type": "string",
+          },
+          "maxItems": 14,
+          "minItems": 1,
+          "type": "array",
+        },
+        "end": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "start": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "versionId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "start",
+        "end",
+      ],
+      "type": "object",
+    },
+    "name": "audit_audio_range",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "end": {
+              "type": "number",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "findings": {
+              "items": {
+                "properties": {
+                  "check": {
+                    "enum": [
+                      "stereo",
+                      "hum",
+                      "pops",
+                      "balance",
+                      "ducking",
+                      "levels",
+                      "pauses",
+                      "pacing",
+                      "clipping",
+                      "clicks",
+                      "silence",
+                      "duplicates",
+                      "seams",
+                      "neural",
+                    ],
+                    "type": "string",
+                  },
+                  "clips": {
+                    "items": {
+                      "properties": {
+                        "clipId": {
+                          "type": "string",
+                        },
+                        "sourceSeconds": {
+                          "type": "number",
+                        },
+                      },
+                      "required": [
+                        "clipId",
+                        "sourceSeconds",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "kind": {
+                    "type": "string",
+                  },
+                  "label": {
+                    "type": "string",
+                  },
+                  "occurrences": {
+                    "type": "number",
+                  },
+                  "priority": {
+                    "maximum": 3,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "recommendation": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                      },
+                      "operation": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "gain": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "gain",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "gain",
+                            ],
+                            "type": "object",
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "hold": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "duck",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "hold",
+                            ],
+                            "type": "object",
+                          },
+                        ],
+                      },
+                    },
+                    "required": [
+                      "action",
+                    ],
+                    "type": "object",
+                  },
+                  "related": {
+                    "additionalProperties": {
+                      "type": "number",
+                    },
+                    "type": "object",
+                  },
+                  "score": {
+                    "type": "number",
+                  },
+                  "severity": {
+                    "type": "string",
+                  },
+                  "start": {
+                    "type": "number",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "start",
+                  "end",
+                  "severity",
+                  "label",
+                  "priority",
+                  "occurrences",
+                  "related",
+                  "recommendation",
+                  "clips",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "lines": {
+              "items": {
+                "properties": {
+                  "clipId": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "clipId",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "metrics": {
+              "properties": {},
+              "type": "object",
+            },
+            "neural": {
+              "properties": {
+                "computedBatches": {
+                  "type": "number",
+                },
+                "device": {
+                  "type": "string",
+                },
+                "model": {
+                  "type": "string",
+                },
+                "reusedBatches": {
+                  "type": "number",
+                },
+                "scoresSha256": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "model",
+                "device",
+                "reusedBatches",
+                "computedBatches",
+                "scoresSha256",
+              ],
+              "type": "object",
+            },
+            "next": {
+              "type": "string",
+            },
+            "pcmSha256": {
+              "type": "string",
+            },
+            "speakers": {
+              "items": {
+                "properties": {
+                  "speaker": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "speaker",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "start": {
+              "type": "number",
+            },
+            "status": {
+              "enum": [
+                "running",
+                "checked",
+              ],
+              "type": "string",
+            },
+            "truncated": {
+              "type": "boolean",
+            },
+            "versionId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "type": "null",
+                },
+              ],
+            },
+          },
+          "required": [
+            "status",
+            "episodeId",
+            "next",
+            "versionId",
+            "start",
+            "end",
           ],
           "type": "object",
         },
@@ -1123,6 +2079,464 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "type": "object",
     },
     "name": "choose_sync_branch",
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "Compare two versions of one episode, optionally between start and end in seconds. Returns introduced and resolved findings, meter changes and exact PCM equality before export normalization. Repeat if running.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "afterVersionId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string",
+        },
+        "beforeVersionId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string",
+        },
+        "end": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+        "neural": {
+          "description": "Set true for local CPU AADD checks for noise, reverb, bandwidth loss and clipping distortion. Requires a configured detector. Off by default.",
+          "type": "boolean",
+        },
+        "start": {
+          "maximum": 7200,
+          "minimum": 0,
+          "type": "number",
+        },
+      },
+      "required": [
+        "beforeVersionId",
+        "afterVersionId",
+      ],
+      "type": "object",
+    },
+    "name": "compare_mix_versions",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "afterVersionId": {
+              "type": "string",
+            },
+            "beforeVersionId": {
+              "type": "string",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "identicalPcm": {
+              "type": "boolean",
+            },
+            "introduced": {
+              "items": {
+                "properties": {
+                  "check": {
+                    "enum": [
+                      "stereo",
+                      "hum",
+                      "pops",
+                      "balance",
+                      "ducking",
+                      "levels",
+                      "pauses",
+                      "pacing",
+                      "clipping",
+                      "clicks",
+                      "silence",
+                      "duplicates",
+                      "seams",
+                      "neural",
+                    ],
+                    "type": "string",
+                  },
+                  "clips": {
+                    "items": {
+                      "properties": {
+                        "clipId": {
+                          "type": "string",
+                        },
+                        "sourceSeconds": {
+                          "type": "number",
+                        },
+                      },
+                      "required": [
+                        "clipId",
+                        "sourceSeconds",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "kind": {
+                    "type": "string",
+                  },
+                  "label": {
+                    "type": "string",
+                  },
+                  "occurrences": {
+                    "type": "number",
+                  },
+                  "priority": {
+                    "maximum": 3,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "recommendation": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                      },
+                      "operation": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "gain": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "gain",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "gain",
+                            ],
+                            "type": "object",
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "hold": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "duck",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "hold",
+                            ],
+                            "type": "object",
+                          },
+                        ],
+                      },
+                    },
+                    "required": [
+                      "action",
+                    ],
+                    "type": "object",
+                  },
+                  "related": {
+                    "additionalProperties": {
+                      "type": "number",
+                    },
+                    "type": "object",
+                  },
+                  "score": {
+                    "type": "number",
+                  },
+                  "severity": {
+                    "type": "string",
+                  },
+                  "start": {
+                    "type": "number",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "start",
+                  "end",
+                  "severity",
+                  "label",
+                  "priority",
+                  "occurrences",
+                  "related",
+                  "recommendation",
+                  "clips",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "neural": {
+              "additionalProperties": false,
+              "properties": {
+                "after": {
+                  "properties": {
+                    "computedBatches": {
+                      "type": "number",
+                    },
+                    "device": {
+                      "type": "string",
+                    },
+                    "model": {
+                      "type": "string",
+                    },
+                    "reusedBatches": {
+                      "type": "number",
+                    },
+                    "scoresSha256": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "model",
+                    "device",
+                    "reusedBatches",
+                    "computedBatches",
+                    "scoresSha256",
+                  ],
+                  "type": "object",
+                },
+                "before": {
+                  "properties": {
+                    "computedBatches": {
+                      "type": "number",
+                    },
+                    "device": {
+                      "type": "string",
+                    },
+                    "model": {
+                      "type": "string",
+                    },
+                    "reusedBatches": {
+                      "type": "number",
+                    },
+                    "scoresSha256": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "model",
+                    "device",
+                    "reusedBatches",
+                    "computedBatches",
+                    "scoresSha256",
+                  ],
+                  "type": "object",
+                },
+              },
+              "required": [
+                "before",
+                "after",
+              ],
+              "type": "object",
+            },
+            "next": {
+              "type": "string",
+            },
+            "resolved": {
+              "items": {
+                "properties": {
+                  "check": {
+                    "enum": [
+                      "stereo",
+                      "hum",
+                      "pops",
+                      "balance",
+                      "ducking",
+                      "levels",
+                      "pauses",
+                      "pacing",
+                      "clipping",
+                      "clicks",
+                      "silence",
+                      "duplicates",
+                      "seams",
+                      "neural",
+                    ],
+                    "type": "string",
+                  },
+                  "clips": {
+                    "items": {
+                      "properties": {
+                        "clipId": {
+                          "type": "string",
+                        },
+                        "sourceSeconds": {
+                          "type": "number",
+                        },
+                      },
+                      "required": [
+                        "clipId",
+                        "sourceSeconds",
+                      ],
+                      "type": "object",
+                    },
+                    "type": "array",
+                  },
+                  "end": {
+                    "type": "number",
+                  },
+                  "kind": {
+                    "type": "string",
+                  },
+                  "label": {
+                    "type": "string",
+                  },
+                  "occurrences": {
+                    "type": "number",
+                  },
+                  "priority": {
+                    "maximum": 3,
+                    "minimum": 1,
+                    "type": "integer",
+                  },
+                  "recommendation": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                      },
+                      "operation": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "gain": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "gain",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "gain",
+                            ],
+                            "type": "object",
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clip": {
+                                "type": "string",
+                              },
+                              "hold": {
+                                "type": "number",
+                              },
+                              "kind": {
+                                "const": "duck",
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "kind",
+                              "clip",
+                              "hold",
+                            ],
+                            "type": "object",
+                          },
+                        ],
+                      },
+                    },
+                    "required": [
+                      "action",
+                    ],
+                    "type": "object",
+                  },
+                  "related": {
+                    "additionalProperties": {
+                      "type": "number",
+                    },
+                    "type": "object",
+                  },
+                  "score": {
+                    "type": "number",
+                  },
+                  "severity": {
+                    "type": "string",
+                  },
+                  "start": {
+                    "type": "number",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "start",
+                  "end",
+                  "severity",
+                  "label",
+                  "priority",
+                  "occurrences",
+                  "related",
+                  "recommendation",
+                  "clips",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+            "status": {
+              "enum": [
+                "running",
+                "checked",
+              ],
+              "type": "string",
+            },
+            "truncated": {
+              "type": "boolean",
+            },
+          },
+          "required": [
+            "status",
+            "episodeId",
+            "next",
+            "beforeVersionId",
+            "afterVersionId",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
   },
   {
     "annotations": {
@@ -13137,10 +14551,14 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
 {
   "generate": [
     "adopt_line_take",
+    "analyze_mix",
+    "analyze_speech_delivery",
+    "audit_audio_range",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
     "check_episode_lines",
+    "compare_mix_versions",
     "create_episode_context",
     "delete_episode",
     "find_music_sources",
@@ -13197,14 +14615,18 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "add_review_note",
     "address_review_note",
     "adopt_line_take",
+    "analyze_mix",
+    "analyze_speech_delivery",
     "apply_sync_edits",
     "approve_fish_voice_operation",
     "archive_episode",
+    "audit_audio_range",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
     "check_episode_lines",
     "choose_sync_branch",
+    "compare_mix_versions",
     "create_edit_proposal",
     "create_episode_context",
     "delete_episode",
@@ -13282,9 +14704,13 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "propose": [
     "add_review_note",
     "address_review_note",
+    "analyze_mix",
+    "analyze_speech_delivery",
     "archive_episode",
+    "audit_audio_range",
     "audit_episode_audio",
     "check_episode_lines",
+    "compare_mix_versions",
     "create_edit_proposal",
     "create_episode_context",
     "find_music_sources",
@@ -13340,11 +14766,15 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "add_review_note",
     "address_review_note",
     "adopt_line_take",
+    "analyze_mix",
+    "analyze_speech_delivery",
     "archive_episode",
+    "audit_audio_range",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
     "check_episode_lines",
+    "compare_mix_versions",
     "create_edit_proposal",
     "create_episode_context",
     "delete_episode",
@@ -13412,8 +14842,12 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "unarchive_episode",
   ],
   "read": [
+    "analyze_mix",
+    "analyze_speech_delivery",
+    "audit_audio_range",
     "audit_episode_audio",
     "check_episode_lines",
+    "compare_mix_versions",
     "create_episode_context",
     "find_music_sources",
     "get_agent_activity",
@@ -13453,10 +14887,14 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   ],
   "read+generate": [
     "adopt_line_take",
+    "analyze_mix",
+    "analyze_speech_delivery",
+    "audit_audio_range",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
     "check_episode_lines",
+    "compare_mix_versions",
     "create_episode_context",
     "delete_episode",
     "find_music_sources",
@@ -13512,9 +14950,13 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "read+propose": [
     "add_review_note",
     "address_review_note",
+    "analyze_mix",
+    "analyze_speech_delivery",
     "archive_episode",
+    "audit_audio_range",
     "audit_episode_audio",
     "check_episode_lines",
+    "compare_mix_versions",
     "create_edit_proposal",
     "create_episode_context",
     "find_music_sources",
@@ -13570,11 +15012,15 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "add_review_note",
     "address_review_note",
     "adopt_line_take",
+    "analyze_mix",
+    "analyze_speech_delivery",
     "archive_episode",
+    "audit_audio_range",
     "audit_episode_audio",
     "begin_sync_audio_upload",
     "cancel_provider_task",
     "check_episode_lines",
+    "compare_mix_versions",
     "create_edit_proposal",
     "create_episode_context",
     "delete_episode",
@@ -13649,14 +15095,18 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "add_review_note": "propose",
   "address_review_note": "propose",
   "adopt_line_take": "generate",
+  "analyze_mix": "read",
+  "analyze_speech_delivery": "read",
   "apply_sync_edits": "owner",
   "approve_fish_voice_operation": "owner",
   "archive_episode": "propose",
+  "audit_audio_range": "read",
   "audit_episode_audio": "read",
   "begin_sync_audio_upload": "generate",
   "cancel_provider_task": "generate",
   "check_episode_lines": "read",
   "choose_sync_branch": "owner",
+  "compare_mix_versions": "read",
   "create_edit_proposal": "propose",
   "create_episode_context": "read",
   "delete_episode": "generate",

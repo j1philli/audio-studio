@@ -182,3 +182,84 @@ test('audit_episode_audio renders the mix, finds a duplicated stretch with its t
   expect(app.store.used()).toBe(used);
   expect(fishCalls).toBe(0);
 }, 30000);
+
+test('auditor is invariant to push chunking across click seams, dense noise, edge values, and overlapping speech regions', () => {
+  const base = babble(8, 29),
+    copy = base.subarray(Math.round(5.0 * RATE), Math.round(5.7 * RATE)),
+    x = new Float64Array(base.length + copy.length);
+  x.set(base);
+  // Place a duplicate right at the end of the buffer.
+  x.set(copy, base.length);
+  // Clicks right on and around small chunk boundaries + dense burst (>64 candidates in one block).
+  for (const frame of [4095, 4096, 4097, 8190, 8192]) x[frame] += 0.65;
+  for (let k = 0; k < 80; k++) x[Math.round((2 + k * 0.008) * RATE)] += k % 2 ? 0.55 : -0.55;
+  const pcm = stereo(x);
+  // Exact boundary values: -32768/+32767 clip, -32767/+32766 do not; -1..1 silence, ±2 do not.
+  const clipAt = Math.round(3.5 * RATE);
+  pcm[2 * clipAt] = -32768;
+  pcm[2 * (clipAt + 1)] = 32767;
+  pcm[2 * (clipAt + 2)] = -32767;
+  const silAt = Math.round(4.0 * RATE);
+  for (let i = 0; i < Math.round(0.05 * RATE); i++) {
+    pcm[2 * (silAt + i)] = (i % 3) - 1;
+    pcm[2 * (silAt + i) + 1] = 1 - (i % 3);
+  }
+  const plan = {
+    duration: x.length / RATE,
+    // Unsorted and overlapping speech regions.
+    speech: [
+      {start: 5.2, end: x.length / RATE},
+      {start: 0, end: 3},
+      {start: 4.8, end: 6.5},
+    ],
+    clips: [{id: 'c1', src: 'a', start: 0, sourceStart: 0, sourceEnd: x.length / RATE, gain: 1}],
+  };
+  const single = new AudioAuditor(plan);
+  single.push(pcm);
+  const expected = single.finish();
+
+  for (const chunkFrames of [137, 4096, 17389]) {
+    const streamed = new AudioAuditor(plan);
+    for (let i = 0; i < pcm.length; i += chunkFrames * 2)
+      streamed.push(pcm.subarray(i, Math.min(pcm.length, i + chunkFrames * 2)));
+    expect(streamed.finish()).toEqual(expected);
+  }
+  expect(expected.counts.duplicate).toBe(1);
+  expect(expected.counts.clipping).toBe(1);
+  expect(expected.counts.dropout).toBe(1);
+  expect(expected.counts.crackle).toBeGreaterThanOrEqual(1);
+});
+
+test('auditor speech-region gating and quiet-frame fast-skip stay exact across mixed silence, loops and speech', () => {
+  const intro = babble(3, 41);
+  const body = babble(6, 43);
+  const copy = body.subarray(Math.round(1.0 * RATE), Math.round(1.9 * RATE));
+  // Layout: [0..6s] looped intro (outside speech), [6..8s] digital silence, [8..15s] speech with duplicate at 9s/9.9s.
+  const total = Math.round(15 * RATE);
+  const x = new Float64Array(total);
+  x.set(intro, 0);
+  x.set(intro, intro.length);
+  x.set(body.subarray(0, Math.round(1.9 * RATE)), Math.round(8 * RATE));
+  x.set(copy, Math.round(9.9 * RATE));
+  x.set(body.subarray(Math.round(1.9 * RATE)), Math.round(10.8 * RATE));
+  const pcm = stereo(x);
+  const plan = {
+    duration: 15,
+    speech: [{start: 8, end: 15}],
+    clips: [{id: 'v', src: 'a', start: 8, sourceStart: 0, sourceEnd: 7, gain: 1}],
+  };
+  const single = new AudioAuditor(plan);
+  single.push(pcm);
+  const expected = single.finish();
+  expect(expected.counts.duplicate).toBe(1);
+  expect(expected.findings.find(f => f.kind === 'duplicate')!.start).toBeCloseTo(9, 1);
+  // Same result when fed via small prime chunks and Float32Array dialogue bus.
+  const dialogue = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) dialogue[i] = pcm[i] / 32768;
+  const streamed = new AudioAuditor(plan);
+  for (let i = 0; i < pcm.length; i += 2 * 1009) {
+    const end = Math.min(pcm.length, i + 2 * 1009);
+    streamed.push(pcm.subarray(i, end), dialogue.subarray(i, end));
+  }
+  expect(streamed.finish()).toEqual(expected);
+});
