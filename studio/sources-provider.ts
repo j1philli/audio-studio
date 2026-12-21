@@ -92,7 +92,7 @@ export const providerSources = {
     try {
       await saveProviderAvailability(storage, await api(endpoint, '/v1/providers', token, store));
       // The Fish row on Providers reads the saved connection, so a refresh after fish.audio sign-in shows it.
-      const status = await api(endpoint, '/v1/status', token, store);
+      const status = await api(endpoint, '/v1/status?jobs=0', token, store);
       const saved = await changeLibrary(storage, '', l => ({
         ...l,
         connected: status.connected === true,

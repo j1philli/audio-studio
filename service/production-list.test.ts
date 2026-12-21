@@ -145,3 +145,27 @@ test('production.list() pages by an episode cursor without gaps or repeats', asy
     t.close();
   }
 });
+
+test('repeat library reads reflect changed scripts, pricing, jobs and archives and isolate callers', async () => {
+  const t = await fixture();
+  try {
+    const {production, store} = t;
+    const find = (name: string) => production.list().find(e => e.title === 'Episode ' + name)!;
+    const draft = find('draft'),
+      generating = find('generating');
+    draft.title = 'changed by caller';
+    expect(find('draft').title).toBe('Episode draft');
+    store.rememberFishVoice(cast[0].voiceId, true);
+    expect(find('draft').reserved).toBeGreaterThan(draft.reserved);
+    store.db.query("UPDATE episodes SET data=json_set(data,'$.script',?) WHERE id=?").run('Maya: Short.', draft.id);
+    expect(find('draft').lineCount).toBe(1);
+    const job = production.episode(generating.id).lines[0].jobId;
+    store.update(job, 'failed');
+    expect(find('generating').status).toBe('failed');
+    production.archives.archive(draft.id, {owner: true});
+    expect(find('draft').archived).toBe(true);
+    expect(production.list()).toEqual(legacyList(production));
+  } finally {
+    t.close();
+  }
+});

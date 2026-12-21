@@ -20,6 +20,7 @@ import {refreshAssistantInbox} from './assistant-inbox';
 import {currentProject} from './model';
 import {serviceBase} from './service-url';
 import {errorMessage} from './reply';
+import {mapConcurrent} from './net-retry';
 export async function shareAgentContext(
   storage: Storage,
   source: string,
@@ -65,6 +66,7 @@ export async function refreshAgentInbox(
         return {project, connection: await reviewConnection(endpoint, token, store)};
       })()
     : await shareAgentContext(storage, source, endpoint, token, store, stamp);
+  const known = new Map((await readMailbox(storage, source)).entries.map(e => [e.proposal.id, e]));
   let before = Number.MAX_SAFE_INTEGER;
   while (true) {
     const page = await api(
@@ -81,16 +83,34 @@ export async function refreshAgentInbox(
       (page.next >= before && page.hasMore)
     )
       throw new Error('The service returned an invalid proposal page.');
+    const toFetch: string[] = [];
     for (const summary of page.items) {
       if (typeof summary.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(summary.id))
         throw new Error('Invalid proposal identity.');
-      const detail = await api(
-        connection.base,
-        `/v1/agent/proposals/${encodeURIComponent(summary.id)}`,
-        connection.credential,
-        store,
+      const existing = known.get(summary.id);
+      if (
+        existing &&
+        existing.service === connection.base &&
+        existing.remote === summary.status &&
+        summary.status !== 'authorized' &&
+        !existing.authorization &&
+        existing.proposal.label === summary.label &&
+        existing.proposal.explanation === summary.explanation &&
+        existing.proposal.revision === summary.revision &&
+        existing.proposal.operations.length === summary.operationCount
+      )
+        continue;
+      toFetch.push(summary.id);
+    }
+    if (toFetch.length) {
+      const details = await mapConcurrent(toFetch, 6, id =>
+        api(connection.base, `/v1/agent/proposals/${id}`, connection.credential, store),
       );
-      await changeMailbox(storage, source, box => mergeProposal(box, detail, connection.base));
+      const updated = await changeMailbox(storage, source, box =>
+        details.reduce<typeof box>((acc, detail) => mergeProposal(acc, detail, connection.base), box),
+      );
+      known.clear();
+      for (const entry of updated.entries) known.set(entry.proposal.id, entry);
     }
     if (!page.hasMore) break;
     before = page.next;

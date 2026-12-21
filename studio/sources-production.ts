@@ -45,7 +45,7 @@ import {drawPeakBins, makeProject, openDocument, peakBins, type Project} from '.
 import {nextTurn} from './turns';
 import {DEMO_SOURCE, isDemoSource} from './demo';
 import {changeCache, type Candidate} from './takes';
-import type {Sources} from './app.contract.d.ts';
+import type {Sources, Store} from './app.contract.d.ts';
 import {errorMessage, refuse} from './reply';
 /** DEV-43: an episode's archive fields (absent when it has none, as from an older service). */
 function archiveOf(e: Partial<Library['episodes'][number]> | undefined) {
@@ -57,6 +57,12 @@ function archiveOf(e: Partial<Library['episodes'][number]> | undefined) {
     heldCredits: e.heldCredits ?? null,
     heldProviderMicroUSD: e.heldProviderMicroUSD ?? null,
   };
+}
+// Servers predating the combined reply ignore the query and still serve status separately.
+async function fetchLibrary(endpoint: string, token: string, store: Store) {
+  const remote = await api(endpoint, '/v1/library?status=1', token, store);
+  const status = remote.status ?? (await api(endpoint, '/v1/status?jobs=0', token, store));
+  return {remote, status};
 }
 export const productionSources = {
   production: async (_args, _store, storage) => productionView(await readLibrary(storage)),
@@ -165,10 +171,10 @@ export const productionSources = {
   refreshProduction: async ([endpoint, token, stamp], store, storage) => {
     try {
       const seen = (await readLibrary(storage)).archiveSeq ?? 0;
-      const [remote, status, providers] = await Promise.all([
-        api(endpoint, '/v1/library', token, store),
-        api(endpoint, '/v1/status', token, store),
-        api(endpoint, '/v1/providers', token, store),
+      const [{remote, status}, providers] = await Promise.all([
+        fetchLibrary(endpoint, token, store),
+        // Only the local provider limits are used here. A Fish account read can block on its upstream.
+        api(endpoint, '/v1/providers?account=cached', token, store),
       ]);
       await saveProviderAvailability(storage, providers);
       return changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen, endpoint));
@@ -184,10 +190,7 @@ export const productionSources = {
     try {
       const before = await readLibrary(storage),
         seen = before.archiveSeq ?? 0;
-      const [remote, status] = await Promise.all([
-        api(endpoint, '/v1/library', token, store),
-        api(endpoint, '/v1/status', token, store),
-      ]);
+      const {remote, status} = await fetchLibrary(endpoint, token, store);
       const next = mergeCloudLibrary(before, remote, status, seen, endpoint);
       if (sameCloudLibrary(before, next)) return {ok: true, error: '', changed: 0};
       const changed = await changeLibrary(storage, stamp, l => mergeCloudLibrary(l, remote, status, seen, endpoint));

@@ -381,6 +381,37 @@ test('healthy current playback can repair removed-passage history and heard note
     globalThis.fetch = original;
   }
 });
+test('repair batches missing recordings and retries only the failed file', async () => {
+  const m = historySetup(true);
+  const saved = unpackDocument(JSON.parse(new TextDecoder().decode(m.files.get('app:/data/project.json'))));
+  const original = saved.states[0].project;
+  m.put('app:/data/project.json', packDocument(openDocument(original)));
+  const batches: string[][] = [];
+  const native = {
+    available: true,
+    call: () => ({}),
+    watch: () => {},
+    later: async (request: Record<string, unknown>) => {
+      if (request.op === 'verifyDownload') return {ok: true};
+      if (request.op !== 'downloadFiles') throw new Error('Unexpected native request');
+      const files = request.files as {path: string; to: string}[];
+      batches.push(files.map(f => f.path));
+      return {
+        files: files.map(f => {
+          if (batches.length === 1 && f.path.endsWith(m.a)) return {to: f.to, ok: false, kind: 'status', status: 404};
+          m.files.set(f.to, new Uint8Array([1]));
+          return {to: f.to, ok: true, bytes: 1};
+        }),
+      };
+    },
+  };
+  const repair = () => repairEpisodeMedia(m.storage, original.src, 'https://service.test', '', m.store, native);
+  await expect(repair()).rejects.toThrow('current episode recording ' + m.a.slice(0, 8));
+  expect(m.files.has('app:/data/' + m.b + '.wav')).toBe(true);
+  await repair();
+  expect(batches).toEqual([['/v1/audio/' + m.a, '/v1/audio/' + m.b], ['/v1/audio/' + m.a]]);
+});
+
 test('required recordings repair first and a history-only failure names the recording while keeping completed work', async () => {
   const m = historySetup(true),
     original = globalThis.fetch,

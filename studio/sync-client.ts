@@ -2,6 +2,7 @@ import {SYNC_ARCHIVE_BYTES, syncArchiveLimitMessage} from './sync-limits';
 /** Durable native sync requests, bounded audio transport, and immutable offline branch cache. */
 import {z} from 'zod';
 import {stableJSON, freezeArchive, yieldArchive} from './stable-json';
+import {mapConcurrent} from './net-retry';
 import {nextTurn} from './turns';
 import {syncHashAsync, cloudVersionHash, bytesHashAsync, syncJSONBytes} from './sync-hash';
 import {currentProject, type Document} from './model';
@@ -604,6 +605,59 @@ export function publishSync(
     publishOnce(storage, service, source, http, native, retain),
   );
 }
+const AUDIO_MANIFEST_BATCH = 256,
+  METADATA_CONCURRENCY = 8,
+  AUDIO_DURATION_TOLERANCE = Math.max(1 / 44100, 0.001);
+type AudioManifest = {
+  hash: string;
+  bytes: number;
+  duration: number;
+  chunks: string[];
+  ready: boolean;
+};
+/**
+ * Batched manifest lookup (`POST /v1/sync/audio/manifests`) to replace N sequential per-recording
+ * metadata or upload-check round trips. Returns null when the service predates the batch route (404/405),
+ * so callers fall back to per-recording endpoints seamlessly.
+ */
+async function fetchAudioManifests(
+  http: SyncHttp,
+  hashes: readonly string[],
+  guard?: DownloadGuard,
+): Promise<Map<string, AudioManifest> | null> {
+  const unique = [...new Set(hashes)];
+  if (!unique.length) return new Map();
+  const found = new Map<string, AudioManifest>();
+  for (let i = 0; i < unique.length; i += AUDIO_MANIFEST_BATCH) {
+    guard?.check();
+    const chunk = unique.slice(i, i + AUDIO_MANIFEST_BATCH);
+    const response = await http('/v1/sync/audio/manifests', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({hashes: chunk}),
+    });
+    if (response.status === 404 || response.status === 405) {
+      await response.text().catch(() => '');
+      return null;
+    }
+    const data = await reply(response);
+    if (!data || typeof data.items !== 'object' || data.items === null || Array.isArray(data.items)) return null;
+    for (const [key, value] of Object.entries(data.items as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const item = value as Partial<AudioManifest>;
+      if (
+        item.hash === key &&
+        typeof item.bytes === 'number' &&
+        typeof item.duration === 'number' &&
+        Number.isFinite(item.duration) &&
+        Array.isArray(item.chunks) &&
+        typeof item.ready === 'boolean'
+      )
+        found.set(key, item as AudioManifest);
+    }
+  }
+  return found;
+}
 async function publishOnce(
   storage: Storage,
   service: string,
@@ -617,16 +671,34 @@ async function publishOnce(
   if (!pending) throw new Error('Prepare a local snapshot before publishing.');
   const same = (s: SyncState) => s.pending?.requestKey === pending.requestKey;
   try {
+    // Batch the server checks. A pending publication can survive a restart, so still verify
+    // every local original against the saved hash before publishing, even on a server hit.
+    const existing =
+      pending.snapshot.media.length > 1
+        ? await fetchAudioManifests(
+            http,
+            pending.snapshot.media.map(a => a.hash),
+          )
+        : null;
     let completed = 0;
     for (const audio of pending.snapshot.media) {
       const file = await nativeCall(native, {op: 'syncHash', src: audio.src, expectedHash: audio.hash}),
-        upload = await reply(
-          await http('/v1/sync/uploads', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({hash: audio.hash, bytes: audio.bytes, duration: audio.duration, chunks: file.chunks}),
-          }),
-        );
+        known = existing?.get(audio.hash);
+      if (
+        known?.ready &&
+        known.bytes === audio.bytes &&
+        Math.abs(known.duration - audio.duration) <= AUDIO_DURATION_TOLERANCE
+      ) {
+        completed += audio.bytes;
+        continue;
+      }
+      const upload = await reply(
+        await http('/v1/sync/uploads', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({hash: audio.hash, bytes: audio.bytes, duration: audio.duration, chunks: file.chunks}),
+        }),
+      );
       if (!upload.ready) {
         for (let index = 0; index < (file.chunks as string[]).length; index++) {
           if (upload.present.includes(index)) continue;
@@ -766,10 +838,12 @@ async function downloadAudioFilesNow(
     count(bytes: number): void;
   };
   const planned: Planned[] = [],
+    seenMissing = new Set<string>(),
+    missingAudio: CloudSnapshot['media'] = [],
     later: CloudSnapshot['media'] = [];
   for (const audio of media) {
     // One recording cued twice (two paths, one hash) shares its part folder: the second waits for the first.
-    if (planned.some(p => p.audio.hash === audio.hash)) {
+    if (seenMissing.has(audio.hash)) {
       later.push(audio);
       continue;
     }
@@ -777,13 +851,39 @@ async function downloadAudioFilesNow(
       progress?.add(audio.bytes);
       continue;
     }
+    seenMissing.add(audio.hash);
+    missingAudio.push(audio);
+  }
+  const batched =
+    missingAudio.length >= 2
+      ? await fetchAudioManifests(
+          http,
+          missingAudio.map(a => a.hash),
+          guard,
+        )
+      : null;
+  const metas = new Map<string, {hash: string; bytes: number; duration: number; chunks: string[]}>();
+  const needSingle: CloudSnapshot['media'] = [];
+  for (const audio of missingAudio) {
+    const item = batched?.get(audio.hash);
+    if (item?.ready) metas.set(audio.hash, item);
+    else needSingle.push(audio);
+  }
+  if (needSingle.length) {
+    const fetched = await mapConcurrent(needSingle, METADATA_CONCURRENCY, async audio => {
+      guard?.check();
+      return [audio.hash, await reply(await http('/v1/sync/audio/' + audio.hash))] as const;
+    });
+    for (const [audioHash, meta] of fetched) metas.set(audioHash, meta);
+  }
+  for (const audio of missingAudio) {
     let counted = 0;
     const count = (bytes: number) => {
       const step = Math.max(0, Math.min(bytes, audio.bytes - counted));
       counted += step;
       progress?.add(step);
     };
-    const meta = await reply(await http('/v1/sync/audio/' + audio.hash));
+    const meta = metas.get(audio.hash)!;
     if (meta.hash !== audio.hash || meta.bytes !== audio.bytes || Math.abs(meta.duration - audio.duration) > 3 / 44100)
       throw new Error('Cloud audio metadata does not match this branch.');
     const manifest = {hash: audio.hash, bytes: audio.bytes, duration: audio.duration, chunks: meta.chunks},

@@ -166,16 +166,17 @@ export async function syncHttp(endpoint: string, token: string, store: SecretSto
           ...init,
           headers: {...Object.fromEntries(new Headers(init.headers)), Authorization: `Bearer ${connection.credential}`},
         };
-        // GETs (metadata, branches and resumable audio parts) are sent again after a dropped
-        // connection; uploads and publishes are sent once. A failure is said in a person's words.
-        const send = () => fetch(connection.base + path, request);
-        return (idempotentMethod(init.method) ? withNetworkRetry(send, () => !!init.signal?.aborted) : send()).catch(
-          (e: unknown) => {
-            if (init.signal?.aborted) throw e;
-            // Tagged so a flow can tell "no connection" from an answer (sources-sync.ts buildComparison).
-            throw Object.assign(new Error(unreachable(connection.base, e)), {unreachable: true});
-          },
-        );
+        // GETs (metadata, branches and resumable audio parts) and the read-only manifest batch lookup
+        // are sent again after a dropped connection; uploads and publishes are sent once.
+        const send = () => fetch(connection.base + path, request),
+          retryable =
+            idempotentMethod(init.method) ||
+            (path === '/v1/sync/audio/manifests' && (init.method || '').toUpperCase() === 'POST');
+        return (retryable ? withNetworkRetry(send, () => !!init.signal?.aborted) : send()).catch((e: unknown) => {
+          if (init.signal?.aborted) throw e;
+          // Tagged so a flow can tell "no connection" from an answer (sources-sync.ts buildComparison).
+          throw Object.assign(new Error(unreachable(connection.base, e)), {unreachable: true});
+        });
       },
       {direct: {base: connection.base, authorization: `Bearer ${connection.credential}`}},
     ) as SyncHttp,

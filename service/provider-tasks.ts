@@ -313,8 +313,8 @@ export class TrialJobs {
   status() {
     return {budget: this.deps.store.fishLimit(), jobs: this.deps.store.list()};
   }
-  /** Owner console summary. */
-  overview() {
+  /** The console needs job history. Native refreshes only use the connection and credit totals. */
+  overview({jobs = true} = {}) {
     const {store} = this.deps;
     const {used, reserved, charged} = store.fishUsage(),
       budget = store.fishLimit();
@@ -322,7 +322,7 @@ export class TrialJobs {
       connected: !!store.get('oauth.tokens'),
       budget,
       /** Every credit counted against the limit (reconciled charges, else reservations); kept for older consoles. */
-      reserved: store.used(),
+      reserved: used + reserved,
       /** The same split as `GET /v1/providers`: `reserved` is in flight or uncertain; `used` is settled. */
       fish: {
         limit: budget,
@@ -332,7 +332,7 @@ export class TrialJobs {
         charged,
         available: budget === null ? null : Math.max(0, budget - used - reserved),
       },
-      jobs: store.list(),
+      ...(jobs ? {jobs: store.list()} : {}),
     };
   }
   latest() {

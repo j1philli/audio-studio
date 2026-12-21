@@ -144,6 +144,22 @@ test('a status with no budget is no limit, and generation is not held back by it
 });
 
 const remoteLibrary = {shows: [], episodes: []};
+test('library pulls use one request and manual refresh skips the upstream Fish balance read', async () => {
+  for (const verb of ['pullLibrary', 'refreshProduction']) {
+    const {storage} = memory();
+    const requests = serve((_m, path) =>
+      path === '/v1/library'
+        ? {...remoteLibrary, status: {...status(9000), fish: {showAvailable: {[SHOW]: 300}}}}
+        : {revision: 1, providers: [openai]},
+    );
+    expect((await call(verb, [E, '', 's'], store, storage)).ok).toBe(true);
+    expect(requests.map(r => r.path)).toEqual(
+      verb === 'pullLibrary' ? ['/v1/library?status=1'] : ['/v1/library?status=1', '/v1/providers?account=cached'],
+    );
+    expect(await readLibrary(storage)).toMatchObject({connected: true, remaining: 7500, showAvailable: {[SHOW]: 300}});
+  }
+});
+
 test('a library pull or refresh reads no budget as no limit', async () => {
   for (const verb of ['pullLibrary', 'refreshProduction']) {
     const {storage} = memory();

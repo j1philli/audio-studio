@@ -181,10 +181,22 @@ test('real HTTP audio upload; a connection without automatic apply is refused; w
     });
     const head = (await client.callTool({name: 'create_episode_context', arguments: {episodeId: ep.id}})) as any;
     expect(head.structuredContent).toMatchObject({source: 'published-head', version: live});
+    const url = origin + '/v1/sync/audio/' + hash;
+    expect(await (await fetch(url, {headers})).json()).toMatchObject({present: [0], ready: true});
+    // The assembled blob serves downloads even after its temporary upload parts have been swept.
+    const status = app.sync.audio.status;
+    app.sync.audio.status = () => {
+      throw new Error('Unexpected upload part inventory');
+    };
+    const range = await fetch(url + '/file', {headers: {...headers, Range: 'bytes=0-43'}});
+    expect(range.status).toBe(206);
+    expect(new Uint8Array(await range.arrayBuffer())).toEqual(recording.slice(0, 44));
     const download = await fetch(origin + `/v1/sync/audio/${hash}/parts/0`, {
       headers: {Authorization: 'Bearer ' + agent.token},
     });
+    app.sync.audio.status = status;
     expect(download.status).toBe(200);
+    expect(download.headers.get('x-part-sha256')).toBe(hash);
     expect(sha(new Uint8Array(await download.arrayBuffer()))).toBe(hash);
     const denied = await fetch(origin + `/v1/sync/episodes/${ep.id}/choose`, {
       method: 'POST',

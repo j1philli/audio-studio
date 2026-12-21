@@ -207,17 +207,21 @@ export async function refreshPendingEdits(
   tidy = true,
 ) {
   const episode = source.slice(8),
-    response = await http(`/v1/sync/episodes/${episode}/pending`);
+    [response, history] = await Promise.all([
+      http(`/v1/sync/episodes/${episode}/pending`),
+      http(`/v1/sync/episodes/${episode}/live`).catch(() => null),
+    ]);
   if (response.status === 404) {
     await response.text().catch(() => '');
+    await history?.text().catch(() => '');
     return changeCache(storage, service, source, c => ({...c, supported: false, pending: null, live: null}));
   }
   // DEV-44: live history, where the service keeps it (an older service answers 404: nothing changes).
   let live: LiveHistory | null = null;
   try {
-    const r = await http(`/v1/sync/episodes/${episode}/live`);
-    if (r.status === 404) await r.text().catch(() => '');
-    else live = liveReply.parse(await answer(r));
+    if (!history) throw new Error('Live history unavailable.');
+    if (history.status === 404) await history.text().catch(() => '');
+    else live = liveReply.parse(await answer(history));
   } catch {
     live = (await readCache(storage, service, source)).live;
   }
