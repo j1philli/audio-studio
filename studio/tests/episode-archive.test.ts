@@ -245,7 +245,7 @@ test('a library refresh that began before an archive keeps the archive, not its 
   network.mock.mockImplementation(
     Object.assign(
       async (input: RequestInfo | URL) => {
-        const url = String(input);
+        const url = new URL(String(input)).pathname;
         if (url.endsWith('/v1/library')) {
           started();
           await held;

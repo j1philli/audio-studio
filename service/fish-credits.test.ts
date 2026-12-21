@@ -333,6 +333,15 @@ test('an owner-set per-show limit applies in addition to the global one; agents 
     // Other shows only see the global limit.
     const free = prepare(other.id, 'free', 'Maya: Hello.');
     expect((await app.production.generate(free.id, 1)).status).toBe('generating');
+    // The library totals capped shows together, including unused shows, holds and settled charges.
+    const idle = app.production.saveShow({name: 'Idle', cast});
+    app.store.setShowFishLimit(idle.id, 50);
+    app.store.setShowFishLimit(other.id, 10);
+    const firstJob = app.production.episode(first.id).lines[0].jobId;
+    app.store.db.query('UPDATE jobs SET charged=11 WHERE id=?').run(firstJob);
+    expect(app.store.showFishAvailable()).toEqual({[show.id]: 29, [other.id]: 0, [idle.id]: 50});
+    app.store.setShowFishLimit(other.id, null);
+    expect(app.store.showFishAvailable()).toEqual({[show.id]: 29, [idle.id]: 50});
     // Removing the limit lifts it.
     expect((await t.request(`/v1/shows/${show.id}/fish-limit`, {cap: null})).body.limit).toBeNull();
     expect((await app.production.generate(second.id, 1)).status).toBe('generating');

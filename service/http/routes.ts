@@ -1,4 +1,6 @@
 /** A small ordered route table and the request pipeline: origin check → public → authenticate → principal → owner. */
+import {promisify} from 'node:util';
+import {gzip} from 'node:zlib';
 import type {AgentPrincipal} from '../agent-tokens';
 import {Forbidden, NotFound} from '../errors';
 import {newRequestId} from '../log';
@@ -111,7 +113,7 @@ export function createHttpHandler(options: {
             log.info('Live change published by the route fallback.', {method: req.method, path: url.pathname, topic});
           }
         }
-        return response;
+        return owner ? compressSnapshot(req, url.pathname, response) : response;
       });
     } catch (error) {
       return errorResponse(error, requestId);
@@ -143,6 +145,42 @@ export function createHttpHandler(options: {
   };
 }
 
+const gzipAsync = promisify(gzip);
+const SNAPSHOT = /^\/v1\/(?:library$|status$|episodes\/|sync\/(?:episodes|versions|drafts)\/)/;
+const MANIFESTS = '/v1/sync/audio/manifests';
+
+/** Only buffered owner snapshots. Never read a stream, audio file, range, credential or MCP reply here. */
+async function compressSnapshot(req: Request, path: string, response: Response) {
+  if (!(req.method === 'GET' && SNAPSHOT.test(path)) && !(req.method === 'POST' && path === MANIFESTS)) return response;
+  if (
+    response.status !== 200 ||
+    response.headers.has('content-encoding') ||
+    !response.headers.get('content-type')?.startsWith('application/json')
+  )
+    return response;
+  response.headers.append('Vary', 'Accept-Encoding');
+  const accepts = req.headers
+    .get('accept-encoding')
+    ?.split(',')
+    .some(item => {
+      const match = /^\s*(?:x-)?gzip\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/i.exec(item);
+      return match && (match[1] === undefined || Number(match[1]) > 0);
+    });
+  if (!accepts) return response;
+  const bytes = await response.bytes();
+  const headers = new Headers(response.headers);
+  // Keep zlib off the request thread. Compression failure must not lose the original reply.
+  if (bytes.byteLength >= 1024) {
+    const encoded = await gzipAsync(bytes, {level: 1}).catch(() => null);
+    if (encoded && encoded.byteLength < bytes.byteLength) {
+      headers.set('Content-Encoding', 'gzip');
+      headers.set('Content-Length', String(encoded.byteLength));
+      return new Response(encoded, {headers});
+    }
+  }
+  return new Response(bytes, {headers});
+}
+
 /**
  * POSTs that change nothing an app shows (a prepare that only reads, a lookup of a lost reply, an agent context the
  * app itself just sent): no fallback poke, or two devices would poke each other's pulls forever.
@@ -151,7 +189,7 @@ const QUIET = [/\/prepare$/, /\/resolve$/, /^\/v1\/agent\/contexts$/, /^\/sessio
 const UUID = '([a-f0-9-]{36})';
 /** The coarse topic for an owner write that published nothing: its episode, its show, settings or the library. */
 export function fallbackTopic(path: string): string | null {
-  if (QUIET.some(q => q.test(path))) return null;
+  if (path === MANIFESTS || QUIET.some(q => q.test(path))) return null;
   const episode = new RegExp(`^/v1/(?:sync/)?episodes/${UUID}(?:/|$)`).exec(path);
   if (episode) return topics.episode(episode[1]!);
   const show = new RegExp(`^/v1/shows/${UUID}(?:/|$)`).exec(path);

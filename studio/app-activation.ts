@@ -32,7 +32,7 @@ import {
   syncStatePath,
 } from './sync-client';
 import {api, syncHttp} from './app-service';
-import {downloadRecording, recordingId} from './recording-download';
+import {downloadRecordings, recordingId} from './recording-download';
 import {readReview, reviewDocument} from './app-review';
 import {unpackDocumentForEditingAsync} from './document-codec';
 import {prepareDocumentSave} from './document-save';
@@ -165,7 +165,7 @@ export async function repairEpisodeMedia(
       } catch {
         branch = await fetchSyncBranch(storage, source, version, connection.http);
       }
-      await downloadBranchAudio(storage, branch, connection.http, native);
+      await downloadBranchAudio(storage, branch, connection.http, native, undefined, guard);
     }
   }
   const project = currentProject(snapshot),
@@ -194,13 +194,20 @@ export async function repairEpisodeMedia(
     if (token.trim()) await store.set('trial.service', token.trim());
     const credential = token.trim() || (await store.get('trial.service'));
     if (!credential) throw new Error('Pair this device in Settings first.');
-    missing.sort((a, b) => Number(b.required) - Number(a.required));
-    for (const recording of missing) {
+    // Repair the current edit before spending bandwidth on history. Within each group use the
+    // same bounded native transfers as a first open, keeping every verified file on partial failure.
+    for (const current of [true, false]) {
+      const group = missing.filter(r => r.required === current);
+      if (!group.length) continue;
+      const completed = new Set<string>();
       try {
-        await downloadRecording(storage, endpoint, credential, recording.id, recording.duration, native);
+        await downloadRecordings(storage, endpoint, credential, group, native, id => completed.add(id), guard);
       } catch (error) {
+        guard?.check();
+        const recording = group.find(r => !completed.has(r.id));
+        if (!recording) throw error;
         throw new Error(
-          `Could not repair ${recording.required ? 'current episode' : 'history'} recording ${recording.id.slice(0, 8)}. Your edits are unchanged. ${errorMessage(error)}`,
+          `Could not repair ${current ? 'current episode' : 'history'} recording ${recording.id.slice(0, 8)}. Your edits are unchanged. ${errorMessage(error)}`,
         );
       }
     }
@@ -248,9 +255,11 @@ export async function openPublishedEpisode(
       return {document, review: await readReview(storage, currentProject(document).src)};
     }),
     fingerprint = await syncFingerprintAsync(before.document, before.review),
-    branch = await fetchSyncBranch(storage, source, page.head, connection.http),
-    decoded = await decodeCloudBranch(branch),
-    ep = await api(connection.service, `/v1/sync/drafts/${source.slice(8)}`, '', store);
+    [branch, ep] = await Promise.all([
+      fetchSyncBranch(storage, source, page.head, connection.http),
+      api(connection.service, `/v1/sync/drafts/${source.slice(8)}`, '', store),
+    ]),
+    decoded = await decodeCloudBranch(branch);
   progress?.plan(branch.snapshot.media.reduce((sum, audio) => sum + audio.bytes, 0));
   await downloadBranchAudio(storage, branch, connection.http, native, progress, guard);
   progress?.preparing();

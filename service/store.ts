@@ -154,12 +154,20 @@ export class Store {
   /** Keep show budgets independent so a settings refresh can lift the global cap on a prepared draft. */
   showFishAvailable(): Record<string, number> {
     const limits = this.db.query('SELECT show,cap FROM show_fish_limits').all() as {show: string; cap: number}[];
-    return Object.fromEntries(
-      limits.map(({show, cap}) => {
-        const {used, reserved} = this.showFishUsage(show);
-        return [show, Math.max(0, cap - used - reserved)];
-      }),
-    );
+    if (!limits.length) return {};
+    // Read each episode's show once, then total all capped shows together. As in showFishUsage,
+    // every take counts, including retakes, at its settled charge or its reservation.
+    const usage = this.db
+      .query(
+        `WITH capped AS MATERIALIZED (
+           SELECT e.id, l.show FROM episodes e JOIN show_fish_limits l ON l.show=json_extract(e.data,'$.show.id')
+         )
+         SELECT c.show, SUM(COALESCE(j.charged,j.reserved)) AS total
+         FROM capped c JOIN episode_takes t ON t.episode=c.id JOIN jobs j ON j.id=t.job GROUP BY c.show`,
+      )
+      .all() as {show: string; total: number}[];
+    const spent = new Map(usage.map(row => [row.show, row.total]));
+    return Object.fromEntries(limits.map(({show, cap}) => [show, Math.max(0, cap - (spent.get(show) ?? 0))]));
   }
   /** Credits still available under the owner's Fish limit, and under `show`'s own limit when given. */
   fishRemaining(show?: string): number | null {

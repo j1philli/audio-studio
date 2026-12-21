@@ -186,31 +186,52 @@ export class AudioStore {
     const holder = (JSON.parse(claim.value) as {principal: string | null}).principal;
     return holder !== null && holder !== UNNAMED_AGENT && holder === principal;
   }
-  status(id: string) {
+  /** Downloads read the verified blob. Checking every retained upload part on each range or
+   * part request would turn an N-part download into N² synchronous filesystem checks. */
+  downloadInfo(id: string) {
     const v = this.row(id);
     if (!v) throw new Error('Audio manifest not registered.');
-    const parts = Math.ceil(v.bytes / CHUNK),
-      present = (
-        this.db
-          .query('SELECT part FROM sync_audio_parts WHERE hash=? AND generation=? ORDER BY part')
-          .all(v.hash, v.generation) as {part: number}[]
-      )
-        .map(p => p.part)
-        .filter(part => {
-          try {
-            return (
-              statSync(join(this.dir, 'parts', id, String(v.generation), String(part))).size ===
-              Math.min(CHUNK, v.bytes - part * CHUNK)
-            );
-          } catch {
-            return false;
-          }
-        });
+    return this.readyManifest(v);
+  }
+  /** Batched download/readiness check for up to 500 hashes in one SQLite query (no part scans). */
+  downloadManifests(ids: readonly string[]) {
+    const unique = [...new Set(ids.map(id => sha.parse(id)))];
+    if (!unique.length) return {} as Record<string, ReturnType<AudioStore['downloadInfo']>>;
+    const placeholders = unique.map(() => '?').join(','),
+      rows = this.db.query(`SELECT * FROM sync_audio WHERE hash IN (${placeholders})`).all(...unique) as (Omit<
+        Manifest,
+        'chunks'
+      > & {ready: number; chunks: string; generation: number})[];
+    const items: Record<string, ReturnType<AudioStore['downloadInfo']>> = {};
+    for (const v of rows) items[v.hash] = this.readyManifest(v);
+    return items;
+  }
+  private readyManifest(v: Omit<Manifest, 'chunks'> & {ready: number; chunks: string; generation: number}) {
     let ready = false;
     try {
-      ready = !!v.ready && statSync(this.path(id)).size === v.bytes;
+      ready = !!v.ready && statSync(this.path(v.hash)).size === v.bytes;
     } catch {}
-    return {...v, chunks: JSON.parse(v.chunks) as string[], parts, present, ready};
+    return {...v, chunks: JSON.parse(v.chunks) as string[], parts: Math.ceil(v.bytes / CHUNK), ready};
+  }
+  status(id: string) {
+    const v = this.downloadInfo(id);
+    const present = (
+      this.db
+        .query('SELECT part FROM sync_audio_parts WHERE hash=? AND generation=? ORDER BY part')
+        .all(v.hash, v.generation) as {part: number}[]
+    )
+      .map(p => p.part)
+      .filter(part => {
+        try {
+          return (
+            statSync(join(this.dir, 'parts', id, String(v.generation), String(part))).size ===
+            Math.min(CHUNK, v.bytes - part * CHUNK)
+          );
+        } catch {
+          return false;
+        }
+      });
+    return {...v, present};
   }
   async part(id: string, index: number, digest: string, body: Uint8Array, expectedGeneration?: number) {
     const v = this.row(id);
@@ -253,7 +274,7 @@ export class AudioStore {
     return this.status(id);
   }
   assertReady(hash: string, bytes: number, duration: number) {
-    const info = this.status(hash);
+    const info = this.downloadInfo(hash);
     if (!info.ready || info.bytes !== bytes || !durationMatches(info.duration, duration))
       throw new Error('Upload and verify every referenced recording before publishing.');
   }

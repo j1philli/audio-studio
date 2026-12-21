@@ -94,19 +94,39 @@ function batchModule(
 }
 
 /** The runtime's fetch, for metadata and the one-at-a-time path. */
-function service(media: {hash: string; bytes: number}[], files: Map<string, Uint8Array>) {
-  const parts: string[] = [];
+function service(
+  media: {hash: string; bytes: number}[],
+  files: Map<string, Uint8Array>,
+  options: {batchManifests?: boolean} = {},
+) {
+  const parts: string[] = [],
+    metaCalls: string[] = [];
+  const manifestOf = (m: {hash: string; bytes: number}) => ({
+    hash: m.hash,
+    bytes: m.bytes,
+    duration: 10,
+    parts: Math.ceil(m.bytes / PART),
+    ready: true,
+    chunks: Array.from({length: Math.ceil(m.bytes / PART)}, () => 'c'.repeat(64)),
+  });
   const http = Object.assign(
     async (path: string, init: any = {}) => {
+      if (path === '/v1/sync/audio/manifests' && init.method === 'POST') {
+        metaCalls.push(path);
+        if (options.batchManifests === false) return Response.json({error: 'Sync action not found.'}, {status: 404});
+        const {hashes} = JSON.parse(String(init.body || '{}')) as {hashes: string[]};
+        const items: Record<string, ReturnType<typeof manifestOf>> = {};
+        for (const h of hashes) {
+          const m = media.find(x => x.hash === h);
+          if (m) items[h] = manifestOf(m);
+        }
+        return Response.json({items});
+      }
       const meta = /^\/v1\/sync\/audio\/([a-f0-9]{64})$/.exec(path);
       if (meta) {
+        metaCalls.push(path);
         const m = media.find(x => x.hash === meta[1])!;
-        return Response.json({
-          hash: m.hash,
-          bytes: m.bytes,
-          duration: 10,
-          chunks: Array.from({length: Math.ceil(m.bytes / PART)}, () => 'c'.repeat(64)),
-        });
+        return Response.json(manifestOf(m));
       }
       parts.push(path);
       files.set(init.exactBodyTo, new Uint8Array(1));
@@ -114,7 +134,7 @@ function service(media: {hash: string; bytes: number}[], files: Map<string, Uint
     },
     {direct: {base: BASE, authorization: 'Bearer test-only'}},
   ) as unknown as SyncHttp;
-  return {http, parts};
+  return {http, parts, metaCalls};
 }
 
 const bed = (c: string, bytes: number, n = 1) => ({
@@ -128,11 +148,12 @@ test('parts of every recording are fetched in batches, each counted, and each re
   const m = memory(),
     media = [bed('a', 9 * PART + 10, 1), bed('b', 30 * PART, 2), bed('d', 100, 3)],
     {native, calls, assembled} = batchModule(m.files),
-    {http, parts} = service(media, m.files);
+    {http, parts, metaCalls} = service(media, m.files);
   let counted = 0;
   await downloadAudioFiles(m.storage, media, http, native, {add: b => (counted += b)});
   const batches = calls.filter(c => c.op === 'downloadFiles');
   expect(parts).toEqual([]);
+  expect(metaCalls).toEqual(['/v1/sync/audio/manifests']);
   expect(batches.map(b => b.files.length)).toEqual([32, 9]);
   expect(batches[0].authorization).toBe('Bearer test-only');
   expect(batches[0].base).toBe(BASE);
@@ -146,6 +167,18 @@ test('parts of every recording are fetched in batches, each counted, and each re
   expect(batches[0].files[9].bytes).toBe(10);
   expect(assembled).toEqual(media.map(x => x.src));
   expect(counted).toBe(media.reduce((n, x) => n + x.bytes, 0));
+});
+
+test('older services without batch audio manifests fall back to per-recording metadata fetches', async () => {
+  const m = memory(),
+    media = [bed('a', PART, 1), bed('b', PART, 2), bed('d', 100, 3)],
+    {native, assembled} = batchModule(m.files),
+    {http, parts, metaCalls} = service(media, m.files, {batchManifests: false});
+  await downloadAudioFiles(m.storage, media, http, native);
+  expect(parts).toEqual([]);
+  expect(metaCalls[0]).toBe('/v1/sync/audio/manifests');
+  expect(metaCalls.slice(1).sort()).toEqual(media.map(x => `/v1/sync/audio/${x.hash}`).sort());
+  expect(assembled).toEqual(media.map(x => x.src));
 });
 
 test('a part that fails keeps the batch’s others; the next call fetches only what is missing', async () => {
@@ -275,16 +308,17 @@ test('no batch starts once the opening was superseded', async () => {
     media = [bed('a', 40 * PART)],
     {native, calls} = batchModule(m.files),
     {http} = service(media, m.files);
-  let checks = 0;
+  // Supersede the open after the first native batch, independent of earlier metadata checks.
+  let observed = calls;
   const guard = {
     check() {
-      if (++checks > 1) throw new Error('superseded');
+      if (observed.some(c => c.op === 'downloadFiles')) throw new Error('superseded');
     },
   };
   await expect(downloadAudioFiles(m.storage, media, http, native, undefined, guard)).rejects.toThrow('superseded');
   expect(calls.filter(c => c.op === 'downloadFiles').length).toBe(1);
   const lines = batchModule(m.files);
-  checks = 0;
+  observed = lines.calls;
   await expect(
     downloadRecordings(
       m.storage,

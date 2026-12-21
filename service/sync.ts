@@ -48,6 +48,11 @@ export class CloudVersions {
   CREATE TABLE IF NOT EXISTS cloud_choices(episode TEXT NOT NULL,device TEXT NOT NULL,key TEXT NOT NULL,payload TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(episode,device,key));`);
     addAgentEditTables(db);
   }
+  /** For the owner library, which already filters deleted episodes in Production.list(). */
+  episodesWithHead() {
+    const rows = this.db.query('SELECT episode FROM cloud_heads').all() as {episode: string}[];
+    return new Set(rows.map(row => row.episode));
+  }
   head(episode: string) {
     this.assertEpisode(id.parse(episode));
     return (

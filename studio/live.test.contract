@@ -4,8 +4,9 @@ test "a failed liveFeed retries quietly and a slow hello gets only one connectio
   size 402x874
   at "/connection"
   answer fetch "https://audio.j1philli.gg/" with 200 {}
-  answer fetch "https://audio.j1philli.gg/v1/library" with 200 {"shows": [], "episodes": []}
-  answer fetch "https://audio.j1philli.gg/v1/status" with 200 {"connected":false}
+  answer fetch "https://audio.j1philli.gg/v1/library?status=1" with 200 {"shows": [], "episodes": [], "status":{"connected":false}}
+  answer fetch "https://audio.j1philli.gg/v1/status?jobs=0" with 200 {"connected":false}
+  answer fetch "https://audio.j1philli.gg/v1/providers?account=cached" with 200 {"providers": []}
   answer fetch "https://audio.j1philli.gg/v1/providers" with 200 {"providers": []}
   answer stream "https://audio.j1philli.gg/v1/events" with 200
     event {"epoch":"abc","seq":1} name "hello" id "abc:1" after 2163

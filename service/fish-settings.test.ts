@@ -71,6 +71,40 @@ function service(
   };
 }
 
+test('library refresh includes current credit totals without listing jobs or rereading each episode', async () => {
+  const t = service();
+  try {
+    const {production, store, sync} = t.app;
+    const show = production.saveShow({name: 'Signal', cast: [{name: 'Maya', voiceId: 'voice', personality: ''}]});
+    const prepare = (key: string) =>
+      production.prepare({requestKey: key, showId: show.id, title: key, script: 'Maya: Hello.'});
+    const draft = prepare('draft'),
+      published = prepare('published');
+    store.db.query('INSERT INTO cloud_heads VALUES(?,?)').run(published.id, 'a'.repeat(64));
+    store.setShowFishLimit(show.id, 100);
+    const job = store.enqueue({text: 'Welcome'}, 'welcome');
+    const {jobs, ...summary} = (await t.request('/v1/status')).body;
+    expect(jobs).toHaveLength(1);
+    expect(summary.reserved).toBe(job.reserved);
+    const legacy = (await t.request('/v1/library')).body;
+    expect(legacy).not.toHaveProperty('status');
+    expect(legacy.episodes).toMatchObject([
+      {id: published.id, status: 'ready_for_review'},
+      {id: draft.id, status: 'draft'},
+    ]);
+    store.list = () => {
+      throw new Error('Unexpected job history read');
+    };
+    sync.versions.head = () => {
+      throw new Error('Unexpected per-episode lookup');
+    };
+    expect((await t.request('/v1/status?jobs=0')).body).toEqual(summary);
+    expect((await t.request('/v1/library?status=1')).body).toEqual({...legacy, status: summary});
+  } finally {
+    await t.close();
+  }
+});
+
 test('an existing install keeps the 10,000-credit Fish limit until the owner sets one', async () => {
   const t = service();
   try {

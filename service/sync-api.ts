@@ -1423,7 +1423,8 @@ export class SyncApi {
       const media = /^\/v1\/sync\/audio\/([a-f0-9]{64})(?:\/(file)|\/parts\/(\d+))?$/.exec(path);
       if (media && ['GET', 'HEAD'].includes(req.method)) {
         if (!read) throw new Forbidden('Read scope is required.');
-        const info = this.audio.status(media[1]);
+        const info =
+          media[2] || media[3] !== undefined ? this.audio.downloadInfo(media[1]) : this.audio.status(media[1]);
         if (!info.ready)
           throw new Conflict('This cloud audio is not available yet. Restore its verified pieces or upload it again.', {
             code: 'not_ready',
@@ -1479,6 +1480,17 @@ export class SyncApi {
         return json(await this.audio.repair(repair[1]));
       }
       if (!owner) throw new Forbidden('Use your scoped MCP tools for episode sync decisions.');
+      if (path === '/v1/sync/audio/manifests' && req.method === 'POST') {
+        const input = z
+          .object({hashes: z.array(hash).min(1).max(500)})
+          .strict()
+          .parse(await readJson(req));
+        const manifests = this.audio.downloadManifests(input.hashes),
+          items: Record<string, ReturnType<AudioStore['downloadInfo']> & {url?: string}> = {};
+        for (const [id, info] of Object.entries(manifests))
+          items[id] = info.ready ? {...info, url: new URL('/v1/sync/audio/' + id + '/file', this.origin).href} : info;
+        return json({items});
+      }
       const draft = /^\/v1\/sync\/drafts\/([a-f0-9-]{36})$/.exec(path);
       if (draft && req.method === 'GET') {
         const ep = this.production.episode(uuid.parse(draft[1]));

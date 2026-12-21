@@ -48,3 +48,30 @@ export async function withNetworkRetry<T>(attempt: () => Promise<T>, stop?: () =
 /** A method that may be repeated without a second effect. */
 export const idempotentMethod = (method: string | undefined) =>
   ['GET', 'HEAD', 'OPTIONS'].includes((method || 'GET').toUpperCase());
+
+/** Read independent replies in order with at most `limit` in flight. After an error, drain the
+ * requests already started before handing the failure back to the caller. */
+export async function mapConcurrent<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let next = 0,
+    failure: {error: unknown} | undefined;
+  const workers = Array.from({length: Math.min(limit, items.length)}, async () => {
+    while (next < items.length && !failure) {
+      const index = next++;
+      try {
+        results[index] = await work(items[index]);
+      } catch (error) {
+        failure ??= {error};
+        return;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (failure) throw failure.error;
+  return results;
+}

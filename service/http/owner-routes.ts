@@ -280,9 +280,10 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
       return json({ok: true});
     }),
     // Library, shows and episodes.
-    route('owner', '*', '/v1/status', () => json(d.trial.overview())),
-    route('owner', 'GET', '/v1/library', () =>
+    route('owner', '*', '/v1/status', ({url}) => json(d.trial.overview({jobs: url.searchParams.get('jobs') !== '0'}))),
+    route('owner', 'GET', '/v1/library', ({url}) =>
       json({
+        ...(url.searchParams.get('status') === '1' ? {status: d.trial.overview({jobs: false})} : {}),
         // DEV-43: apps show archive controls only when the service says it can archive.
         archiving: true,
         // DEV-44: every edit lands on one live version per episode (GET /v1/sync/episodes/:id/live, /restore).
@@ -292,10 +293,11 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
         deleted: production.deletedIds(),
         episodes: (list => {
           // Review queue: how many of each episode's notes wait for the owner to listen (addressed).
-          const toCheck = d.noteReviews.toCheck(list.map(ep => ep.id));
+          const toCheck = d.noteReviews.toCheck(list.map(ep => ep.id)),
+            heads = d.sync.versions.episodesWithHead();
           return list.map(ep => ({
             ...ep,
-            status: d.sync.versions.head(ep.id) ? 'ready_for_review' : ep.status,
+            status: heads.has(ep.id) ? 'ready_for_review' : ep.status,
             toCheck: toCheck[ep.id] ?? 0,
           }));
         })(production.list()),

@@ -32,6 +32,7 @@ import {loopRegion, spansLoudness, type LoopChoice, type TrackEnvelope} from '..
 import {musicLevelDefaults, speechAverage, type MusicLevelDefaults} from '../studio/music-levels';
 import {LoudnessCache} from './loudness';
 import {join} from 'node:path';
+import {createHash} from 'node:crypto';
 import {
   assertFishModel,
   CUE_DUCK,
@@ -1759,6 +1760,9 @@ export class Production {
       })),
     };
   }
+  // Live generation refreshes the full list on each status change. Keep just the newest page's
+  // summaries and hashes, never scripts. The SQL still supplies current archive and hold fields.
+  private summaries = new Map<string, {key: string; value: EpisodeSummary}>();
   /**
    * Episode summaries, newest first, from one query (no per-episode or per-line lookups).
    * With no options this is every episode, as before. `before` is the last episode id of the previous page.
@@ -1805,7 +1809,32 @@ export class Production {
     }[];
     // Read in the same query (one query per page): voices whose dry-run quotes showed a PVC surcharge.
     const pvcVoices = new Set<string>(rows[0]?.pvc ? JSON.parse(rows[0].pvc) : []);
-    return rows.map(row => {
+    const next: typeof this.summaries = new Map();
+    const summaries = rows.map((row, index) => {
+      const archive = {
+        archived: row.archived !== null,
+        archivedAt: row.archived,
+        archivedBy: row.archivedBy,
+        heldCredits: row.held,
+        heldProviderMicroUSD: row.heldProvider,
+      };
+      // The stored episode covers script, cast, wrapper and pronunciations. Line status and
+      // voice pricing can change independently, even when the episode revision stays put.
+      const key =
+        index < 1000 && !before
+          ? createHash('sha256')
+              .update(row.data)
+              .update('\0')
+              .update(row.lines)
+              .update('\0')
+              .update(row.pvc ?? '')
+              .digest('hex')
+          : undefined;
+      const cached = this.summaries.get(row.id);
+      if (cached && cached.key === key) {
+        next.set(row.id, cached);
+        return {...cached.value, ...archive};
+      }
       const e = JSON.parse(row.data) as Episode,
         jobs = JSON.parse(row.lines) as [string, string | null][];
       const plan = planScript(e.script, e.show.cast, {
@@ -1830,7 +1859,7 @@ export class Production {
                 : unqueued && plan.lines.every(l => !statusOf.has(l.id) || statusOf.get(l.id) === 'succeeded')
                   ? 'partial'
                   : 'generating';
-      return {
+      const value = {
         id: row.id,
         title: e.title,
         showId: e.show.id,
@@ -1840,15 +1869,13 @@ export class Production {
         completed: statuses.filter(s => s === 'succeeded').length,
         reserved: plan.reserved,
         created: e.created,
-        archived: row.archived !== null,
-        archivedAt: row.archived,
-        archivedBy: row.archivedBy,
-        // Archived only (null otherwise): Fish credits still held by lines awaiting review, and provider
-        // micro-dollars still held, so a hold stays visible.
-        heldCredits: row.held,
-        heldProviderMicroUSD: row.heldProvider,
+        ...archive,
       };
+      if (key) next.set(row.id, {key, value: {...value}});
+      return value;
     });
+    if (!before && limit === undefined && archived === 'include') this.summaries = next;
+    return summaries;
   }
   /**
    * Generates a prepared draft. `reuseTakes` (default true): a Fish line whose exact arguments match a
