@@ -1745,7 +1745,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         feedback: z
           .array(z.unknown())
           .describe(
-            'Owner notes include kind (fix or keep), state (open, addressed, fixed or reopened), lineId and empty (a bare tap). Withdrawn notes have deleted true.',
+            'Review notes include author (owner or agent), authorLabel, kind (fix or keep), state (open, addressed, fixed or reopened), lineId and empty (a bare tap). Withdrawn notes have deleted true.',
           ),
         feedbackCounts: out({total: z.number().int(), commented: z.number().int(), empty: z.number().int()}).describe(
           'Feedback notes not deleted: all, with a comment, and without one.',
@@ -2238,7 +2238,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         ...(v.versionId === undefined ? [] : [{version: v.versionId}]),
       ],
       description:
-        'Add a review note to an episode (episodeId) or to the episode of a cloud version (versionId): a moment or range in seconds, kind fix|keep|note, and a comment, optionally tied to a line. It changes no audio. The owner sees it in the episode’s Review section, labelled with this connection’s name. Pass requestKey to make a retry safe.',
+        'Add a review note to an episode (episodeId) or to the episode of a cloud version (versionId): a moment or range in seconds, kind fix|keep|note, and a comment, optionally tied to a line. It changes no audio. By default it is a labelled comment in Review. For a suggestion BEFORE making any change use kind fix and requestReview: true. This queues it To check (addressed). Wait for list_review_notes to show reopened (Needs work) before changing audio. Fixed means no change needed. Pass requestKey to make a retry safe.',
       annotations: idempotent,
       input: z
         .object({
@@ -2249,6 +2249,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           at: z.number().min(0).max(7200).describe('Seconds into the episode.'),
           end: z.number().min(0).max(7200).optional().describe('End of a range, in seconds (default: at).'),
           kind: z.enum(['fix', 'keep', 'note']),
+          requestReview: z.boolean().optional().describe('Queue a fix suggestion for an owner verdict. Default false.'),
           comment: z.string().min(1).max(4000),
           lineId: z.string().max(40).optional(),
           requestKey: z.string().min(1).max(160).optional(),
@@ -2256,6 +2257,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         .strict(),
       output: out({
         id: id(),
+        entityId: id().optional(),
         episodeId: id(),
         versionId: z.string().nullable(),
         at: z.number(),
@@ -2269,6 +2271,43 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
       }),
       handler: (v, c) =>
         d.reviewNotes.add(v, c.owner || !c.principal ? {owner: true} : {owner: false, principal: c.principal}),
+    }),
+    defineTool({
+      name: 'promote_review_notes',
+      access: 'propose',
+      archived: 'allowed',
+      scope: v => ({episode: v.episodeId}),
+      description:
+        'Explicitly move selected undismissed agent fix or note comments into To check as fix suggestions. Requires read and propose. Pass 1–50 comment UUIDs or unique 8-hex prefixes. Preview by default. With dryRun: false promotes the entire selection atomically, preserving IDs and authors. Repeating never resets verdicts. Changes no audio.',
+      annotations: idempotent,
+      input: z
+        .object({
+          episodeId: z.string().uuid(),
+          noteIds: z
+            .array(z.string().regex(/^(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i))
+            .min(1)
+            .max(50),
+          dryRun: z.boolean().default(true),
+        })
+        .strict(),
+      output: out({
+        episodeId: id(),
+        dryRun: z.boolean(),
+        notes: z.array(
+          out({
+            entityId: id(),
+            authorLabel: z.string(),
+            at: z.number(),
+            comment: z.string(),
+            status: z.enum(['wouldPromote', 'promoted', 'alreadyQueued']),
+          }),
+        ),
+      }),
+      handler: (v, c) => {
+        if (!c.owner && !c.principal?.scopes.includes('read'))
+          throw new Forbidden('Previewing or promoting comments also requires read scope.');
+        return d.reviewNotes.promote(v, reviewActor(c));
+      },
     }),
     ...reviewQueueTools(d),
     defineTool({
@@ -2356,11 +2395,12 @@ function reviewQueueTools(d: ServiceToolDeps) {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'List all owner review notes in script order. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Agent comments from add_review_note are separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (waiting for the owner to listen), fixed (verified) and reopened (needs another pass, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use line or lineId and states to narrow the list. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.',
+        'List all review notes in script order, including queued agent suggestions. Each has author (owner or agent) and authorLabel independent of the latest verdict. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Unqueued comments from add_review_note remain separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (To check, including suggestions before changes), fixed (verified or no change needed) and reopened (Needs work, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use author, line or lineId and states to narrow the list. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.',
       annotations: readOnly,
       input: z
         .object({
           episodeId: uuid(),
+          author: z.enum(['owner', 'agent']).optional().describe('Limit notes and counts to one author type.'),
           line: z.number().int().min(1).optional().describe('Only notes on this script line (L6 → 6).'),
           lineId: z.string().regex(/^\d+$/).optional().describe('The same as line, as a line id string ("6").'),
           states: z
@@ -2389,6 +2429,8 @@ function reviewQueueTools(d: ServiceToolDeps) {
         notes: z.array(
           out({
             entityId: z.string(),
+            author: z.enum(['owner', 'agent']),
+            authorLabel: z.string(),
             readOnly: z.boolean().optional(),
             kind: z.enum(['fix', 'keep']),
             comment: z.string(),
@@ -2418,6 +2460,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
           line: v.line,
           lineId: v.lineId,
           states: v.states,
+          author: v.author,
           includeDeleted: v.includeDeleted,
           includePraise: v.includePraise,
         }),
@@ -2428,7 +2471,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
       archived: 'allowed',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Link takes or edits you made to one of the owner’s notes (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A withdrawn note is refused (note_deleted). A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).',
+        'Link takes or edits you made to a review note (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A withdrawn note is refused (note_deleted). A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).',
       annotations: idempotent,
       input: z
         .object({
@@ -2447,7 +2490,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
       archived: 'allowed',
       scope: v => ({episode: v.episodeId}),
       description:
-        'Mark the owner’s notes addressed after you changed what they asked about, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. Works from any state: addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, praise (kind keep), or changed since its expectedSeqs, nothing changes (codes note_not_found, note_deleted, praise_note, note_review_changed with the current seq, state and ownerReply). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).',
+        'Mark review notes addressed after making the requested changes, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. For an initial suggestion, first wait for Needs work (reopened), otherwise suggestion_needs_verdict. For other notes, addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, praise (kind keep), or changed since its expectedSeqs, nothing changes (codes note_not_found, note_deleted, praise_note, note_review_changed with the current seq, state and ownerReply). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).',
       annotations: idempotent,
       input: z
         .object({

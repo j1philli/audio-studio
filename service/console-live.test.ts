@@ -65,14 +65,21 @@ test('the console opens one change feed after sign-in and re-reads on library, p
   await wait(10);
   expect(feeds.map(f => f.url)).toEqual(['/v1/events']);
   const libraryReads = () => reads.filter(p => p === '/v1/library').length;
-  const before = libraryReads();
+  const jobReads = () => reads.filter(p => p === '/v1/status').length;
   const change = (...topics: string[]) =>
     feeds[0]!.on.get('change')!({data: JSON.stringify({seq: 1, changes: topics.map(topic => ({topic}))})});
 
-  // Notes and listening are the apps' business, not the console's.
-  change('episode:e1/notes', 'episode:e1/listening');
+  // Listening is the apps' business, not the console's. Notes change the review counts, not the job list.
+  const first = libraryReads(),
+    firstJobs = jobReads();
+  change('episode:e1/listening');
   await wait(350);
-  expect(libraryReads()).toBe(before);
+  expect(libraryReads()).toBe(first);
+  change('episode:e1/notes');
+  await wait(350);
+  expect(libraryReads()).toBe(first + 1);
+  expect(jobReads()).toBe(firstJobs);
+  const before = libraryReads();
 
   // A burst of production changes is one read, a moment later. The Fish settings form, which may hold an unsaved
   // choice, is not read again.
@@ -84,14 +91,13 @@ test('the console opens one change feed after sign-in and re-reads on library, p
   expect(libraryReads()).toBe(before + 1);
   expect(fishReads()).toBe(fishBefore);
   // A standalone Fish job finishing updates the job list.
-  const statusReads = () => reads.filter(p => p === '/v1/status').length,
-    statusBefore = statusReads();
+  const statusBefore = jobReads();
   change('jobs');
   await wait(350);
-  expect(statusReads()).toBe(statusBefore + 1);
+  expect(jobReads()).toBe(statusBefore + 1);
   change('settings');
   await wait(350);
-  expect(statusReads()).toBe(statusBefore + 2);
+  expect(jobReads()).toBe(statusBefore + 2);
   expect(fishReads()).toBe(fishBefore);
   // Reading again opens no second feed.
   expect(feeds.length).toBe(1);

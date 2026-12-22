@@ -10,6 +10,7 @@
  */
 import type {Agents} from './agents';
 import type {Fish} from './fish';
+import type {ReviewNotes} from './review-notes';
 import type {NoteReviews} from './note-reviews';
 import type {Pairing} from './pairing';
 import {topics} from './live';
@@ -29,6 +30,7 @@ export function liveHooks(d: {
   fish: Fish;
   pairing: Pairing;
   noteReviews: NoteReviews;
+  reviewNotes: ReviewNotes;
 }) {
   const live = d.store.live;
   const after = (target: object, name: string, topicsFor: Topics) => {
@@ -89,6 +91,11 @@ export function liveHooks(d: {
   const reviewEpisode = ([raw]: any[]) => [
     raw && typeof raw === 'object' && typeof raw.episodeId === 'string' && topics.notes(raw.episodeId),
   ];
+  // Announce only after the outer add or promotion commits. A refused batch, preview or replay is silent.
+  after(d.reviewNotes, 'add', (_, result) => [result.entityId && !result.replayed && topics.notes(result.episodeId)]);
+  after(d.reviewNotes, 'promote', (_, result) => [
+    result.notes.some((n: {status: string}) => n.status === 'promoted') && topics.notes(result.episodeId),
+  ]);
   after(d.noteReviews, 'link', reviewEpisode);
   after(d.noteReviews, 'address', reviewEpisode);
   after(d.noteReviews, 'verdict', reviewEpisode);

@@ -6,7 +6,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Add a review note to an episode (episodeId) or to the episode of a cloud version (versionId): a moment or range in seconds, kind fix|keep|note, and a comment, optionally tied to a line. It changes no audio. The owner sees it in the episode’s Review section, labelled with this connection’s name. Pass requestKey to make a retry safe.",
+    "description": "Add a review note to an episode (episodeId) or to the episode of a cloud version (versionId): a moment or range in seconds, kind fix|keep|note, and a comment, optionally tied to a line. It changes no audio. By default it is a labelled comment in Review. For a suggestion BEFORE making any change use kind fix and requestReview: true. This queues it To check (addressed). Wait for list_review_notes to show reopened (Needs work) before changing audio. Fixed means no change needed. Pass requestKey to make a retry safe.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -48,6 +48,10 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           "minLength": 1,
           "type": "string",
         },
+        "requestReview": {
+          "description": "Queue a fix suggestion for an owner verdict. Default false.",
+          "type": "boolean",
+        },
         "versionId": {
           "description": "A cloud version id (list_sync_versions); the note goes to its episode.",
           "pattern": "^[a-f0-9]{64}$",
@@ -77,6 +81,9 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             },
             "end": {
               "type": "number",
+            },
+            "entityId": {
+              "type": "string",
             },
             "episodeId": {
               "type": "string",
@@ -157,7 +164,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Mark the owner’s notes addressed after you changed what they asked about, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. Works from any state: addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, praise (kind keep), or changed since its expectedSeqs, nothing changes (codes note_not_found, note_deleted, praise_note, note_review_changed with the current seq, state and ownerReply). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).",
+    "description": "Mark review notes addressed after making the requested changes, so each shows up in the owner’s review queue (To check) to listen and mark Fixed or Needs review again. Pass entityIds (from list_review_notes; one change may address several notes), a short summary the owner reads beside the note (what you did, e.g. “Retook L6 slower and adopted it”), and links to the takes (takeId) and edits (versionId: the liveVersion your change returned) that address it. For an initial suggestion, first wait for Needs work (reopened), otherwise suggestion_needs_verdict. For other notes, addressing a fixed or reopened note puts it back in the queue. All or nothing: if any note is unknown, withdrawn, praise (kind keep), or changed since its expectedSeqs, nothing changes (codes note_not_found, note_deleted, praise_note, note_review_changed with the current seq, state and ownerReply). Repeating the same summary with no new links answers changed false. Each note’s change is logged in get_agent_activity (review_note_addressed). Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned; reusing it for different content is refused with request_key_reused).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3658,7 +3665,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               "type": "object",
             },
             "feedback": {
-              "description": "Owner notes include kind (fix or keep), state (open, addressed, fixed or reopened), lineId and empty (a bare tap). Withdrawn notes have deleted true.",
+              "description": "Review notes include author (owner or agent), authorLabel, kind (fix or keep), state (open, addressed, fixed or reopened), lineId and empty (a bare tap). Withdrawn notes have deleted true.",
               "items": {},
               "type": "array",
             },
@@ -6290,7 +6297,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "Read one immutable cloud branch as an ordinary timeline: project (masterGainDb: the master gain, 0 = none), clips with their audio assets, and both fix and keep review notes saved in this version. Use list_review_notes for all owner notes and their current review state. A clip’s stored mix.automation is on its mix.clock: subtract mix.clock.offset for times from the clip’s start (what automation operations take). Clips and notes are paged together (limit each); follow nextCursor until null. Each note has lineId (the clip it was marked on) and empty (no comment: a bare Fix or Praise tap). counts {total, commented, empty} (notes not deleted) and emptyClusters [{lineId, at, end, count, ids}] (two or more empty notes on one line, each within 3 s of the one before: often “something’s off here”) cover the whole branch on every page. commentedOnly: true pages only the notes with a comment (noteCount counts those); the cursor keeps it. Asset url/fileURL need your bearer credential. Use the returned context as contextId for proposals or provider work. markers lists the version’s ad breaks, chapters and gaps ({id, kind, at, label}); adSpacing {adPolicy, adSegments, warnings} measures ad-break spacing on this version, each warning’s suggestion carrying the ready-to-send propose_sync_edits operation (moving a break is the owner’s call). Deprecated side effect: if this branch has no context yet, reading records one; call create_episode_context with the version instead. Deprecated but still accepted: \`clipOffset\`/\`noteOffset\` → use \`cursor\`.",
+    "description": "Read one immutable cloud branch as an ordinary timeline: project (masterGainDb: the master gain, 0 = none), clips with their audio assets, and both fix and keep review notes saved in this version. Use list_review_notes for all shared notes, their authors and current review state. A clip’s stored mix.automation is on its mix.clock: subtract mix.clock.offset for times from the clip’s start (what automation operations take). Clips and notes are paged together (limit each); follow nextCursor until null. Each note has lineId (the clip it was marked on) and empty (no comment: a bare Fix or Praise tap). counts {total, commented, empty} (notes not deleted) and emptyClusters [{lineId, at, end, count, ids}] (two or more empty notes on one line, each within 3 s of the one before: often “something’s off here”) cover the whole branch on every page. commentedOnly: true pages only the notes with a comment (noteCount counts those); the cursor keeps it. Asset url/fileURL need your bearer credential. Use the returned context as contextId for proposals or provider work. markers lists the version’s ad breaks, chapters and gaps ({id, kind, at, label}); adSpacing {adPolicy, adSegments, warnings} measures ad-break spacing on this version, each warning’s suggestion carrying the ready-to-send propose_sync_edits operation (moving a break is the owner’s call). Deprecated side effect: if this branch has no context yet, reading records one; call create_episode_context with the version instead. Deprecated but still accepted: \`clipOffset\`/\`noteOffset\` → use \`cursor\`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6930,7 +6937,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Link takes or edits you made to one of the owner’s notes (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A withdrawn note is refused (note_deleted). A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).",
+    "description": "Link takes or edits you made to a review note (entityId from list_review_notes) without changing its state: work in progress, e.g. a retake still generating. A withdrawn note is refused (note_deleted). A take is checked to belong to the episode; an edit is a cloud version of it. Linking the same change again does nothing (linksAdded 0). When the change is ready for the owner to hear, call address_review_note. Changes no audio and spends nothing. Persist requestKey before calling and reuse it after a lost reply (the first reply is returned).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8981,10 +8988,18 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "List all owner review notes in script order. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Agent comments from add_review_note are separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (waiting for the owner to listen), fixed (verified) and reopened (needs another pass, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use line or lineId and states to narrow the list. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.",
+    "description": "List all review notes in script order, including queued agent suggestions. Each has author (owner or agent) and authorLabel independent of the latest verdict. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Unqueued comments from add_review_note remain separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (To check, including suggestions before changes), fixed (verified or no change needed) and reopened (Needs work, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use author, line or lineId and states to narrow the list. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "author": {
+          "description": "Limit notes and counts to one author type.",
+          "enum": [
+            "owner",
+            "agent",
+          ],
+          "type": "string",
+        },
         "episodeId": {
           "format": "uuid",
           "type": "string",
@@ -9099,6 +9114,16 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 "properties": {
                   "at": {
                     "type": "number",
+                  },
+                  "author": {
+                    "enum": [
+                      "owner",
+                      "agent",
+                    ],
+                    "type": "string",
+                  },
+                  "authorLabel": {
+                    "type": "string",
                   },
                   "clipIds": {
                     "items": {
@@ -9229,6 +9254,8 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                 },
                 "required": [
                   "entityId",
+                  "author",
+                  "authorLabel",
                   "kind",
                   "comment",
                   "empty",
@@ -10603,6 +10630,111 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
       "type": "object",
     },
     "name": "prepare_sync_episode",
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+    },
+    "description": "Explicitly move selected undismissed agent fix or note comments into To check as fix suggestions. Requires read and propose. Pass 1–50 comment UUIDs or unique 8-hex prefixes. Preview by default. With dryRun: false promotes the entire selection atomically, preserving IDs and authors. Repeating never resets verdicts. Changes no audio.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "dryRun": {
+          "default": true,
+          "type": "boolean",
+        },
+        "episodeId": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "noteIds": {
+          "items": {
+            "pattern": "^(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "type": "string",
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array",
+        },
+      },
+      "required": [
+        "episodeId",
+        "noteIds",
+      ],
+      "type": "object",
+    },
+    "name": "promote_review_notes",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "properties": {
+            "dryRun": {
+              "type": "boolean",
+            },
+            "episodeId": {
+              "type": "string",
+            },
+            "notes": {
+              "items": {
+                "properties": {
+                  "at": {
+                    "type": "number",
+                  },
+                  "authorLabel": {
+                    "type": "string",
+                  },
+                  "comment": {
+                    "type": "string",
+                  },
+                  "entityId": {
+                    "type": "string",
+                  },
+                  "status": {
+                    "enum": [
+                      "wouldPromote",
+                      "promoted",
+                      "alreadyQueued",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "entityId",
+                  "authorLabel",
+                  "at",
+                  "comment",
+                  "status",
+                ],
+                "type": "object",
+              },
+              "type": "array",
+            },
+          },
+          "required": [
+            "episodeId",
+            "dryRun",
+            "notes",
+          ],
+          "type": "object",
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string",
+            },
+            "error": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "error",
+            "code",
+          ],
+          "type": "object",
+        },
+      ],
+      "type": "object",
+    },
   },
   {
     "annotations": {
@@ -14676,6 +14808,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "prepare_episode",
     "prepare_fish_voice_reference",
     "prepare_sync_episode",
+    "promote_review_notes",
     "propose_fish_voice_operation",
     "propose_sync_edits",
     "publish_sync_archive",
@@ -14749,6 +14882,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "match_music_levels",
     "prepare_episode",
     "prepare_sync_episode",
+    "promote_review_notes",
     "propose_fish_voice_operation",
     "propose_sync_edits",
     "quote_episode",
@@ -14819,6 +14953,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "prepare_episode",
     "prepare_fish_voice_reference",
     "prepare_sync_episode",
+    "promote_review_notes",
     "propose_fish_voice_operation",
     "propose_sync_edits",
     "queue_provider_task",
@@ -14995,6 +15130,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "match_music_levels",
     "prepare_episode",
     "prepare_sync_episode",
+    "promote_review_notes",
     "propose_fish_voice_operation",
     "propose_sync_edits",
     "quote_episode",
@@ -15065,6 +15201,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
     "prepare_episode",
     "prepare_fish_voice_reference",
     "prepare_sync_episode",
+    "promote_review_notes",
     "propose_fish_voice_operation",
     "propose_sync_edits",
     "queue_provider_task",
@@ -15156,6 +15293,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: t
   "prepare_episode": "propose",
   "prepare_fish_voice_reference": "generate",
   "prepare_sync_episode": "propose",
+  "promote_review_notes": "propose",
   "propose_fish_voice_operation": "propose",
   "propose_sync_edits": "propose",
   "publish_sync_archive": "owner",
@@ -15202,6 +15340,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: a
   "prepare_episode": "refused",
   "prepare_fish_voice_reference": "none",
   "prepare_sync_episode": "refused",
+  "promote_review_notes": "allowed",
   "propose_fish_voice_operation": "none",
   "propose_sync_edits": "refused",
   "queue_provider_task": "refused",

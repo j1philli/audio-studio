@@ -277,6 +277,11 @@ async function setup() {
   };
   const review = emptyReview();
   review.markers.push({id: 'n1', entityId: crypto.randomUUID(), at: 2, end: 3, kind: 'fix', comment: 'Too fast\there'});
+  const suggestion = app.reviewNotes.add(
+    {episodeId: ep.id, at: 3.5, kind: 'fix', comment: 'Shorten?', requestReview: true},
+    {owner: false, principal: {id: 'bot', label: 'Pod Bot'}},
+  );
+  review.markers.push({id: 'n2', entityId: suggestion.id, at: 3.5, end: 3.5, kind: 'fix', comment: 'Shorten?'});
   const published = app.sync.publish(
     {
       episode: ep.id,
@@ -288,6 +293,19 @@ async function setup() {
     true,
   );
   expect(published.published).toBe(true);
+  const after = app.reviewNotes.add(
+    {episodeId: ep.id, at: 6, kind: 'fix', comment: 'Later note'},
+    {owner: false, principal: {id: 'bot', label: 'Pod Bot'}},
+  );
+  app.reviewNotes.promote(
+    {episodeId: ep.id, noteIds: [after.id], dryRun: false},
+    {kind: 'agent', id: 'bot', label: 'Pod Bot'},
+  );
+  app.production.feedback(ep.id, {
+    clientId: 'phone',
+    revision: 0,
+    notes: [{id: '8', entityId: after.id, at: 6, end: 6, kind: 'fix', comment: 'Updated note', version: 2}],
+  });
   app.reviewNotes.add({episodeId: ep.id, at: 9, kind: 'note', comment: 'Nice reply'}, {owner: true});
   // The local line check's recognizer heard Maya's take (seconds into the take): one word missed,
   // one misspelled. Captions take their times from these words.
@@ -413,6 +431,8 @@ test(
       '0.000000\t8.000000\tChapter: Intro',
       '1.000000\t7.000000\tMaya: Welcome to Signal and Sound. Today…',
       '2.000000\t3.000000\tNote (fix): Too fast here',
+      '3.500000\t3.500000\tNote (fix): Shorten?',
+      '6.000000\t6.000000\tNote (fix): Updated note',
       '7.000000\t8.000000\tGap 1 s',
       '7.500000\t7.500000\tAd break: Mid-roll',
       '8.000000\t10.000000\tEli: Thanks, Maya.',
@@ -429,7 +449,7 @@ test(
       youtubeChapters: '0:00 Intro\n0:08 Reply',
     });
     expect(markers.lines[0].text).toBe(captionText(LONG));
-    expect(markers.notes.map((n: {from: string}) => n.from)).toEqual(['Owner', 'Owner']);
+    expect(markers.notes.map((n: {from: string}) => n.from)).toEqual(['Owner', 'Pod Bot', 'Pod Bot', 'Owner']);
     // Without reviewNotes, notes stay out (and the request is a separate render).
     const plain = await render({format: 'mp3', labels: true});
     expect(plain.renderId).not.toBe(view.renderId);

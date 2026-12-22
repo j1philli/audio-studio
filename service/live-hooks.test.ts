@@ -61,6 +61,21 @@ test('notes and the listening place announce their episode topics', () => {
     notes: [{id: '1', at: 0, end: 1, kind: 'fix', comment: 'Louder', version: 1}],
   });
   expect(announced()).toEqual([`episode:${ep.id}/notes`]);
+  const request = {episodeId: ep.id, at: 1, kind: 'fix', comment: 'Trim?', requestReview: true, requestKey: 'retry'};
+  const author = {owner: false as const, principal: {id: 'a', label: 'Agent'}};
+  app.reviewNotes.add(request, author);
+  expect(announced()).toEqual([`episode:${ep.id}/notes`]);
+  app.reviewNotes.add(request, author);
+  const comment = app.reviewNotes.add({...request, requestKey: 'ordinary', requestReview: false}, author);
+  const selection = {episodeId: ep.id, noteIds: [comment.id]},
+    actor = {kind: 'agent' as const, ...author.principal};
+  app.reviewNotes.promote({...selection, dryRun: true}, actor);
+  expect(() =>
+    app.reviewNotes.promote({...selection, noteIds: [comment.id, crypto.randomUUID()], dryRun: false}, actor),
+  ).toThrow();
+  expect(announced()).toEqual([]);
+  app.reviewNotes.promote({...selection, dryRun: false}, actor);
+  expect(announced()).toEqual([`episode:${ep.id}/notes`]);
   app.production.setListening(ep.id, {
     clientId: 'mac',
     at: 12,
@@ -172,6 +187,7 @@ test('a renamed hooked method fails at start rather than going quiet', async () 
       fish: app.fish,
       pairing: app.pairing,
       noteReviews: app.noteReviews,
+      reviewNotes: app.reviewNotes,
     }),
   ).toThrow('setListening is not a method');
 });
