@@ -291,7 +291,7 @@ export class StaleAudit {
       if (!row) throw new NotFound('Episode not found.');
       if (row.show !== v.showId)
         throw new Invalid('This episode belongs to another show.', {code: 'episode_show_mismatch'});
-      this.production.episode(v.episodeId);
+      this.production.assertEpisode(v.episodeId);
     }
     const scan = onlyWhere(
         this.scan(v.showId, this.entries(v.showId, v.terms), v.episodeId, where ? new Set(where) : undefined),

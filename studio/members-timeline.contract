@@ -15,8 +15,7 @@ members Studio
     send gainPreview = previewGain(project.src, id, v, soloForProject)
     send saved = setGain(project.src, id, v)
   action direction(id: string, v: string)
-    retakeDirection = v
-    send directionSaved = setDirection(project.src, id, v)
+    holdDirection(id, v)
   action mute(speaker: string)
     send saved = setMuted(project.src, speaker, not workspace.muted.includes(speaker))
   action toggleSolo(speaker: string)

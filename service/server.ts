@@ -108,11 +108,11 @@ export function createService(options: ServiceOptions = {}) {
   const production = new Production(store, fish);
   production.origin = origin;
   const agents = new Agents(store.db, id => {
-    production.episode(id);
+    production.assertEpisode(id);
   });
   // A deleted episode's activity log stays readable (its tombstone keeps it auditable).
   agents.assertAuditable = id => {
-    if (!production.tombstone(id)) production.episode(id);
+    if (!production.tombstone(id)) production.assertEpisode(id);
   };
   const sync = new SyncApi(store, production, agents, origin);
   // DEV-44: adoptions over MCP land on the live episode.
@@ -177,7 +177,7 @@ export function createService(options: ServiceOptions = {}) {
   // Round 6: stale renderings after a pick change, and the `affected` count select_show_pronunciation returns.
   const staleAudit = new StaleAudit(production, creative.resources);
   creative.affected = (show, entries) => staleAudit.affected(show, entries);
-  const approval = new Approval(store, agents, id => production.episode(id).show.id);
+  const approval = new Approval(store, agents, id => production.showOf(id));
   agents.verifyAutomatic = (id, meta) => approval.authorize(id, meta);
   agents.readAuthorization = id => approval.authorization(id);
   agents.declineAuthorization = id => approval.revoke(id);

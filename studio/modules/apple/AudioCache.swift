@@ -11,7 +11,8 @@ final class StudioAudioCache {
         for plan in request["plans"] as? [[String:Any]] ?? [] {
             for clip in plan["clips"] as? [[String:Any]] ?? [] {
                 guard let src = clip["src"] as? String else { throw engine.fail("The active audio plan is incomplete.") }
-                _ = try engine.resolve(src)
+                // A recording the mix reads in place needs no converted copy: one made by an older build can go.
+                if engine.plain(try engine.resolve(src)) { continue }
                 protected.insert("normalized/" + engine.normalizedName(src))
             }
         }

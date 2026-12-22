@@ -43,12 +43,16 @@ members Studio
   derive inspectorWidth = max(360,min(560,(viewport.width - 216) * 0.43))
   derive playingPassage = passageAt(workspace.playback,at)
   derive audibleClips = workspace.clips.filter(c => (gainClip == c.id ? gainValue : c.gain) > 0 and not workspace.muted.includes(c.speaker) and (soloForProject == "" or c.speaker == soloForProject))
-  derive listeningNow = audibleClips.filter(c => c.start <= at and c.end > at)
+  // The clips of the five seconds the playhead is in, so a tick looks at those few and not at every clip.
+  derive listeningSpan = floor(at / 5) * 5
+  derive listeningNear = audibleClips.filter(c => c.start <= listeningSpan + 5 and c.end > listeningSpan)
+  derive listeningNow = listeningNear.filter(c => c.start <= at and c.end > at)
   derive listeningSpeaker = listeningNow.length > 3 ? `${listeningNow.slice(0,2).map(c => c.speaker).join(" + ")} + ${listeningNow.length - 2} more` : listeningNow.map(c => c.speaker).join(" + ")
   derive episodeSection = episodeSectionFor(stack(nav).filter(entry => entry.params.source != "" and entry.name != "settings").slice(-1).map(entry => entry.name).join(""))
   derive transportEntry = top(nav).id
   derive transportOwned = top(nav).params.source == project.src and top(nav).params.show == owner and documentReady
-  derive routeTransport = transportPresentation(top(nav).name, transportOwned, auditionActive and previewOwner == top(nav).url, paused, project.src != "", at, transportExpanded, wide)
+  derive playheadStarted = at > 0
+  derive routeTransport = transportPresentation(top(nav).name, transportOwned, auditionActive and previewOwner == top(nav).url, paused, project.src != "", playheadStarted ? 1 : 0, transportExpanded, wide)
   derive transportMode = viewport.keyboardHeight > 0 ? "none" : routeTransport
   // Play/Pause rides the keyboard only where the episode's full transport stands, never on a
   // Settings form, a provider key or a sheet's field.

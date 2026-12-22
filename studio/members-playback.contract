@@ -178,7 +178,7 @@ members Studio
     after(1, resetSelectedTiming)
   action resetSelectedTiming
     timingLoaded = timingIdentity
-    retakeDirection = workspace.clips.filter(c => c.id == focusedClip).map(c => c.direction).join("")
+    retakeDirection = directionDrafts.filter(d => d.source == project.src and d.id == focusedClip).length > 0 ? directionDrafts.filter(d => d.source == project.src and d.id == focusedClip).map(d => d.text).join("") : workspace.clips.filter(c => c.id == focusedClip).map(c => c.direction).join("")
     timingPosition = workspace.clips.filter(c => c.id == focusedClip).map(c => c.start.toFixed(3)).join("")
     timingSourceIn = workspace.clips.filter(c => c.id == focusedClip).map(c => c.sourceStart.toFixed(3)).join("")
     timingSourceOut = workspace.clips.filter(c => c.id == focusedClip).map(c => c.sourceEnd.toFixed(3)).join("")

@@ -1,0 +1,165 @@
+diff --git a/host/apple/Sources/ExactControls/Mac/SegmentsMac.swift b/host/apple/Sources/ExactControls/Mac/SegmentsMac.swift
+index 4e2adfb026..be11633226 100644
+--- a/host/apple/Sources/ExactControls/Mac/SegmentsMac.swift
++++ b/host/apple/Sources/ExactControls/Mac/SegmentsMac.swift
+@@ -59,6 +59,13 @@ private final class ExactSegmentedControl: NSSegmentedControl, AccentControl {
+     }
+ 
+     let ownerID: UInt32
++    /// What its segments last were given: a batch that leaves them alone writes none again, since AppKit measures
++    /// and draws the control for each write. Nil while a segment shows an image view's picture, which can load.
++    struct Shown: Equatable {
++        struct Segment: Equatable { var id: UInt32, name: String, symbol: String?, testID: String?, enabled: Bool, unavailable: Bool }
++        var segments: [Segment], label: String?
++    }
++    var shown: Shown?
+     var accessibilityDisabledSegments: [Bool] = []
+     var memberIDs: [UInt32] = []
+     var memberTestIDs: [String?] = []
+@@ -182,6 +189,22 @@ final class SegmentHost: SegmentHosting {
+         if !order.isEmpty { presenter.onIntrinsic?(order.map { ($0, latest[$0]!) }) }
+     }
+ 
++    /// What `tabs` give the control's segments; nil when one shows an image view's picture (`ExactSegmentedControl.shown`).
++    private func shown(_ tabs: [NodeView], _ owner: NodeView) -> ExactSegmentedControl.Shown? {
++        var segments: [ExactSegmentedControl.Shown.Segment] = []
++        for tab in tabs {
++            var symbol: String?
++            switch tab.segmentFace {
++            case .image?: return nil
++            case .symbol(let name)?: symbol = name
++            default: break
++            }
++            segments.append(.init(id: tab.id, name: tab.accessibleName, symbol: symbol, testID: tab.props["testId"],
++                                  enabled: !tab.disabled && !tab.inert, unavailable: tab.ariaUnavailable))
++        }
++        return .init(segments: segments, label: owner.props["accessibilityLabel"])
++    }
++
+     func sync() {
+         // @ref LLP 1039 D6 — only explicit vertical tablists opt out; ignore invalid ARIA values.
+         // The root tablist the window's sidebar shows is no segmented control (LLP 1115.002 D3),
+@@ -233,39 +256,45 @@ final class SegmentHost: SegmentHosting {
+             // @ref LLP 1069.011.001 D8 — the size the author names, AppKit's own
+             let size = Self.controlSizes[owner.style["control_size"]?.string ?? ""] ?? .regular
+             if control.controlSize != size { control.controlSize = size }
+-            control.frame = owner.contentBox()
+-            control.setAccessibilityLabel(owner.props["accessibilityLabel"])
+-            control.segmentCount = tabs.count
+-            control.memberIDs = tabs.map(\.id)
+-            control.memberTestIDs = tabs.map { $0.props["testId"] }
+-            control.accessibilityDisabledSegments = tabs.map(\.ariaUnavailable)
+-            for (index, tab) in tabs.enumerated() {
+-                if case .image(let icon)? = tab.segmentFace {
+-                    // Keep the native accessibility description even with no glyph.
+-                    // A symbol in the control's tint, not the page's ink (`faceImage`).
+-                    let image = (icon.faceImage?.copy() as? NSImage) ?? NSImage(size: NSSize(width: 1, height: 1))
+-                    if icon.bounds.width > 0, icon.bounds.height > 0 { image.size = icon.bounds.size }
+-                    image.accessibilityDescription = tab.accessibleName
+-                    control.setImage(image, forSegment: index)
+-                    control.setImageScaling(.scaleProportionallyDown, forSegment: index)
+-                    control.setLabel("", forSegment: index)
+-                    control.setToolTip(tab.accessibleName, forSegment: index)
+-                } else if case .symbol(let name)? = tab.segmentFace {
+-                    // A native tab's symbol, carrying its label (LLP 1069.011.000 D4).
+-                    let image = FaceSymbol.image(name, accessibilityDescription: tab.accessibleName)
+-                        ?? NSImage(size: NSSize(width: 1, height: 1))
+-                    image.accessibilityDescription = tab.accessibleName
+-                    control.setImage(image, forSegment: index)
+-                    control.setLabel("", forSegment: index)
+-                    control.setToolTip(tab.accessibleName, forSegment: index)
+-                } else {
+-                    control.setImage(nil, forSegment: index)
+-                    control.setLabel(tab.accessibleName, forSegment: index)
++            let box = owner.contentBox()
++            if control.frame != box { control.frame = box }
++            let shown = shown(tabs, owner)
++            if shown == nil || control.shown != shown {
++                control.shown = shown
++                control.setAccessibilityLabel(owner.props["accessibilityLabel"])
++                control.segmentCount = tabs.count
++                control.memberIDs = tabs.map(\.id)
++                control.memberTestIDs = tabs.map { $0.props["testId"] }
++                control.accessibilityDisabledSegments = tabs.map(\.ariaUnavailable)
++                for (index, tab) in tabs.enumerated() {
++                    if case .image(let icon)? = tab.segmentFace {
++                        // Keep the native accessibility description even with no glyph.
++                        // A symbol in the control's tint, not the page's ink (`faceImage`).
++                        let image = (icon.faceImage?.copy() as? NSImage) ?? NSImage(size: NSSize(width: 1, height: 1))
++                        if icon.bounds.width > 0, icon.bounds.height > 0 { image.size = icon.bounds.size }
++                        image.accessibilityDescription = tab.accessibleName
++                        control.setImage(image, forSegment: index)
++                        control.setImageScaling(.scaleProportionallyDown, forSegment: index)
++                        control.setLabel("", forSegment: index)
++                        control.setToolTip(tab.accessibleName, forSegment: index)
++                    } else if case .symbol(let name)? = tab.segmentFace {
++                        // A native tab's symbol, carrying its label (LLP 1069.011.000 D4).
++                        let image = FaceSymbol.image(name, accessibilityDescription: tab.accessibleName)
++                            ?? NSImage(size: NSSize(width: 1, height: 1))
++                        image.accessibilityDescription = tab.accessibleName
++                        control.setImage(image, forSegment: index)
++                        control.setLabel("", forSegment: index)
++                        control.setToolTip(tab.accessibleName, forSegment: index)
++                    } else {
++                        control.setImage(nil, forSegment: index)
++                        control.setLabel(tab.accessibleName, forSegment: index)
++                    }
++                    control.setEnabled(!tab.disabled && !tab.inert, forSegment: index)
+                 }
+-                control.setEnabled(!tab.disabled && !tab.inert, forSegment: index)
+             }
+-            control.selectedSegment = tabs.firstIndex(where: Self.chosen) ?? -1
+-            owner.addSubview(control, positioned: .above, relativeTo: nil)
++            let chosen = tabs.firstIndex(where: Self.chosen) ?? -1
++            if control.selectedSegment != chosen { control.selectedSegment = chosen }
++            if owner.subviews.last !== control { owner.addSubview(control, positioned: .above, relativeTo: nil) }
+             measure(owner, control)
+         }
+     }
+diff --git a/host/apple/Sources/ExactKit/Accessibility.swift b/host/apple/Sources/ExactKit/Accessibility.swift
+index 00a0116e88..5b4a304f6b 100644
+--- a/host/apple/Sources/ExactKit/Accessibility.swift
++++ b/host/apple/Sources/ExactKit/Accessibility.swift
+@@ -46,18 +46,16 @@ extension NodeView {
+     /// role (LLP 1069.011.000 D1).
+     package var isButton: Bool { kind == "button" || isNativeButton }
+     /// Its face, as the kernel reads it (LLP 1069.011.000 D1); nil when the
+-    /// presenter cannot read one. UIKit's presenter keeps a native button's
+-    /// until a batch changes it (`ControlHost.face`); a custom button's face
+-    /// is read from its child views, whose ops do not name the button, so
+-    /// it is read each time.
+-    #if os(macOS)
+-    package var face: ButtonFace? { presenter?.buttonFace?(id) }
+-    #else
++    /// presenter cannot read one. The presenter keeps a native button's until
++    /// a batch changes it (`ControlHost.face`): on the Mac the batch carries
++    /// it (`Batch.controlReads`), and asking the runtime instead waits for the
++    /// owner, once for each segment, shortcut and label of every batch. A
++    /// custom button's face is read from its child views, whose ops do not
++    /// name the button, so it is read each time.
+     package var face: ButtonFace? {
+         guard let presenter, presenter.buttonFace != nil else { return nil }
+         return isNativeButton ? presenter.controls.face(id) : presenter.buttonFace?(id)
+     }
+-    #endif
+ 
+     /// Its words: the text it shows, its descendants' joined.
+     package var accessibleText: String { contentText(naming: false) }
+diff --git a/host/apple/Sources/ExactKit/Mac/ToolbarReadsMac.swift b/host/apple/Sources/ExactKit/Mac/ToolbarReadsMac.swift
+index a21118cb14..3b68fcc8cc 100644
+--- a/host/apple/Sources/ExactKit/Mac/ToolbarReadsMac.swift
++++ b/host/apple/Sources/ExactKit/Mac/ToolbarReadsMac.swift
+@@ -75,9 +75,11 @@ extension WindowToolbarHost {
+     /// frames, an animation's values) leaves the bar as it stands; what the
+     /// navigation decides from it is `inputsChanged`, after its pass.
+     func concerns(_ batch: Batch) -> Bool {
+-        if batch.controls && reads.controls { return true }
+-        guard !batch.ops.isEmpty else { return false }
+         let nodes = reads.nodes, names = reads.names
++        // A batch the runtime made names each control whose contents changed (`Batch.controlReads`): a button
++        // in the page that shows a clock is none of the bar's. One the host made does not say which changed.
++        if batch.controls && reads.controls, batch.controlReads?.keys.contains(where: nodes.contains) ?? true { return true }
++        guard !batch.ops.isEmpty else { return false }
+         var created: Set<UInt32>?
+         // A node with no view, made by none of this batch's ops: nothing to place, so it may be the bar's.
+         // Conservative: an op on a viewless node anywhere in the page presents the bar (rare: a viewless

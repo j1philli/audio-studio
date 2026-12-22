@@ -27,6 +27,9 @@
  *   GET /control/agent?kind=overlap   the owner's iPhone changes a line's level, then Grokbot changes the
  *                                     same line from the version before: it waits as an overlap
  *   GET /control/sync                 the head, the versions and what waits (for the log)
+ * LIVE=1 serves the live feed (`GET /v1/events`, docs/LIVE-SYNC.md), so the app is on its live path instead of the
+ * fallback polls. GET /control/poke?topic=library (or episode:{id}/notes, …; more than one `topic` is one change)
+ * sends a change to every open stream.
  * AGENT_SCRIPT (e.g. "auto,wait|overlap") does those kinds, in order, as soon as a device first shares the
  * episode; each later stage (after a "|") runs STAGE_DELAY_MS (15000) after the owner's next Apply lands something. A contract test
  * or an agent drive (studio/tools/versions.repro.contract) has no way to call /control itself.
@@ -58,6 +61,7 @@ const LINES = num('LINES', 68),
   MUSIC_CHANNELS = num('MUSIC_CHANNELS', 1),
   STREAM_MBPS = num('STREAM_MBPS', 0),
   ARCHIVE = num('ARCHIVE', 0) === 1,
+  LIVE = num('LIVE', 0) === 1,
   LINE_SECONDS = 1;
 
 /** Mono PCM16 silence with one marked sample, so no two beds share a hash. */
@@ -372,6 +376,21 @@ function servedLine(hash: string): Bed | undefined {
   for (const body of lineCache.values()) if (sha(body) === hash) return bedOf(hash, body, 24000, 1);
   return undefined;
 }
+/** The live feed's open streams (LIVE=1). Its epoch is new each run and nothing is replayed: a resumed cursor resets. */
+const streams = new Set<ReadableStreamDefaultController<Uint8Array>>(),
+  epoch = Date.now().toString(16),
+  sse = (event: string, data: unknown) =>
+    new TextEncoder().encode(`id: ${epoch}:${liveSeq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+let liveSeq = 0;
+const toStreams = (bytes: Uint8Array) => {
+  for (const s of streams)
+    try {
+      s.enqueue(bytes);
+    } catch {
+      streams.delete(s);
+    }
+};
+if (LIVE) setInterval(() => toStreams(new TextEncoder().encode(': keep-alive\n\n')), 20000);
 const server = Bun.serve({
   hostname: '127.0.0.1',
   port: 4318,
@@ -383,6 +402,12 @@ const server = Bun.serve({
       return Response.json({released: true});
     }
     if (path === '/control/counts') return Response.json(counts);
+    if (LIVE && path === '/control/poke') {
+      liveSeq++;
+      const changes = new URL(req.url).searchParams.getAll('topic').map(topic => ({topic}));
+      toStreams(sse('change', {seq: liveSeq, changes}));
+      return Response.json({streams: streams.size, changes});
+    }
     if (SYNC && path === '/control/agent') {
       const result = agentWork(new URL(req.url).searchParams.get('kind') ?? '');
       log(`agent ${JSON.stringify(result)}`);
@@ -397,6 +422,23 @@ const server = Bun.serve({
     if (req.headers.get('authorization') !== `Bearer ${TOKEN}`) {
       log(`401 ${req.method} ${path}`);
       return Response.json({error: 'Unauthorized'}, {status: 401});
+    }
+    if (LIVE && path === '/v1/events') {
+      const resumed = new URL(req.url).searchParams.has('since');
+      let own: ReadableStreamDefaultController<Uint8Array>;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            own = controller;
+            streams.add(own);
+            own.enqueue(sse('hello', {epoch, seq: liveSeq}));
+            if (resumed) own.enqueue(sse('reset', {epoch, seq: liveSeq}));
+            log(`events ${resumed ? 'resumed' : 'opened'}`);
+          },
+          cancel: () => void streams.delete(own),
+        }),
+        {headers: {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store'}},
+      );
     }
     if (path === '/v1/library') {
       // Each test connects first: its hold counts from its own first part.

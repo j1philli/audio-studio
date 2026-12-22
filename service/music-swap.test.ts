@@ -670,12 +670,12 @@ test('hiding a track takes it out of the library, new cues and swaps; versions t
 
 test('schema 17 adds music_hidden; rerunning after a rollback to 16 is a no-op', () => {
   const db = new Database(':memory:');
-  expect(migrate(db)).toBe(17);
-  expect(migrations.at(-1)!.version).toBe(17);
+  expect(migrate(db)).toBe(18);
+  expect(migrations.at(-1)!.version).toBe(18);
   db.query('INSERT INTO music_hidden VALUES(?,?,?,?,?,?)').run(HONOUR, 1, 'owner', '', '', '');
   db.exec('PRAGMA user_version=16');
-  expect(migrate(db)).toBe(17);
-  expect(schemaVersion(db)).toBe(17);
+  expect(migrate(db)).toBe(18);
+  expect(schemaVersion(db)).toBe(18);
   expect((db.query('SELECT COUNT(*) AS n FROM music_hidden').get() as {n: number}).n).toBe(1);
   db.close();
 });

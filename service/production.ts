@@ -1162,6 +1162,10 @@ export class Production {
   assertEpisode(id: string) {
     this.stored(id);
   }
+  /** The show an episode belongs to, without assembling its lines. */
+  showOf(id: string): string {
+    return this.stored(id).show.id;
+  }
   private stored(id: string): Episode {
     const row = this.store.db.query('SELECT data FROM episodes WHERE id=?').get(id) as {data: string} | null;
     if (!row) throw new Error('Episode not found.');
@@ -1458,7 +1462,8 @@ export class Production {
   }
   /**
    * Measures what level matching needs and is not measured yet: each generated line (`job:<id>`) and each cued
-   * music track (lazy backfill of imports made before round 3). Failures leave the level unmeasured.
+   * music track (lazy backfill of imports made before round 3). Failures leave the level unmeasured. With nothing
+   * to measure, `episode` is the reply it read, so a caller that answers with the episode need not read it again.
    */
   async measureLoudness(id: string, options: {waitMs?: number} = {}) {
     // R4 (gap 11): every missing measurement starts at once (bounded service-wide by `measureSlots`) and a
@@ -1470,6 +1475,7 @@ export class Production {
         tasks.push(this.loudness.ensure('job:' + line.jobId, join(this.store.dir, line.jobId + '.wav')));
     for (const m of ep.music)
       if (!m.loudness || !m.envelope) tasks.push(Promise.resolve(this.music?.ensureLoudness?.(m.id)));
+    if (!tasks.length) return {pending: 0, episode: ep};
     let pending = tasks.length;
     const all = Promise.allSettled(tasks.map(t => t.finally(() => pending--)));
     if (options.waitMs === undefined) await all;

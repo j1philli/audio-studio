@@ -111,6 +111,17 @@ final class StudioLiveAudio {
     private let ring = StudioAudioRing()
     private var sourceNode: AVAudioSourceNode?
     private var producer: DispatchSourceTimer?
+    /// Whether the producer's timer runs: only while the device takes audio. Paused, the ring is already full.
+    private var ticking = false
+    // Recordings convert here, ahead of `queue`, so an episode or take that still needs it never holds up Pause,
+    // a seek or the audio now playing.
+    private let preparing = DispatchQueue(label:"gg.j1philli.audio.prepare",qos:.userInitiated)
+    private var wanted = ""
+    /// Counts the changes of episode asked for, on `queue`; a conversion reads it to learn it was left.
+    private var turn = 0
+    private let turnLock = NSLock()
+    // The episode a configure in preparation will replace this one with: media commands wait for it.
+    private var incoming = ""
     private var notifications: [NSObjectProtocol] = []
     private var mix: StudioAudioEngine.Mix?
     private var source = "", structure = "", error = ""
@@ -157,8 +168,13 @@ final class StudioLiveAudio {
         // engine runs and reports positions, but this machine's speakers stay quiet.
         output.mainMixerNode.outputVolume = ProcessInfo.processInfo.environment["EXACT_AGENT"] == "1" ? 0 : 1; sourceNode = node
         let timer = DispatchSource.makeTimerSource(queue:queue)
-        timer.schedule(deadline:.now(),repeating:.milliseconds(5),leeway:.milliseconds(1))
-        timer.setEventHandler { [weak self] in self?.produce() }; timer.resume(); producer = timer
+        timer.schedule(deadline:.distantFuture)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            produce()
+            if !playing, !output.isRunning { tick(false) }
+        }
+        timer.resume(); producer = timer
         notifications.append(NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,object:output,queue:nil) { [weak self] _ in
             self?.queue.async { [weak self] in
                 guard let self else { return }
@@ -178,6 +194,11 @@ final class StudioLiveAudio {
             }
         })
         #endif
+    }
+    private func tick(_ on:Bool) {
+        guard on != ticking, let producer else { return }
+        ticking = on
+        if on { producer.schedule(deadline:.now(),repeating:.milliseconds(5),leeway:.milliseconds(1)) } else { producer.schedule(deadline:.distantFuture) }
     }
     // `base` is the timeline frame at the ring segment's start. Before the device's next
     // callback reaches a fresh segment, the position is its first frame: the seek target.
@@ -241,7 +262,7 @@ final class StudioLiveAudio {
             #endif
             deviceStarts += 1
         }
-        playing = true; played = source
+        playing = true; played = source; tick(true)
     }
     #if os(iOS)
     private func activate() throws {
@@ -256,8 +277,49 @@ final class StudioLiveAudio {
         let buffered = max(0,min(ring.written,ring.limit)-max(ring.read,segment))
         return ["ok":error.isEmpty,"error":error,"source":source,"ready":mix != nil,"playing":playing,"at":Double(frame)/StudioAudioEngine.rate,"duration":mix?.duration ?? 0,"underruns":ring.underruns,"buffered":Double(buffered)/StudioAudioEngine.rate,"peak":Double(mix?.peak ?? 0),"clipped":mix?.clipped ?? 0,"generation":generation,"ticket":ticket]
     }
+    /// Claims a command's ticket: an intent older than the latest is refused. True when it is a new intent.
+    private func claim(_ request:[String:Any]) throws -> Bool {
+        guard request["command"] as? String != "status", let intent = request["ticket"] as? Double else { return true }
+        guard intent.isFinite, intent >= 0 else { throw storage.fail("Invalid playback ticket.") }
+        guard intent >= latestTicket else { throw storage.fail("This playback command was superseded.") }
+        defer { latestTicket = intent }
+        return intent > latestTicket
+    }
     func request(_ request:[String:Any],reply:@escaping ([String:Any])->Void) {
-        queue.async { [self] in let answer = command(request); observe?(answer); reply(answer) }
+        queue.async { [self] in
+            guard request["command"] as? String == "configure", let source = request["source"] as? String,
+                  let clips = (request["spec"] as? [String:Any])?["clips"] as? [[String:Any]] else {
+                let answer = command(request); observe?(answer); reply(answer); return
+            }
+            // A preparation takes its place among the commands when it arrives, not when its recordings are
+            // converted: a Pause sent meanwhile is answered at once and does not refuse it.
+            do { _ = try claim(request) }
+            catch {
+                let answer = snapshot(request["ticket"] as? Double ?? 0).merging(["ok":false,"error":error.localizedDescription]) { _,new in new }
+                observe?(answer); reply(answer); return
+            }
+            // Only another episode ends a preparation: a later arrangement of the same one uses its conversions.
+            turnLock.lock(); if wanted != source { wanted = source; turn += 1 }; let mine = turn; turnLock.unlock()
+            // Another episode silences this one at once. The same episode plays on until its next arrangement is ready.
+            if self.source != source { output.pause(); playing = false; incoming = source } else { incoming = "" }
+            preparing.async { [self] in
+                storage.prepare(clips.compactMap { $0["src"] as? String }) {
+                    self.turnLock.lock(); defer { self.turnLock.unlock() }
+                    return self.turn != mine
+                }
+                queue.async { [self] in
+                    let answer: [String:Any]
+                    if turn == mine {
+                        answer = command(request,claimed:true)
+                        if incoming == source { incoming = "" }
+                    } else {
+                        // What is not converted yet stays so. The reply names the episode it was for.
+                        answer = snapshot(request["ticket"] as? Double ?? 0).merging(["ok":false,"error":"This playback command was superseded.","source":source]) { _,new in new }
+                    }
+                    observe?(answer); reply(answer)
+                }
+            }
+        }
     }
     /// The source, position and play state now, on `queue`; `heard` once that source has played
     /// in this process (a player freshly prepared at launch has no moment of its own).
@@ -269,7 +331,7 @@ final class StudioLiveAudio {
     /// A play or seek also lifts a range's end, as the app's own Play and seek
     /// do (`selectionOnly = false`). Nil when there is no episode to act on.
     func remote(_ name:String,value:Double?) -> (intent:StudioRemoteIntent,snapshot:[String:Any])? {
-        guard let mix else { return nil }
+        guard let mix, incoming.isEmpty else { return nil }
         let at = Double(frame)/StudioAudioEngine.rate
         guard let intent = StudioRemoteIntent.resolve(name,value:value,playing:playing,at:at,duration:mix.duration) else { return nil }
         do {
@@ -288,19 +350,15 @@ final class StudioLiveAudio {
         return (intent,snapshot(0))
     }
     // Serialized on queue, and also called by the native executable's checks.
-    func command(_ request:[String:Any]) -> [String:Any] {
+    // `claimed`: the ticket was taken when the command arrived.
+    func command(_ request:[String:Any],claimed:Bool = false) -> [String:Any] {
         let ticket = request["ticket"] as? Double ?? 0
         do {
             // Native effects must honor intent order, not asynchronous preparation order.
             // Status never claims the engine; untagged gain previews still use source/revision.
             // A ticket above every earlier one is a new intent; the same ticket again is a repeat
             // (a reconciliation, or a reply to a preparation), which never restarts an ended episode.
-            var fresh = true
-            if request["command"] as? String != "status", let intent = request["ticket"] as? Double {
-                guard intent.isFinite, intent >= 0 else { throw storage.fail("Invalid playback ticket.") }
-                guard intent >= latestTicket else { throw storage.fail("This playback command was superseded.") }
-                fresh = intent > latestTicket; latestTicket = intent
-            }
+            let fresh = try claimed || claim(request)
             switch request["command"] as? String {
             case "configure":
                 guard let source = request["source"] as? String, !source.isEmpty, let spec = request["spec"] as? [String:Any], let clips = spec["clips"] as? [[String:Any]] else { throw storage.fail("No episode to prepare.") }

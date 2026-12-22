@@ -2,7 +2,7 @@
 use ShowSearch, AgentEpisodePick, WaveLane, CommentDraft, Navigation, ActivationScope, Reply, ListeningState, PassageControls, VoiceWorkshop, ProviderSettings, AgentConnections, ApprovalPolicy, ProviderWork, AudioCacheStatus, ExportCache, RetentionStatus, TranscriptStatus, TaskDetail, TranscriptionRecordings, AssistantInbox, AssistantDraft, SyncStatus, AgentInbox, QualityProgress, WaveBundle, QualityView, ServiceChecks, Pronunciations, MusicLibrary, MixEnvelope, ClipMix, Project, Workspace, Arrangement, CastSync, ModelControls, Production, Time, Viewport, TakePanel, Waveform, RetakeQuote, AuditionPlan, Mix, RouteOpen, IssuedConnection, AgentReply, AutomaticReply, RequestedAgain, PrunedDownloads, SyncReply, PreparedReference, SourceReply, MusicReady, CastSyncReply, FishConnection, DirectionSave, Export, LiveState, CommentSave, TimelineClip, Clip, Marker, CastMember, ModelField from "./shapes.contract"
 use ShowLibraryRow, EpisodeLibraryRow, NavigationRow, DisclosureRow, CopyButton, LibraryRow, DraftDeletion from "./library-ui.contract"
 use EmptyState from "exact:content"
-use EpisodeSections, ClipTools, RouteFooter, TransportFacts from "./workflow-ui.contract"
+use EpisodeSections, ClipTools, RouteFooter, TransportFacts, TransportClock from "./workflow-ui.contract"
 use routeControl, episodeSectionFor, editorTransportRoute, episodeShellRoute, transportPresentation, keyboardTransportRoute, clipIdentity, navigationDisposition, needsRouteParent, markComposerRoute, providerTaskRoute, clipPaneRoute, settingsPushRoute, episodeSectionRoute, scorePaneRoute, episodeWorkspaceRoute, editorRoute from "./policy.contract"
 use ReviewNoteRow, AgentNoteRow, MarkComposer, ProposalCard, AssistantReply, ReviewLink, ChecklistRow, proposalState, changeCount from "./review-ui.contract"
 use QueueRow from "./review-queue.contract"
@@ -395,7 +395,8 @@ component Studio
   members "./members-takes.contract"
   members "./members-pairing.contract"
   provide
-    transport = TransportFacts(source=project.src, show=owner, documentReady=documentReady, available=(project.src != ""), episode=project.episode, speaker=listeningSpeaker, auditionActive=auditionActive, auditionLabel=auditionLabel, previewOwner=previewOwner, previewError=previewError, paused=paused, activePaused=activePaused, at=at, parkedAt=parkedAt, activeAt=activeAt, duration=project.duration, activeDuration=activeDuration, baseReady=(project.src != "" and not (pending(saved) or autoBusy) and not pending(auditionPlanned) and not pending(previewParked)), markReady=markReady, markLanding=markFocusWanted, textEditing=textEditing, controlFocused=controlFocused, keyboardUp=(viewport.keyboardHeight > 0), keyboardPlay=keyboardPlaybackAllowed, expanded=transportExpanded, error=transportError, notice=(pending(previewParked) or pending(auditionPlanned) ? "Preparing preview…" : (auditionActive ? "" : noteNotice)), repairReady=(documentReady and not pending(mediaRepaired)), repairBusy=pending(mediaRepaired), importFailure=(importError != "" and transportError == importError), scrubAt=scrubAt)
+    transport = TransportFacts(source=project.src, show=owner, documentReady=documentReady, available=(project.src != ""), episode=project.episode, speaker=listeningSpeaker, auditionActive=auditionActive, auditionLabel=auditionLabel, previewOwner=previewOwner, previewError=previewError, paused=paused, activePaused=activePaused, started=playheadStarted, duration=project.duration, activeDuration=activeDuration, baseReady=(project.src != "" and not (pending(saved) or autoBusy) and not pending(auditionPlanned) and not pending(previewParked)), markReady=markReady, markLanding=markFocusWanted, textEditing=textEditing, controlFocused=controlFocused, keyboardUp=(viewport.keyboardHeight > 0), keyboardPlay=keyboardPlaybackAllowed, expanded=transportExpanded, error=transportError, notice=(pending(previewParked) or pending(auditionPlanned) ? "Preparing preview…" : (auditionActive ? "" : noteNotice)), repairReady=(documentReady and not pending(mediaRepaired)), repairBusy=pending(mediaRepaired), importFailure=(importError != "" and transportError == importError))
+    clock = TransportClock(parkedAt=parkedAt, activeAt=activeAt, scrubAt=scrubAt)
     transportToggle = toggle
     transportScrub = scrub
     transportSeek = seek
@@ -3950,12 +3951,14 @@ component AuditionStrip
           text lane.label font="-exact-caption1" color="studio.muted"
           if lane.missing
             text "Waveform unavailable on this device" font="-exact-footnote" color="studio.warning"
-          svg viewBox="0 0 100 80" width="100%" height=44 preserveAspectRatio="none" aria-label=`${lane.label} source waveform`
-            path d=`M${focusX},0h${focusWidth}v80h-${focusWidth}z` fill="studio.selection" stroke="none"
-            path d=lane.path stroke="studio.accent" stroke-width=0.16 fill="none"
-            path d=`M${focusStart / max(0.001,duration) * 100},0v80` stroke="studio.warning" stroke-width=0.35 fill="none"
+          // The playhead is a view over the drawing: a path that moves sends the whole waveform again every tick.
+          view position="relative" height=44
+            svg viewBox="0 0 100 80" width="100%" height=44 preserveAspectRatio="none" aria-label=`${lane.label} source waveform`
+              path d=`M${focusX},0h${focusWidth}v80h-${focusWidth}z` fill="studio.selection" stroke="none"
+              path d=lane.path stroke="studio.accent" stroke-width=0.16 fill="none"
+              path d=`M${focusStart / max(0.001,duration) * 100},0v80` stroke="studio.warning" stroke-width=0.35 fill="none"
             if active and at >= 0 and at <= duration
-              path d=`M${at / max(0.001,duration) * 100},0v80` stroke="studio.ink" stroke-width=0.35 fill="none"
+              view position="absolute" left=`${min(100, at / max(0.001,duration) * 100)}%` top=0 bottom=0 width=2 margin-left=-1 background-color="studio.ink" pointer-events="none" aria-hidden="true"
       if lanes.length > laneLimit
         button press=toggleLanes min-height=44 color="studio.ink"
           text (expanded ? "Show fewer recordings" : `Show all ${lanes.length} ${lanes.length == 1 ? "recording" : "recordings"}`)

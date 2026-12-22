@@ -37,6 +37,15 @@ mapper reaches the runner as a timeout. CPU overruns, snapshot deadlines and oth
 Studio handles the failure with polling and backoff in `members-live.contract`. For an existing checkout, run
 `sh tools/bootstrap.sh` to apply the patch before rebuilding the native app. Run `cargo test --locked -p exact-js --lib live_feed_mapper_wall_stall` in the patched checkout to check it.
 
+## 0005: on the Mac, a control that did not change is left alone
+
+macOS (`host/apple`), plus one test in `BarReadsMacTests.swift`.
+
+- **Behaviour.** When a native button's words changed, the host asked the kernel again for the face of every native button, segment and shortcut in the window, one blocking call each. It also presented the whole window toolbar again, with a forced layout.
+- **Why the app needs it.** A clock inside a button did this on every playback tick (Dec 22: 11.4 ms of main thread per tick in the timeline, 2.4 ms after this patch and the app's own change).
+- **Fix.** `NodeView.face` uses the host's face cache, as iOS does. The toolbar is presented again only when a control that it shows has changed. A segmented control sets only the segments that differ.
+- **Test.** `testAPageButtonsNewTitleDoesNotPresentTheBar`. In a debug build, `EXACT_BAR_SHADOW=1` checks each skipped presentation.
+
 ## Dropped on 2026-12-01 (not needed by the app)
 
 These were local changes in the checkout. Upstream doesn't have them either. They were dropped because the app no longer calls `storage.fs.flock`; the data module uses in-memory gates instead (`studio/gates.ts`).

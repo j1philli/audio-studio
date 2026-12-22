@@ -8,6 +8,8 @@ final class StudioSyncAudio {
     static let limit = 800 * 1024 * 1024
     private let engine: StudioAudioEngine
     private var known: [String:String]?
+    /// A recording's hashes, by path, size and modification date: one sharing asks for them several times over.
+    private var hashed: [String:(size:Int,modified:Date,digest:String,bytes:Int,chunks:[String],duration:Double)] = [:]
     init(engine: StudioAudioEngine) { self.engine = engine }
     private func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format:"%02x",$0) }.joined() }
     private func hash(_ value: Any?) throws -> String {
@@ -28,6 +30,7 @@ final class StudioSyncAudio {
     private func remember(_ src:String,_ digest:String) throws {
         var all = try ledger()
         if let previous = all[src], previous != digest { throw engine.fail("An original recording changed on this device. Restore its known cloud copy before syncing.") }
+        if all[src] == digest { return }
         all[src] = digest
         try JSONSerialization.data(withJSONObject:all,options:[.sortedKeys]).write(to:engine.data.appendingPathComponent("sync-recordings.json"),options:.atomic)
         known = all
@@ -69,9 +72,14 @@ final class StudioSyncAudio {
     func request(_ request:[String:Any]) throws -> [String:Any] {
         switch request["op"] as? String {
         case "syncHash":
-            let (src,url) = try source(request["src"]), d = try duration(url), (digest,bytes,chunks) = try scan(url)
+            let (src,url) = try source(request["src"]), attributes = try? FileManager.default.attributesOfItem(atPath:url.path)
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? -1, modified = attributes?[.modificationDate] as? Date
+            let d: Double, digest: String, bytes: Int, chunks: [String]
+            if let seen = hashed[url.path], seen.size == size, seen.modified == modified { (digest,bytes,chunks,d) = (seen.digest,seen.bytes,seen.chunks,seen.duration) }
+            else { d = try duration(url); (digest,bytes,chunks) = try scan(url) }
             if let expected = request["expectedHash"] as? String, expected != digest { throw engine.fail("This device has a different recording at the same path. Both branches have been kept.") }
             try remember(src,digest)
+            if let modified { hashed[url.path] = (size,modified,digest,bytes,chunks,d) }
             return ["ok":true,"src":src,"hash":digest,"bytes":bytes,"duration":d,"chunks":chunks]
         case "syncUploadPart":
             let (_,url) = try source(request["src"]), digest = try hash(request["hash"]), expected = try hash(request["partHash"])
@@ -118,6 +126,7 @@ final class StudioSyncAudio {
             try output.synchronize(); try output.close()
             guard total == bytes, hex(whole.finalize()) == digest, abs(try duration(staging)-expected) <= 3/44100 else { throw engine.fail("The downloaded recording does not match this branch. Your original audio is unchanged.") }
             try FileManager.default.createDirectory(at:destination.deletingLastPathComponent(),withIntermediateDirectories:true)
+            hashed[destination.path] = nil
             if FileManager.default.fileExists(atPath:destination.path) {
                 let backup = try engine.directory("sync-backups").appendingPathComponent(UUID().uuidString+".wav")
                 do { try FileManager.default.linkItem(at:destination,to:backup) } catch { try FileManager.default.copyItem(at:destination,to:backup) }
