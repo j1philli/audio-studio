@@ -607,3 +607,171 @@ test('schema 16 adds the review tables; rerunning after a rollback to 15 is a no
   expect((db.query('SELECT COUNT(*) AS n FROM note_reviews').get() as {n: number}).n).toBe(1);
   db.close();
 });
+
+test('suggestions are shared fix notes with durable authorship and no audio change', async () => {
+  const t = setup();
+  try {
+    const {id: episodeId} = t.prepare('suggest'),
+      bot = t.agent('Grokbot', ['read', 'propose']),
+      add = {
+        episodeId,
+        at: 3,
+        end: 4,
+        kind: 'fix',
+        comment: 'Shorten gap?',
+        lineId: '2',
+        requestKey: 'one',
+        requestReview: true,
+      },
+      call = async (name: string, args = {}) => (await t.call(bot, name, {episodeId, ...args})).structuredContent;
+    deliver(t, episodeId, [note(A, 1, 'Nice', {kind: 'keep'}), note(B, 3, 'Withdrawn', {deleted: true})], 'owner');
+    const before = t.app.production.episode(episodeId);
+    expect((await call('add_review_note', {...add, kind: 'keep'})).code).toBe('invalid_kind');
+    const {entityId, id} = await call('add_review_note', add);
+    expect(entityId).toBeString();
+    expect(entityId).toBe(id);
+    expect(t.app.production.episode(episodeId).lines).toEqual(before.lines);
+    expect(await call('add_review_note', add)).toMatchObject({entityId, replayed: true});
+    expect((await call('add_review_note', {...add, requestReview: false})).code).toBe('request_key_reused');
+    const all = await call('list_review_notes');
+    expect(all.counts).toEqual({addressed: 1, fixed: 0, open: 1, reopened: 0});
+    expect(all.notes).toMatchObject([
+      {entityId: A, kind: 'keep', author: 'owner', state: 'open'},
+      {
+        entityId,
+        kind: 'fix',
+        author: 'agent',
+        authorLabel: 'Grokbot',
+        lineLabel: 'L2',
+        state: 'addressed',
+        rev: 1,
+        links: [],
+        history: [{action: 'suggested'}],
+      },
+      {entityId: B, author: 'owner', deleted: true},
+    ]);
+    expect((await call('list_review_notes', {author: 'agent', lineId: '2'})).notes).toEqual([all.notes[1]]);
+    expect((await call('list_review_notes', {author: 'owner'})).counts.addressed).toBe(0);
+    expect((await t.http('/v1/library')).body.episodes[0].toCheck).toBe(1);
+    expect((await t.http(`/v1/episodes/${episodeId}/note-reviews`)).body).toEqual(all);
+    expect((await t.http(`/v1/episodes/${episodeId}/agent-notes`)).body.items).toEqual([]);
+    expect((await t.http(`/v1/episodes/${episodeId}/agent-notes/${id}/dismiss`, {})).body.code).toBe('note_in_queue');
+    const verdict = (verdict: string) =>
+      t.http(`/v1/episodes/${episodeId}/note-reviews/verdict`, {
+        entityId,
+        verdict,
+        expectedRev: 1,
+        requestKey: verdict,
+      });
+    const beforeDecision = () =>
+      call('address_review_note', {entityIds: [entityId], summary: 'Changed', requestKey: 'premature'});
+    expect((await beforeDecision()).code).toBe('suggestion_needs_verdict');
+    await verdict('fixed');
+    expect((await beforeDecision()).code).toBe('suggestion_needs_verdict');
+    expect((await t.http('/v1/library')).body.episodes[0].toCheck).toBe(0);
+    await verdict('addressed');
+    expect((await t.http('/v1/library')).body.episodes[0].toCheck).toBe(1);
+    await verdict('reopened');
+    deliver(
+      t,
+      episodeId,
+      [{id: '7', entityId, at: 3, end: 4, kind: 'fix', comment: 'Yes, shorten', version: 2}],
+      'edit',
+    );
+    expect((await call('get_episode')).feedback.at(-1)).toMatchObject({
+      entityId,
+      author: 'agent',
+      authorLabel: 'Grokbot',
+      state: 'reopened',
+    });
+    const addressed = await call('address_review_note', {
+      entityIds: [entityId],
+      summary: 'Shortened',
+      requestKey: 'later',
+    });
+    expect(addressed.notes[0]).toMatchObject({state: 'addressed', rev: 2});
+    deliver(
+      t,
+      episodeId,
+      [{id: '7', entityId, at: 3, end: 4, kind: 'fix', comment: 'Yes, shorten', version: 3, deleted: true}],
+      'withdraw',
+    );
+    expect((await t.http('/v1/library')).body.episodes[0].toCheck).toBe(0);
+    expect((await call('list_review_notes', {author: 'agent'})).notes).toMatchObject([
+      {entityId, author: 'agent', deleted: true, comment: 'Yes, shorten'},
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+test('promote only selected Liliana comments, atomically and once, even across credentials and verdicts', async () => {
+  const t = setup();
+  try {
+    const {id: episodeId} = t.prepare('Liliana Part 2'),
+      source = t.agent('Grokbot', ['propose']),
+      bot = t.agent('Pod Bot', ['read', 'propose']);
+    const noteIds = ['df1ad14f', '1903fdec', 'dbfbacb3', '9ed700bb', '08b95260', '60c1bb32', '366eb449'];
+    const full = noteIds.map(prefix => prefix + '-1234-4321-8765-123456789abc');
+    const original = (i: number) => ({
+      episodeId,
+      at: i,
+      kind: i === 6 ? 'note' : 'fix',
+      comment: 'Suggestion ' + i,
+      requestKey: 'old-' + i,
+    });
+    for (const [i, id] of full.entries()) {
+      const added = (await t.call(source, 'add_review_note', original(i))).structuredContent;
+      t.app.store.db.query('UPDATE agent_review_notes SET id=? WHERE id=?').run(id, added.id);
+    }
+    const promote = async (options = {}, actor = bot) =>
+      (await t.call(actor, 'promote_review_notes', {episodeId, noteIds, ...options})).structuredContent;
+    const listed = () => t.app.noteReviews.list(episodeId);
+    expect((await promote({}, {...source, scopes: ['propose']})).code).toBe('forbidden');
+    expect((await promote({}, t.agent('Reader', ['read']))).code).toBe('forbidden');
+    expect((await promote({episodeId: t.prepare('other').id})).code).toBe('note_not_found');
+    expect(await promote()).toMatchObject({
+      dryRun: true,
+      notes: full.map(entityId => ({entityId, status: 'wouldPromote'})),
+    });
+    expect((await promote({noteIds: [...noteIds, 'aaaaaaaa'], dryRun: false})).code).toBe('note_not_found');
+    expect((await promote({noteIds: [noteIds[0], full[0]], dryRun: false})).code).toBe('duplicate_note');
+    expect(t.app.production.episodeNotes(episodeId)).toMatchObject({notes: [], seq: 0});
+    expect(listed()).toMatchObject({notes: [], reviewSeq: 0});
+    expect(t.app.reviewNotes.list(episodeId)).toHaveLength(7);
+    expect(await promote({dryRun: false})).toMatchObject({
+      notes: full.map(entityId => ({entityId, status: 'promoted'})),
+    });
+    expect(t.app.reviewNotes.list(episodeId)).toHaveLength(0);
+    expect(listed()).toMatchObject({
+      counts: {addressed: 7},
+      notes: full.map(entityId => ({
+        entityId,
+        author: 'agent',
+        authorLabel: 'Grokbot',
+        kind: 'fix',
+        state: 'addressed',
+      })),
+    });
+    expect(t.app.production.episodeNotes(episodeId).seq).toBe(7);
+    t.app.noteReviews.verdict({episodeId, entityId: full[0], verdict: 'fixed', requestKey: 'yes'}, {kind: 'owner'});
+    const before = listed();
+    expect(await promote({noteIds: full, dryRun: false})).toMatchObject({
+      notes: full.map(entityId => ({entityId, status: 'alreadyQueued'})),
+    });
+    expect((await t.call(source, 'add_review_note', original(0))).structuredContent).toMatchObject({
+      id: full[0],
+      replayed: true,
+    });
+    expect(listed()).toEqual(before);
+    expect(t.app.noteReviews.toCheck([episodeId])[episodeId]).toBe(6);
+    const extra = (await t.call(source, 'add_review_note', original(8))).structuredContent;
+    const clash = noteIds[0] + extra.id.slice(8);
+    t.app.store.db.query('UPDATE agent_review_notes SET id=? WHERE id=?').run(clash, extra.id);
+    expect((await promote({dryRun: false})).code).toBe('ambiguous_note');
+    t.app.reviewNotes.dismiss(episodeId, clash);
+    expect((await promote({dryRun: false, noteIds: [clash]})).code).toBe('ineligible_note');
+  } finally {
+    await t.close();
+  }
+});

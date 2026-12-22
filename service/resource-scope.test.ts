@@ -240,6 +240,7 @@ const table: Record<string, 'global' | 'filtered' | ((w: World) => Record<string
   generate_episode: w => ({episodeId: w.episode, revision: 1}),
   delete_episode: w => ({episodeId: w.sibling}),
   add_review_note: w => ({episodeId: w.episode, at: 1, kind: 'note', comment: 'Scoped note.'}),
+  promote_review_notes: w => ({episodeId: w.episode, noteIds: ['df1ad14f']}),
   list_review_notes: w => ({episodeId: w.episode}),
   link_review_note: w => ({
     episodeId: w.episode,
@@ -731,6 +732,34 @@ test('agent connection endpoints validate, store and return the resource scope; 
       expect(denied.structuredContent.code).toBe('out_of_scope');
       const allowed = (await client.callTool({name: 'get_episode', arguments: {episodeId: a.episode}})) as any;
       expect(allowed.isError).toBeFalsy();
+      const suggestion = {
+        kind: 'fix',
+        comment: 'Shorten this gap?',
+        at: 2,
+        requestReview: true,
+        requestKey: 'check-gap',
+      };
+      const add = (versionId: string) =>
+        client.callTool({name: 'add_review_note', arguments: {...suggestion, versionId}});
+      expect(await add(b.version)).toMatchObject({isError: true, structuredContent: {code: 'out_of_scope'}});
+      const result = await add(a.version);
+      expect(result).toMatchObject({structuredContent: {episodeId: a.episode, entityId: expect.any(String)}});
+      const queued = await client.callTool({
+        name: 'list_review_notes',
+        arguments: {episodeId: a.episode, author: 'agent'},
+      });
+      expect(queued).toMatchObject({
+        structuredContent: {
+          notes: [
+            {
+              entityId: (result.structuredContent as {entityId: string}).entityId,
+              author: 'agent',
+              authorLabel: 'Show A agent',
+              state: 'addressed',
+            },
+          ],
+        },
+      });
       const shows = (await client.callTool({name: 'list_shows', arguments: {}})) as any;
       expect(shows.structuredContent.items.map((s: {id: string}) => s.id)).toEqual([a.show]);
     } finally {

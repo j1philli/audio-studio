@@ -339,3 +339,51 @@ test("the owner's last decision lands last, and a lost reply never hides a newer
     fixture.close();
   }
 });
+
+test('unchanged clients pull suggestions as To check, judge them, and see each other’s verdicts', async () => {
+  const f = service();
+  try {
+    const mac = device(f),
+      phone = device(f),
+      episodeId = f.ep.id;
+    const suggest = (at: number, comment: string) =>
+      f.mcp('add_review_note', {episodeId, at, kind: 'fix', comment, requestReview: true, requestKey: comment});
+    const first = await suggest(1, 'Keep this pause?'),
+      second = await suggest(3, 'Shorten this pause?');
+    for (const d of [mac, phone]) {
+      expect(await d.pull()).toMatchObject({ok: true, changed: 2});
+      expect(await d.queue()).toMatchObject({
+        available: true,
+        toCheck: 2,
+        waiting: 0,
+        items: [
+          {
+            entityId: first.entityId,
+            state: 'addressed',
+            title: first.comment,
+            by: 'Pod Bot',
+            referenceAvailable: false,
+            located: true,
+            start: 1,
+            rev: 1,
+          },
+          {entityId: second.entityId, state: 'addressed', title: second.comment, by: 'Pod Bot', start: 3, rev: 1},
+        ],
+      });
+      expect(await d.pull()).toMatchObject({ok: true, changed: 0});
+    }
+    expect(await phone.verdict(f.url, first.entityId, 'fixed', 1)).toMatchObject({ok: true});
+    expect(await mac.verdict(f.url, second.entityId, 'reopened', 1, 'Trim a beat')).toMatchObject({ok: true});
+    for (const d of [mac, phone]) expect(await d.send()).toMatchObject({ok: true, sent: 1});
+    for (const d of [mac, phone]) {
+      await d.pull();
+      expect(await d.queue()).toMatchObject({toCheck: 0, waiting: 1, fixed: 1, unsent: 0});
+    }
+    expect((await f.mcp('list_review_notes', {episodeId})).notes).toMatchObject([
+      {entityId: first.entityId, author: 'agent', state: 'fixed'},
+      {entityId: second.entityId, author: 'agent', state: 'reopened', ownerReply: 'Trim a beat'},
+    ]);
+  } finally {
+    f.close();
+  }
+});

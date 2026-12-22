@@ -219,8 +219,8 @@ export function createService(options: ServiceOptions = {}) {
   // W11 span retakes: word timings from provider transcriptions, and the splice before publishing.
   production.takes.words = (episode, job) => transcriptions.recordingWords(episode, job);
   worker.finishAudio = (job, wav, metadata) => production.takes.finishAudio(job, wav, metadata);
-  const reviewNotes = new ReviewNotes(store.db, production);
   const noteReviews = new NoteReviews(store.db, production);
+  const reviewNotes = new ReviewNotes(store.db, production, noteReviews);
   // ARCH-5: one background engine. The provider journal's lease fences every lane, recovers all of them
   // on adoption, and is the only tick entry point (interval and post-mutation kicks alike).
   let lastSweep = Date.now();
@@ -300,7 +300,7 @@ export function createService(options: ServiceOptions = {}) {
   );
   // Live changes: the writes the apps show announce their topics (live-hooks.ts).
   const pairing = new Pairing(store.db);
-  liveHooks({store, production, agents, sync, journal: providerJournal, fish, pairing, noteReviews});
+  liveHooks({store, production, agents, sync, journal: providerJournal, fish, pairing, noteReviews, reviewNotes});
   const auth = new OwnerAuth(token, origin.startsWith('https:'), pairing),
     identify = identifier(auth, agentTokens);
   const mcp = createMcpEndpoint({registry, origin, identify});

@@ -139,8 +139,8 @@ Modern streamable HTTP and older MCP clients are supported. Start with tool disc
 - `list_line_takes`, `get_take_response`, `request_line_retake` (also span retakes: `range` or `sentence`),
   `adopt_line_take`, `resume_episode`;
 - `list_review_notes` (read scope), `link_review_note` and `address_review_note` (propose scope)
-  for the owner’s notes. See [Review notes](#review-notes) below.
-- `add_review_note` (propose scope; shown in the app's Review section under the connection's name);
+  for shared review notes. See [Review notes](#review-notes) below.
+- `add_review_note` (propose scope) and `promote_review_notes` (read and propose scopes)
 - `analyze_mix`, `audit_audio_range`, `analyze_speech_delivery`, `compare_mix_versions` (read scope, [mix checks](#mix-checks)).
 - `list_sync_versions`, `get_sync_version`, `get_sync_review_note`, `propose_sync_edits` (gain up
   to +12 dB, timing, remove, automation swells/dips, and split, so a branch can cut a sentence inside a
@@ -171,11 +171,37 @@ the same rule.
 
 ### Review notes
 
-Call `list_review_notes` with just `episodeId` to read every owner note in script order.
+To ask for a decision **before editing audio**, call `add_review_note` with
+`kind: "fix"` and `requestReview: true`. For example,
+
+```json
+{"episodeId":"11111111-1111-4111-8111-111111111111","at":42.5,"end":44,"lineId":"6","kind":"fix","comment":"Shorten the pause here?","requestReview":true,"requestKey":"pause-L6-1"}
+```
+
+Supply exactly one of `episodeId` or `versionId`. Times are in seconds. The end,
+line and retry key are optional. Reuse the same key when retrying. No audio changes.
+The returned `entityId` is the comment ID. It starts in `addressed` (To check) with a
+`suggested` history entry and a summary saying no audio changed. In the apps, open
+Review → To check. In the web console use Check notes on the episode. **Fixed**
+means leave it alone. **Needs work** sets `reopened` and may include an `ownerReply`.
+The first address requires Needs work. Wait for that verdict before editing, then use
+`address_review_note` with a summary of what changed to request another listen.
+
+Without `requestReview`, comments stay separate in Review. To move selected agent
+comments into the queue, call `promote_review_notes` with the full `episodeId` and
+`noteIds` (1–50 UUIDs or unique eight-hex prefixes). Preview is the default.
+Check the preview and repeat with the returned full IDs and `dryRun: false`.
+The batch is atomic. Unknown, ambiguous, repeated, dismissed, owner or praise
+comments are refused. A `note` becomes a `fix` in the queue. Original IDs, authors,
+and request keys survive. Retrying skips previously queued notes, even after a verdict.
+
+Call `list_review_notes` with just `episodeId` to read every shared note in script order.
 The owner HTTP equivalent is `GET /v1/episodes/{id}/note-reviews`. Each note has a
 `kind` (`fix` or `keep` for praise), a `state` (`open`, `addressed`, `fixed` or `reopened`)
 and a `deleted` flag for withdrawals. An open keep note can contain a request such as
-“Use this for socials.” Agent comments created with `add_review_note` are separate.
+“Use this for socials.” Each note includes `entityId`, `author` (`owner` or `agent`)
+and `authorLabel`. The optional `author` filter limits both notes and counts.
+A verdict or device edit never changes authorship.
 
 For pending fixes, pass `includePraise: false`, `includeDeleted: false` and
 `states: ["open", "reopened"]`. You can also filter by `line` or `lineId`. Skip old

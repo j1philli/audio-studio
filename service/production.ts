@@ -2107,6 +2107,45 @@ export class Production {
       return {status: 'retired', deliveryId: input.deliveryId, created: 0, conflict: false};
     })();
   }
+  private nextNoteSeq(id: string) {
+    const seq = (this.store.get<number>(noteSeqKey(id)) ?? 0) + 1;
+    this.store.set(noteSeqKey(id), seq);
+    return seq;
+  }
+  /** Insert a shared marker in the caller's queue transaction. No device delivery, timeline or audio was made. */
+  insertSuggestion(episode: string, note: {id: string; at: number; end: number; comment: string}, now: number) {
+    const clientId = 'review-suggestions';
+    const {id, at, end, comment} = note;
+    if (
+      this.store.db
+        .query(
+          "SELECT 1 FROM episode_feedback_v2 WHERE episode=? AND (json_extract(data,'$.entityId')=? OR (client=? AND note=?))",
+        )
+        .get(episode, id, clientId, id)
+    )
+      throw new Conflict('The suggestion ID already belongs to a note.', {code: 'note_id_conflict'});
+    this.store.db.query('INSERT INTO episode_feedback_v2 VALUES (?,?,?,?)').run(
+      episode,
+      clientId,
+      id,
+      JSON.stringify({
+        id,
+        entityId: id,
+        at,
+        end,
+        comment,
+        kind: 'fix',
+        version: 1,
+        deleted: false,
+        clientId,
+        updatedBy: clientId,
+        seq: this.nextNoteSeq(episode),
+        updated: now,
+        localRevision: 0,
+        status: 'marked_for_review',
+      }),
+    );
+  }
   feedback(id: string, raw: unknown) {
     try {
       this.stored(id);
@@ -2171,8 +2210,7 @@ export class Production {
           throw new DeliveryRejection(
             'Review note version conflict. Preserve both versions and reconcile before sending.',
           );
-        const seq = (this.store.get<number>(noteSeqKey(id)) ?? 0) + 1;
-        this.store.set(noteSeqKey(id), seq);
+        const seq = this.nextNoteSeq(id);
         this.store.db.query('INSERT OR REPLACE INTO episode_feedback_v2 VALUES (?,?,?,?)').run(
           id,
           previous?.client ?? input.clientId,

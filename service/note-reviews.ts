@@ -4,7 +4,8 @@
  * marks it `fixed`, or `reopened` (needs review again). A note with no row here is `open` (a link alone makes an
  * `open` row, so the devices see the link).
  *
- * `rev` counts the agent's addresses of a note: a verdict names the rev it judged (`expectedRev`) and is refused
+ * Suggestions start addressed at rev 1 without audio changes. Wait for Needs work before addressing one.
+ * `rev` counts requests for an owner verdict: a verdict names the rev it judged (`expectedRev`) and is refused
  * once the agent changed the note again. Links and verdicts keep the rev. `seq` orders every change (per note and
  * per episode, `reviewSeq`), so a device keeps the newest state it has seen.
  *
@@ -168,7 +169,7 @@ export class NoteReviews {
     const note = notes.get(entity);
     if (!note)
       throw new NotFound(
-        'This episode has no owner note with that entityId. list_review_notes lists them (agent notes from add_review_note are not part of the queue).',
+        'No shared review note has that entityId. See list_review_notes or promote_review_notes for agent comments.',
         {code: 'note_not_found', details: {entityId: entity}},
       );
     if (note.deleted)
@@ -320,6 +321,35 @@ export class NoteReviews {
     ).n;
   }
 
+  /** Called inside the agent note transaction. An absolute timestamp is real, a before-audio anchor would be invented. */
+  suggest(
+    note: {
+      episodeId: string;
+      id: string;
+      at: number;
+      end: number;
+      comment: string;
+      lineId: string;
+      from: {connectionId: string; label: string};
+    },
+    actor: NoteReviewActor,
+  ) {
+    const {episodeId, id, from, lineId} = note,
+      now = Date.now(),
+      author: NoteReviewActor =
+        from.connectionId === 'owner' ? {kind: 'owner'} : {kind: 'agent', id: from.connectionId, label: from.label},
+      summary = `Suggestion${lineId ? ' · L' + lineId : ''} · No audio change`;
+    this.production.insertSuggestion(episodeId, note, now);
+    this.put(
+      episodeId,
+      id,
+      {state: 'addressed', rev: 1, summary, reply: '', updated: now, by_kind: author.kind, by_label: from.label},
+      author,
+    );
+    this.event(episodeId, id, 1, 'suggested', 'addressed', actor, JSON.stringify({summary, author: from.label}), now);
+    this.activity(episodeId, 'review_note_suggested', id, {by: actorLabel(actor), author: from.label}, now);
+  }
+
   /** Links takes or edits to a note without changing its state (work in progress). */
   link(raw: unknown, actor: NoteReviewActor) {
     const v = linkInput.parse(raw);
@@ -350,7 +380,7 @@ export class NoteReviews {
   }
 
   /**
-   * Marks notes addressed (from any state: a new change on a fixed note asks the owner to listen again), with a
+   * Marks notes addressed (an initial suggestion must first receive Needs work), with a
    * summary and any links. All or nothing: one note that cannot be addressed refuses the whole call.
    */
   address(raw: unknown, actor: NoteReviewActor) {
@@ -386,6 +416,18 @@ export class NoteReviews {
               state: prior?.state ?? 'open',
               ownerReply: prior?.reply ?? '',
             },
+          });
+        // A suggestion asks for a decision before any work. Don't overwrite that request or a no-change verdict.
+        if (
+          prior?.rev === 1 &&
+          prior.state !== 'reopened' &&
+          this.db
+            .query("SELECT 1 FROM note_review_events WHERE episode=? AND entity=? AND action='suggested'")
+            .get(v.episodeId, entity)
+        )
+          throw new Conflict('Wait for the owner to mark the suggestion Needs work before addressing it.', {
+            code: 'suggestion_needs_verdict',
+            details: {entityId: entity, state: prior.state},
           });
         const added = this.addLinks(v.episodeId, entity, v.links, actor, now),
           same = prior?.state === 'addressed' && prior.summary === v.summary && added === 0;
@@ -534,6 +576,23 @@ export class NoteReviews {
     };
   }
 
+  /** A device may rewrite the marker and a verdict changes by_kind. Only the source comment records authorship. */
+  private authors(episode: string) {
+    const rows = this.db
+      .query(`SELECT id,principal,label,json_extract(payload,'$.lineId') AS lineId FROM agent_review_notes
+      WHERE episode=? AND (json_extract(payload,'$.requestReview')=1 OR json_extract(payload,'$.promoted')=1)`)
+      .all(episode) as {id: string; principal: string | null; label: string; lineId: string}[];
+    const sources = new Map(rows.map(r => [r.id, r]));
+    return (id: string) => {
+      const source = sources.get(id);
+      return {
+        author: source?.principal ? ('agent' as const) : ('owner' as const),
+        authorLabel: source?.label ?? 'Owner',
+        ...(source?.lineId ? {lineId: source.lineId} : {}),
+      };
+    };
+  }
+
   /** Enrich read responses only. Stored feedback and version snapshots keep their strict wire formats. */
   withStates<T extends {id: string; clientId?: string; entityId?: string}>(episode: string, feedback: T[]) {
     if (!feedback.length) return [];
@@ -545,9 +604,17 @@ export class NoteReviews {
         >[]
       ).map(r => [r.entity, r.state]),
     );
+    const authorOf = this.authors(episode);
     return feedback.map(n => {
-      if (!n.entityId) return {...n, ...legacyIdentity(n.clientId ?? 'legacy', n.id), state: 'open'};
-      return {...n, state: states.get(n.entityId) ?? 'open'};
+      if (!n.entityId)
+        return {
+          ...n,
+          ...legacyIdentity(n.clientId ?? 'legacy', n.id),
+          author: 'owner',
+          authorLabel: 'Owner',
+          state: 'open',
+        };
+      return {...n, ...authorOf(n.entityId), state: states.get(n.entityId) ?? 'open'};
     });
   }
 
@@ -583,19 +650,21 @@ export class NoteReviews {
     return counts;
   }
 
-  /** All owner notes in every state, including praise and withdrawals unless explicitly excluded. */
+  /** All shared notes in every state, including praise and withdrawals unless explicitly excluded. */
   list(
     episode: string,
     filter: {
       line?: number;
       lineId?: string;
       states?: NoteReviewState[];
+      author?: 'agent' | 'owner';
       includeDeleted?: boolean;
       includePraise?: boolean;
     } = {},
   ) {
     this.production.episode(episode);
-    const notes = this.notes(episode, true),
+    const authorOf = this.authors(episode),
+      notes = this.notes(episode, true),
       reviews = this.reviewsOf(episode),
       links = this.linksOf(episode),
       history = new Map<string, EventRow[]>();
@@ -613,12 +682,14 @@ export class NoteReviews {
     const line = filter.line ?? (filter.lineId !== undefined ? Number(filter.lineId) : undefined),
       clusters: {id: string; at: number; end: number; comment: string; deleted: boolean; lineId: string}[] = [];
     for (const n of notes.values()) {
+      const source = authorOf(n.entityId);
+      if (filter.author && source.author !== filter.author) continue;
       if (n.kind === 'keep' && filter.includePraise === false) continue;
       const r = reviews.get(n.entityId),
         state = (r?.state ?? 'open') as NoteReviewState,
-        lines = noteLines(n),
+        lines = source.lineId && /^\d+$/.test(source.lineId) ? [Number(source.lineId)] : noteLines(n),
         clipIds = [...new Set((n.anchor?.references ?? []).map(ref => ref.clipId ?? '').filter(Boolean))],
-        lineId = lines.length ? String(lines[0]) : '';
+        lineId = source.lineId ?? (lines.length ? String(lines[0]) : '');
       if (!n.deleted) {
         counts[state]++;
         // address_review_note rejects an entire batch if any id is praise.
@@ -630,6 +701,8 @@ export class NoteReviews {
       if (line !== undefined && !lines.includes(line)) continue;
       items.push({
         entityId: n.entityId,
+        author: source.author,
+        authorLabel: source.authorLabel,
         ...(n.readOnly ? {readOnly: true} : {}),
         kind: n.kind,
         comment: n.comment ?? '',

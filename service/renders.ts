@@ -835,26 +835,62 @@ export class Renders {
   private reviewLabels(
     episode: string,
     version: string | null,
-    review: readonly {at: number; end: number; kind: string; comment: string; deleted?: boolean}[],
+    review: readonly {entityId?: string; at: number; end: number; kind: string; comment: string; deleted?: boolean}[],
     duration: number,
   ): ReviewLabel[] {
-    const notes: ReviewLabel[] = review
-      .filter(m => !m.deleted && Number.isFinite(m.at))
-      .map(m => ({
+    // Shared suggestions travel in snapshots. Read their author from the source, never add that comment twice.
+    const notes: ReviewLabel[] = [],
+      authors = new Map<string, string>(),
+      inSnapshot = new Set(review.map(n => n.entityId));
+    let shared: Map<string, (typeof review)[number]> | undefined;
+    const rows = this.db
+      .query('SELECT id,version,label,payload FROM agent_review_notes WHERE episode=? ORDER BY created,rowid')
+      .all(episode) as {id: string; version: string | null; label: string; payload: string}[];
+    for (const row of rows) {
+      const p = JSON.parse(row.payload) as {
+        at: number;
+        end: number;
+        kind: string;
+        comment: string;
+        dismissed?: number;
+        requestReview?: boolean;
+        promoted?: boolean;
+      };
+      if (p.requestReview || p.promoted) {
+        authors.set(row.id, row.label);
+        // A snapshot may predate promotion (or the render may use generated audio without a snapshot).
+        // Use the current feedback until a snapshot carries the marker, including edits and withdrawals.
+        if (inSnapshot.has(row.id)) continue;
+        shared ??= new Map(
+          (this.db.query('SELECT data FROM episode_feedback_v2 WHERE episode=?').all(episode) as {data: string}[]).map(
+            r => {
+              const marker = JSON.parse(r.data);
+              return [marker.entityId, marker];
+            },
+          ),
+        );
+      }
+      if (p.dismissed || (row.version !== null && row.version !== version)) continue;
+      const marker = p.requestReview || p.promoted ? shared?.get(row.id) : undefined;
+      if (marker?.deleted) continue;
+      const label = marker ?? p;
+      notes.push({
+        at: label.at,
+        end: Math.max(label.at, label.end),
+        kind: label.kind,
+        comment: label.comment,
+        from: row.label,
+      });
+    }
+    for (const m of review) {
+      if (m.deleted || !Number.isFinite(m.at)) continue;
+      notes.push({
         at: m.at,
         end: Math.max(m.at, m.end ?? m.at),
         kind: m.kind,
         comment: m.comment ?? '',
-        from: 'Owner',
-      }));
-    const rows = this.db
-      .query('SELECT version,label,payload FROM agent_review_notes WHERE episode=? ORDER BY created,rowid')
-      .all(episode) as {version: string | null; label: string; payload: string}[];
-    for (const row of rows) {
-      if (row.version !== null && row.version !== version) continue;
-      const p = JSON.parse(row.payload) as {at: number; end: number; kind: string; comment: string; dismissed?: number};
-      if (p.dismissed) continue;
-      notes.push({at: p.at, end: Math.max(p.at, p.end), kind: p.kind, comment: p.comment, from: row.label});
+        from: authors.get(m.entityId ?? '') ?? 'Owner',
+      });
     }
     return notes
       .filter(n => n.at <= duration)
