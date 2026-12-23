@@ -353,6 +353,37 @@ export function addMusicHiddenTables(db: Database) {
 }
 // ---- end v17 --------------------------------------------------------------------------------------
 
+// ---- v18: indexes for the reads the apps repeat ----------------------------------------------------
+/**
+ * Every episode read looks its lines' takes up by (episode, line), sync reads walk one episode's versions, and the
+ * library totals each archived episode's held credits. Without these each one scanned a whole table (every episode's rows;
+ * `cloud_versions` also stores multi-megabyte bodies, so its graph reads from a covering index). Only indexes: an
+ * older build ignores them, and re-running after a rollback to 17 is a no-op.
+ */
+const readIndexes: readonly {table: string; sql: string}[] = [
+  {
+    table: 'episode_takes',
+    sql: 'CREATE INDEX IF NOT EXISTS episode_takes_line ON episode_takes(episode,line,created)',
+  },
+  {
+    table: 'cloud_versions',
+    sql: 'CREATE INDEX IF NOT EXISTS cloud_versions_graph ON cloud_versions(episode,id,parents)',
+  },
+  {
+    table: 'cloud_branch_state',
+    sql: 'CREATE INDEX IF NOT EXISTS cloud_branch_state_episode ON cloud_branch_state(episode,state)',
+  },
+  {
+    table: 'note_review_events',
+    sql: 'CREATE INDEX IF NOT EXISTS note_review_events_entity ON note_review_events(episode,entity,seq)',
+  },
+];
+export function addReadIndexes(db: Database) {
+  for (const {table, sql} of readIndexes)
+    if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) db.exec(sql);
+}
+// ---- end v18 --------------------------------------------------------------------------------------
+
 export const migrations: readonly Migration[] = [
   {
     version: 1,
@@ -480,6 +511,12 @@ export const migrations: readonly Migration[] = [
     version: 17,
     description: 'Hidden music library tracks (music_hidden).',
     up: addMusicHiddenTables,
+  },
+  // v18: indexes only (see readIndexes above). Re-runnable after a rollback to 17.
+  {
+    version: 18,
+    description: 'Indexes for episode takes, version graphs, branch states and note events.',
+    up: addReadIndexes,
   },
 ];
 

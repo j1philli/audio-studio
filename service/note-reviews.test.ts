@@ -591,7 +591,7 @@ test('empty taps on one line come back as one cluster to address together', asyn
 
 test('schema 16 adds the review tables; rerunning after a rollback to 15 is a no-op', () => {
   const db = new Database(':memory:');
-  expect(migrate(db)).toBe(17);
+  expect(migrate(db)).toBe(18);
   expect(migrations[15].version).toBe(16);
   const tables = (db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as {name: string}[]).map(
     r => r.name,
@@ -602,8 +602,8 @@ test('schema 16 adds the review tables; rerunning after a rollback to 15 is a no
   db.query("INSERT INTO note_reviews VALUES ('e','n','fixed',1,'s','',1,'owner','owner','Owner')").run();
   // deploy-32 (schema 15) needs user_version lowered to start; the rows stay, and v16 runs again harmlessly.
   db.exec('PRAGMA user_version=15');
-  expect(migrate(db)).toBe(17);
-  expect(schemaVersion(db)).toBe(17);
+  expect(migrate(db)).toBe(18);
+  expect(schemaVersion(db)).toBe(18);
   expect((db.query('SELECT COUNT(*) AS n FROM note_reviews').get() as {n: number}).n).toBe(1);
   db.close();
 });

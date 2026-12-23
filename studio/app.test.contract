@@ -499,6 +499,45 @@ test "listening position and workspace restore for the same document"
   expect state at <= 5.1
   expect state viewMode == "listen"
 
+test "a direction saves as typed, stays while its reading waits, and a failed save goes again"
+  at "/shows/1/episodes/assets%2Ftrial.wav"
+  size 402x874
+  clock data
+  clock +1
+  clock data
+  tap "clip-1"
+  tap "performance-panel"
+  tap "passage-listen"
+  clock settle
+  type "direction" "Quiet and close."
+  tap "next-passage"
+  clock settle
+  clock +1
+  clock settle
+  expect text "direction" == ""
+  tap "previous-passage"
+  clock settle
+  clock +1
+  clock settle
+  expect text "direction" == "Quiet and close."
+  fail source setDirection times 1
+  type "direction" "Quiet, then warmer."
+  clock data
+  expect text "direction" == "Quiet, then warmer."
+  clock +2000
+  clock data
+  clock +500
+  clock data
+  clock +1
+  clock data
+  expect state directionDrafts.length == 0
+  reload
+  clock data
+  clock +1
+  clock data
+  clock settle
+  expect text "direction" == "Quiet, then warmer."
+
 test "volume gesture makes one reversible edit and direction opens in Takes"
   at "/shows/1/episodes/assets%2Ftrial.wav"
   size 402x874

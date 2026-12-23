@@ -1,4 +1,5 @@
 // Takes: retake settings and requests, leaving and invalidating a preview, hearing takes and history, using a take.
+use DirectionDraft from "./shapes.contract"
 
 members Studio
   action setRetentionKeep(v: number)
@@ -8,8 +9,59 @@ members Studio
   action editRetakeText(v: string)
     retakeText = v
   action editRetakeDirection(v: string)
+    holdDirection(focusedClip, v)
+  // A clip's direction saves as it is typed, one save at a time: words typed during a save go right after it.
+  // Reading the workspace and the takes again costs far more than the save, so that waits for a pause. A draft
+  // stands for the clip's direction until then; one that could not be saved waits for its episode.
+  state directionDrafts: DirectionDraft[] = []
+  derive directionsWaiting = directionDrafts.filter(d => d.source == project.src and not d.sent)
+  derive directionsHeld = directionDrafts.filter(d => d.source == project.src).map(d => `${d.id}|${d.text}`).join(",")
+  action holdDirection(id: string, v: string)
+    let clear = not pending(directionSaved)
     retakeDirection = v
-    send directionSaved = setDirection(project.src, focusedClip, v)
+    directionDrafts = directionDrafts.filter(d => d.source != project.src or d.id != id).concat([DirectionDraft(source=project.src,id=id,text=v,sent=clear)])
+    if clear
+      send directionSaved = setDirection(project.src, id, v)
+  state directionFailed = false
+  action afterDirectionSaved
+    match directionSaved
+      case some(r)
+        directionFailed = not r.ok
+        if not r.ok
+          directionDrafts = directionDrafts.map(d => (d.source == r.source and d.id == r.id ? DirectionDraft(d,sent=false) : d))
+      case none
+  task saveNextDirection when directionsWaiting.length > 0 and not pending(directionSaved) and not directionFailed
+    after(1, saveDirection)
+  task saveDirectionAgain when directionsWaiting.length > 0 and directionFailed
+    every(2000, saveDirection)
+  action saveDirection
+    if not pending(directionSaved)
+      match first(directionsWaiting)
+        case some(d)
+          directionDrafts = directionDrafts.map(x => (x.source == d.source and x.id == d.id ? DirectionDraft(x,sent=true) : x))
+          send directionSaved = setDirection(d.source, d.id, d.text)
+        case none
+  task showDirections when directionsHeld != "" and directionsWaiting.length == 0 and not pending(directionSaved) key=directionsHeld
+    after(500, showDirections)
+  action showDirections
+    match first(directionDrafts.filter(d => d.source == project.src and d.sent).slice(-1))
+      case some(d)
+        send directionShown = setDirection(d.source, d.id, d.text)
+      case none
+  // The workspace has been read again since, so it holds what was saved before that.
+  action afterDirectionShown
+    match directionShown
+      case some(r)
+        if r.ok
+          directionDrafts = directionDrafts.filter(d => d.source != r.source or not d.sent or workspace.clips.filter(c => c.id == d.id and c.direction != d.text).length > 0)
+        else
+          directionDrafts = directionDrafts.map(d => (d.source == r.source and d.id == r.id ? DirectionDraft(d,sent=false) : d))
+      case none
+  // Saved words of an episode that is no longer open need no showing: opening it reads them.
+  task forgetSavedDirections when directionDrafts.filter(d => d.source != project.src and d.sent).length > 0 and not pending(directionSaved) and not pending(directionShown)
+    after(1, forgetSavedDirections)
+  action forgetSavedDirections
+    directionDrafts = directionDrafts.filter(d => d.source == project.src or not d.sent)
   action setRipple(v: bool)
     leavePreview()
     rippleTake = v

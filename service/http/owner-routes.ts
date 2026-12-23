@@ -362,8 +362,8 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
     route('owner', 'GET', pattern(`/v1/episodes/${ID}`), async ({params: [id]}) => {
       // The app lays the generated episode out from this reply: measure line and music loudness first, but
       // never hold the read for long (R4): what is still measuring shows up on the next read.
-      await production.measureLoudness(id, {waitMs: READ_MEASURE_WAIT_MS}).catch(() => undefined);
-      const episode = production.episode(id);
+      const measured = await production.measureLoudness(id, {waitMs: READ_MEASURE_WAIT_MS}).catch(() => undefined),
+        episode = measured?.episode ?? production.episode(id);
       return json({...episode, feedback: d.noteReviews.withStates(id, episode.feedback)});
     }),
     // W11: soft-delete an episode (tombstone; receipts and activity are kept), and the audit list.

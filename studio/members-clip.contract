@@ -28,7 +28,7 @@ members Studio
   state dragScale = 1
   state dragSource = ""
   state dragRevision = -1
-  resource detailArrangement = arrangement(project.src, project.revision, detailStart, detailSpan) when clipPaneRoute(top(nav).name, wide) as shape Arrangement else empty()
+  resource detailArrangement = arrangement(project.src, project.revision, detailStart, detailSpan) when clipPaneRoute(top(nav).name, wide) and passageView == "arrange" as shape Arrangement else empty()
   derive focusedStart = sum(workspace.clips.filter(c => c.id == focusedClip).map(c => c.start))
   derive focusedEnd = sum(workspace.clips.filter(c => c.id == focusedClip).map(c => c.end))
   derive orderedClips = sortBy(workspace.clips, c => c.start)

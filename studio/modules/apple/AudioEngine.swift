@@ -112,6 +112,53 @@ final class StudioAudioEngine {
     static let normalizedVersion = 2
     /// The `normalized/` file name for a source: 64 hex characters (the cache inventory's shape) and `.wav`.
     func normalizedName(_ path: String) -> String { digest("normalized-v\(Self.normalizedVersion):" + path) + ".wav" }
+    private let playableLock = NSLock()
+    private var playable: [String:(size:Int,modified:Date,plain:Bool)] = [:]
+    /// Whether a recording already is what `normalize` would write, one channel or two: 44.1 kHz 16-bit PCM. The
+    /// mix reads it in place, sample for sample the same, so it needs no second copy. The answer is remembered by
+    /// path, size and modification date.
+    func plain(_ url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? -1, modified = attributes[.modificationDate] as? Date ?? .distantPast
+        playableLock.lock()
+        if let known = playable[url.path], known.size == size, known.modified == modified { playableLock.unlock(); return known.plain }
+        playableLock.unlock()
+        var plain = false
+        if url.pathExtension.lowercased() == "wav", let file = try? AVAudioFile(forReading: url) {
+            let format = file.fileFormat, stream = format.streamDescription.pointee
+            plain = stream.mFormatID == kAudioFormatLinearPCM && stream.mBitsPerChannel == 16 && stream.mFormatFlags & kAudioFormatFlagIsFloat == 0 &&
+                format.sampleRate == Self.rate && (1...2).contains(format.channelCount) &&
+                Double(file.length) >= 0.05 * Self.rate && Double(file.length) <= 7200 * Self.rate
+        }
+        playableLock.lock(); playable[url.path] = (size, modified, plain); playableLock.unlock()
+        return plain
+    }
+    /// The file the mix reads for a recording: the recording itself when it is `plain`, else its converted copy.
+    func mixSource(_ path: String, cancelled:()->Bool = { false }) throws -> URL {
+        let original = try resolve(path)
+        return plain(original) ? original : try normalized(path, cancelled:cancelled)
+    }
+    /// Converts every recording that needs it before a mix opens them, a few at a time: the first opening of a long
+    /// episode converts each of its lines. A recording that fails is left for the mix to report in its own order.
+    func prepare(_ paths: [String], cancelled:()->Bool = { false }) {
+        var waiting: [String] = []
+        for path in Set(paths) {
+            if cancelled() { return }
+            guard let original = try? resolve(path), !plain(original) else { continue }
+            if !FileManager.default.fileExists(atPath: data.appendingPathComponent("normalized/" + normalizedName(path)).path) { waiting.append(path) }
+        }
+        if waiting.isEmpty { return }
+        let lock = NSLock(), workers = min(waiting.count, max(1, min(4, ProcessInfo.processInfo.activeProcessorCount - 2)))
+        withoutActuallyEscaping(cancelled) { cancelled in
+            DispatchQueue.concurrentPerform(iterations: workers) { _ in
+                while !cancelled() {
+                    lock.lock(); let next = waiting.popLast(); lock.unlock()
+                    guard let next else { return }
+                    autoreleasepool { _ = try? normalized(next, cancelled: cancelled) }
+                }
+            }
+        }
+    }
     func normalized(_ path: String, cancelled:()->Bool = { false }) throws -> URL {
         // Live configuration and export run on independent worker queues. Publish
         // a complete cache file once; neither reader can see a partial conversion.
@@ -184,6 +231,8 @@ final class StudioAudioEngine {
         var clips: [Clip]
         let buffer: AVAudioPCMBuffer
         let input: AVAudioPCMBuffer
+        /// A one-channel recording's samples, which both sides of the mix read.
+        let mono: AVAudioPCMBuffer
         var peak: Float = 0
         var clipped = 0
         var limited = 0
@@ -221,6 +270,8 @@ final class StudioAudioEngine {
             self.duration = duration; frames = Int64((duration * StudioAudioEngine.rate).rounded())
             buffer = AVAudioPCMBuffer(pcmFormat:engine.format,frameCapacity:4096)!
             input = AVAudioPCMBuffer(pcmFormat:engine.format,frameCapacity:4096)!
+            mono = AVAudioPCMBuffer(pcmFormat:AVAudioFormat(standardFormatWithSampleRate:StudioAudioEngine.rate,channels:1)!,frameCapacity:4096)!
+            engine.prepare(entries.compactMap { $0["src"] as? String },cancelled:cancelled)
             var metadata: [String: (URL,Int64)] = [:], prepared: [Clip] = [], ids = Set<String>()
             for (index,entry) in entries.enumerated() {
                 if cancelled() { throw engine.fail("Audio preparation cancelled.") }
@@ -232,7 +283,7 @@ final class StudioAudioEngine {
                 guard ids.insert(id).inserted else { throw engine.fail("Clip identities must be unique.") }
                 let info: (URL,Int64)
                 if let cached = metadata[src] { info = cached }
-                else { let url = try engine.normalized(src,cancelled:cancelled); info = (url,try engine.frameLength(url)); metadata[src] = info }
+                else { let url = try engine.mixSource(src,cancelled:cancelled); info = (url,try engine.frameLength(url)); metadata[src] = info }
                 let first = Int64((sourceStart * StudioAudioEngine.rate).rounded()), length = Int64(((sourceEnd-sourceStart) * StudioAudioEngine.rate).rounded())
                 guard first + length <= info.1 + 2 else { throw engine.fail("A clip extends beyond its source recording.") }
                 var controls: Controls?
@@ -295,10 +346,11 @@ final class StudioAudioEngine {
                 if end > first && (clip.gain > 0 || clip.target > 0) {
                     let file = try audioFile(clip.url)
                     file.framePosition = min(file.length,clip.sourceStart+first-clip.start)
+                    let input = file.processingFormat.channelCount == 1 ? mono : self.input
                     try file.read(into:input,frameCount:AVAudioFrameCount(end-first))
                     var low=0,high=speech.count
                     while low<high { let middle=(low+high)/2;if speech[middle].start<=origin+first { low=middle+1 } else { high=middle } };var voice=low-1
-                    let left=buffer.floatChannelData![0],right=buffer.floatChannelData![1],sourceLeft=input.floatChannelData![0],sourceRight=input.floatChannelData![1]
+                    let left=buffer.floatChannelData![0],right=buffer.floatChannelData![1],sourceLeft=input.floatChannelData![0],sourceRight=input.floatChannelData![Int(input.format.channelCount)-1]
                     // Automation cursor: the points that have started by the clip's first original frame.
                     let points=clip.controls?.automation ?? []
                     var point=0
@@ -396,7 +448,8 @@ final class StudioAudioEngine {
         let target = try FileHandle(forWritingTo: output); defer { try? target.close() }
         var lastProgress = -1
         progress(0)
-        while file.framePosition < file.length {
+        // A pool for each block: an hour of audio is 140,000 of them, each with thousands of boxed samples.
+        while file.framePosition < file.length { try autoreleasepool {
             try file.read(into:buffer,frameCount:1152)
             let channels = (0..<2).map { c in (0..<Int(buffer.frameLength)).map { i in Int(max(-32768,min(32767,buffer.floatChannelData![c][i]*32767))) } }
             let result = js.objectForKeyedSubscript("encode")?.call(withArguments:channels)
@@ -404,7 +457,7 @@ final class StudioAudioEngine {
             guard let bytes = result?.toArray() as? [NSNumber] else { throw fail("MP3 encoding returned no data.") }
             try target.write(contentsOf:Data(bytes.map { UInt8(truncatingIfNeeded:$0.intValue) }))
             let fraction=Double(file.framePosition)/Double(file.length),percent=Int(fraction*100);if percent != lastProgress { progress(fraction);lastProgress=percent }
-        }
+        } }
         let result = js.objectForKeyedSubscript("finish")?.call(withArguments:[])
         if let error = jsError { throw fail("MP3 encoding failed: " + error) }
         guard let bytes = result?.toArray() as? [NSNumber] else { throw fail("MP3 encoding did not finish.") }

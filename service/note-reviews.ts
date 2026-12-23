@@ -353,7 +353,7 @@ export class NoteReviews {
   /** Links takes or edits to a note without changing its state (work in progress). */
   link(raw: unknown, actor: NoteReviewActor) {
     const v = linkInput.parse(raw);
-    this.production.episode(v.episodeId);
+    this.production.assertEpisode(v.episodeId);
     return this.once(v.episodeId, actor, v.requestKey, v, () => {
       const notes = this.notes(v.episodeId);
       this.live(v.episodeId, notes, v.entityId);
@@ -385,7 +385,7 @@ export class NoteReviews {
    */
   address(raw: unknown, actor: NoteReviewActor) {
     const v = addressInput.parse(raw);
-    this.production.episode(v.episodeId);
+    this.production.assertEpisode(v.episodeId);
     if (new Set(v.entityIds).size !== v.entityIds.length)
       throw new Invalid('Name each note once.', {code: 'duplicate_note'});
     for (const entity of Object.keys(v.expectedSeqs ?? {}))
@@ -480,7 +480,7 @@ export class NoteReviews {
   verdict(raw: unknown, actor: NoteReviewActor) {
     if (actor.kind !== 'owner') throw new Forbidden('Only the owner can mark a note fixed or reopen it.');
     const v = verdictInput.parse(raw);
-    this.production.episode(v.episodeId);
+    this.production.assertEpisode(v.episodeId);
     return this.once(v.episodeId, actor, v.requestKey, v, () => {
       const notes = this.notes(v.episodeId);
       this.live(v.episodeId, notes, v.entityId);
@@ -662,7 +662,7 @@ export class NoteReviews {
       includePraise?: boolean;
     } = {},
   ) {
-    this.production.episode(episode);
+    this.production.assertEpisode(episode);
     const authorOf = this.authors(episode),
       notes = this.notes(episode, true),
       reviews = this.reviewsOf(episode),

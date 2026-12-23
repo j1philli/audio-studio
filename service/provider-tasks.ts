@@ -78,7 +78,7 @@ export class ProviderTasks {
       task = journal.get(z.string().uuid().parse(id));
     if (!task) throw new NotFound('Provider task was not found.');
     const intent = taskIntent.parse(JSON.parse(task.payload));
-    production.episode(intent.source.episode);
+    production.assertEpisode(intent.source.episode);
     const result = task.result ? JSON.parse(task.result) : null,
       retained = task.receipt ? JSON.parse(task.receipt) : null;
     const receipt = retained
@@ -146,7 +146,7 @@ export class ProviderTasks {
     return this.view(next.id);
   }
   list(episode: string, before?: number) {
-    this.deps.production.episode(episode);
+    this.deps.production.assertEpisode(episode);
     return this.deps.journal.list(episode, before, true);
   }
   listOwner(before?: number) {

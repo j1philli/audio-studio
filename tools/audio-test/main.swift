@@ -105,6 +105,53 @@ do {
  try raw.read(into:sourceBuffer);try converted.read(into:convertedBuffer)
  check(sourceBuffer.frameLength == convertedBuffer.frameLength && (0..<Int(sourceBuffer.frameLength)*2).allSatisfy { sourceBuffer.int16ChannelData![0][$0] == convertedBuffer.int16ChannelData![0][$0] },"44.1 kHz stereo PCM16 music normalizes bit-exact")
 }
+// A 44.1 kHz PCM16 recording is mixed in place, with no converted copy, and sounds sample for sample as its copy did.
+do {
+ func mixed(_ src:String) throws -> [Float] {
+  let mix = try StudioAudioEngine.Mix(engine:engine,spec:["duration":1.0,"clips":[["id":"a","src":src,"start":0.1,"sourceStart":0.05,"sourceEnd":0.85,"gain":0.8]]])
+  var out:[Float] = [],at:Int64 = 0
+  while at < mix.frames { let count = Int(min(1024,mix.frames-at)),block = try mix.fill(at:at,count:count); for c in 0..<2 { out += (0..<count).map { block.floatChannelData![c][$0] } }; at += Int64(count) }
+  return out
+ }
+ for channels in [AVAudioChannelCount(1),2] {
+  let name = "plain-\(channels).wav",src = try pcm16(name,rate:44100,channels:channels,frames:44100) { i,c in Float((i*7919+c*104729)%65535-32767)/32767*0.9 }
+  let direct = try mixed(src)
+  check(try engine.plain(engine.resolve(src)) && !FileManager.default.fileExists(atPath:scratch.appendingPathComponent("normalized/"+engine.normalizedName(src)).path),"a \(channels)-channel 44.1 kHz PCM16 recording is mixed in place, with no second copy")
+  let copy = "app:/data/"+"copy-\(channels).wav"
+  try FileManager.default.copyItem(at:engine.normalized(src),to:engine.resolve(copy))
+  let copied = try mixed(copy)
+  check(direct.contains { $0 != 0 } && direct == copied,"a \(channels)-channel recording mixed in place matches its converted copy exactly")
+ }
+ let float = try AVAudioFile(forWriting:scratch.appendingPathComponent("float.wav"),settings:voiceFormat(24000,1).settings)
+ check(try !engine.plain(float.url) && !engine.plain(engine.resolve("assets/trial.wav")) && !engine.plain(scratch.appendingPathComponent("missing.wav")),"24 kHz lines and missing files are not mixed in place")
+}
+// Recordings convert ahead of the player's queue: a pause sent while an episode is still converting is answered first.
+do {
+ let sources = try (0..<6).map { n in try pcm16("ahead-\(n).wav",rate:24000,channels:1,frames:24000*20) { i,_ in 0.3*sin(Float(i*(n+3))/40) } }
+ let spec:[String:Any] = ["duration":120.0,"clips":sources.enumerated().map { n,src in ["id":"\(n)","src":src,"start":Double(n)*20,"sourceStart":0.0,"sourceEnd":20.0,"gain":1.0] as [String:Any] }]
+ let live = StudioLiveAudio(storage:engine),lock = NSLock(),done = DispatchSemaphore(value:0)
+ var order:[String] = [],prepared:[String:Any] = [:],superseded:[String:Any] = [:]
+ func note(_ name:String,_ answer:[String:Any]) { lock.lock(); order.append(name); if name == "configure" { prepared = answer }; if name == "older" { superseded = answer }; lock.unlock(); done.signal() }
+ live.request(["command":"configure","source":"episode:ahead","revision":1,"spec":spec,"ticket":1.0]) { note("configure",$0) }
+ live.request(["command":"pause","ticket":2.0]) { note("pause",$0) }
+ done.wait();done.wait()
+ check(order == ["pause","configure"] && prepared["ok"] as? Bool == true && prepared["ready"] as? Bool == true,"a pause is answered while recordings convert, and the episode is ready after it")
+ check(sources.allSatisfy { FileManager.default.fileExists(atPath:scratch.appendingPathComponent("normalized/"+engine.normalizedName($0)).path) },"every recording that needs it is converted")
+ let later = try (0..<6).map { n in try pcm16("later-\(n).wav",rate:24000,channels:1,frames:24000*20) { i,_ in 0.3*sin(Float(i*(n+5))/40) } }
+ let slow:[String:Any] = ["duration":120.0,"clips":later.enumerated().map { n,src in ["id":"\(n)","src":src,"start":Double(n)*20,"sourceStart":0.0,"sourceEnd":20.0,"gain":1.0] as [String:Any] }]
+ live.request(["command":"configure","source":"episode:older","revision":1,"spec":slow,"ticket":3.0]) { note("older",$0) }
+ live.request(["command":"configure","source":"episode:ahead","revision":1,"spec":spec,"ticket":4.0]) { note("configure",$0) }
+ done.wait();done.wait()
+ check(superseded["ok"] as? Bool == false && superseded["source"] as? String == "episode:older" && prepared["ok"] as? Bool == true && prepared["source"] as? String == "episode:ahead","an episode left while it converts gives way to the one chosen after it")
+ // Chosen, left and chosen again: only the last preparation lands, whichever episode the player held before.
+ live.request(["command":"configure","source":"episode:older","revision":1,"spec":slow,"ticket":5.0]) { note("older",$0) }
+ live.request(["command":"configure","source":"episode:ahead","revision":1,"spec":spec,"ticket":6.0]) { note("configure",$0) }
+ done.wait();done.wait()
+ live.request(["command":"configure","source":"episode:older","revision":1,"spec":slow,"ticket":5.0]) { note("older",$0) }
+ done.wait()
+ let kept = live.command(["command":"status"])
+ check(superseded["ok"] as? Bool == false && kept["source"] as? String == "episode:ahead" && kept["ready"] as? Bool == true,"a preparation that arrives after a newer one neither replaces nor cancels it")
+}
 let rampFormat = AVAudioFormat(standardFormatWithSampleRate:44100,channels:2)!
 do {
  let ramp = try AVAudioFile(forWriting:scratch.appendingPathComponent("steps.wav"),settings:rampFormat.settings)

@@ -33,6 +33,8 @@ test "first use opens Shows and a created show has its own empty catalog"
   expect text "library-title" == "Library"
   expect tree has "show-1"
   expect tree has "show-2"
+  // The swipe row wraps the button: it must still reach the edge, with its chevron.
+  expect layout "show-1" width == layout "show-row-1" width within 1
 
 test "paused Library opens show rows and Settings without an idle editor player"
   size 402x874

@@ -64,7 +64,8 @@ members Studio
   mutation fishSignIn as shape FishConnection then afterFishSignIn
   resource viewport = exactViewport() as shape Viewport
   mutation saved as shape Reply queue refreshes project, workspace, takePanel, syncStatus, clipMix then afterSaved
-  mutation directionSaved as shape DirectionSave queue refreshes workspace, takePanel, syncStatus
+  mutation directionSaved as shape DirectionSave queue then afterDirectionSaved
+  mutation directionShown as shape DirectionSave queue refreshes workspace, takePanel, syncStatus then afterDirectionShown
   derive directionError = pending(directionSaved) ? "" : match directionSaved { case some(r) => (r.source == project.src and r.id == focusedClip ? r.error : ""), case none => "" }
   mutation downloaded as shape Reply refreshes project, workspace, navigation
   resource exportProgress = qualityProgress(`${pending(exportedMix) ? "export" : "render"}|${project.src}|${project.revision}|${soloForProject}`) when top(nav).name == "export" as shape QualityProgress else empty()
@@ -78,7 +79,7 @@ members Studio
   resource focusedWave = focusedWave(project.src, project.revision, focusedClip) when top(nav).name == "performance" or (top(nav).name == "home" and (wide or viewMode == "arrange")) as shape Waveform else empty()
   derive focusedWavePath = current(focusedWave) and focusedWave.id == focusedClip and documentReady ? focusedWave.path : ""
   derive focusedDirection = timingLoaded == timingIdentity ? retakeDirection : workspace.clips.filter(clip => clip.id == focusedClip).map(clip => clip.direction).join("")
-  resource retakeQuote = quoteRetake(retakeText, retakeDirection, takePanel.personality, takePanel.provider, takePanel.directionMode) as shape RetakeQuote else empty()
+  resource retakeQuote = quoteRetake(retakeText, retakeDirection, takePanel.personality, takePanel.provider, takePanel.directionMode) when takesExpanded as shape RetakeQuote else empty()
   mutation takeAction as shape Reply queue refreshes takePanel
   resource momentWave = momentWave(project.src, project.revision, top(nav).name == "note" ? "note" : "history", top(nav).name == "note" ? top(nav).params.note : top(nav).name == "revision" ? top(nav).params.revision : "", historyContext) when top(nav).name == "note" or top(nav).name == "revision" as shape AuditionPlan else empty()
   resource activeWave = auditionWave(project.src, project.revision, auditionSpec, auditionKind, previewId, auditionSource, auditionFocusStart, auditionFocusEnd, auditionFocusIds) when auditionActive as shape WaveBundle else empty()
@@ -96,7 +97,9 @@ members Studio
   state previewIntent = ""
   state previewKind = "candidate"
   resource mix = renderMix(project.src, project.revision, soloForProject, top(nav).name == "export") as shape Mix else empty()
-  mutation audioPrepared as shape LiveState queue then afterAudioPrepared
+  // Not `queue`: an episode still converting its recordings must not hold up the one chosen after it. The player
+  // keeps the order by ticket.
+  mutation audioPrepared as shape LiveState then afterAudioPrepared
   mutation audioControl as shape LiveState queue then afterAudioControl
   mutation audioPolled as shape LiveState then afterAudioPoll
   mutation gainPreview as shape Reply queue

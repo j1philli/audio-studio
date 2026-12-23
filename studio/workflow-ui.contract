@@ -104,9 +104,8 @@ shape TransportFacts
   previewError: string
   paused: bool
   activePaused: bool
-  at: number
-  parkedAt: number
-  activeAt: number
+  // Whether the episode's playhead has left its start.
+  started: bool
   duration: number
   activeDuration: number
   baseReady: bool
@@ -123,6 +122,12 @@ shape TransportFacts
   repairReady: bool
   repairBusy: bool
   importFailure: bool
+
+// Where the playhead stands. Playback moves it several times a second, so it is provided apart from
+// TransportFacts: what reads only the facts is not computed again on every tick.
+shape TransportClock
+  parkedAt: number
+  activeAt: number
   scrubAt: number
 
 // Every route's foot: a preview failure, then the transport layout.md §4 gives this route
@@ -134,6 +139,7 @@ shape TransportFacts
 component RouteFooter
   inject
     transport: TransportFacts
+    clock: TransportClock
     transportToggle: action
     transportSeek: action
     transportScrub: action
@@ -156,9 +162,12 @@ component RouteFooter
   derive large = viewport.accessibilityTextSize
   derive owned = source == transport.source and show == transport.show and transport.documentReady
   derive ownsPreview = transport.auditionActive and transport.previewOwner == url
-  derive mode = transportPresentation(name, owned, ownsPreview, transport.paused, transport.available, transport.at, transport.expanded, wide)
+  derive mode = transportPresentation(name, owned, ownsPreview, transport.paused, transport.available, transport.started ? 1 : 0, transport.expanded, wide)
   derive parked = transport.auditionActive and not ownsPreview
-  derive at = parked ? transport.parkedAt : (transport.scrubAt >= 0 ? transport.scrubAt : transport.activeAt)
+  // A route under another one keeps its footer mounted for the way back. While the episode plays, its unseen
+  // clock moves once in five seconds, so playback and a scrub do not lay out every page of the stack.
+  derive playhead = parked ? clock.parkedAt : clock.activeAt
+  derive at = active ? (not parked and clock.scrubAt >= 0 ? clock.scrubAt : playhead) : (parked or transport.activePaused ? playhead : floor(playhead / 5) * 5)
   derive duration = max(0.001, parked ? transport.duration : transport.activeDuration)
   derive paused = parked ? true : transport.activePaused
   derive ready = not parked and transport.baseReady
@@ -219,10 +228,12 @@ component RouteFooter
       if not transport.keyboardUp
         if mode == "mini" and wide
           // The Mac's (and a wide iPad's) now-playing bar: docked full width, flat, as the full transport is.
+          // The button that carries the running clock is drawn here, not by the platform: a native button's words
+          // are its face, and a face that changes makes the host read every native control of the window again.
           row min-height=52 padding="4px 12px" gap=10 align-items="center" background-color="studio.canvas" border-top-width=1 border-top-style="solid" border-color="studio.line" position="relative" testId=componentControl(active,"mini-player")
             button press=transportToggle disabled=(not ready) min-width=44 min-height=44 aria-label=`${paused ? "Play" : "Pause"} ${transport.episode}` aria-keyshortcuts=playKeys testId=componentControl(active,"mini-pause") color="studio.ink"
               image (paused ? "symbol:play-fill" : "symbol:pause-fill") font-size="min(-exact-title3, 24px)"
-            button press=transportLocate flex=1 min-width=0 min-height=44 text-align="left" aria-label=`Open ${transport.episode} at ${playerTime(at)}` testId=componentControl(active,"mini-open") color="studio.ink"
+            button press=transportLocate appearance="none" display="flex" flex-direction="column" align-items="stretch" justify-content="center" padding=0 flex=1 min-width=0 min-height=44 text-align="left" aria-label=`Open ${transport.episode} at ${playerTime(at)}` testId=componentControl(active,"mini-open") color="studio.ink"
               text transport.episode font="-exact-subheadline" line-clamp=1
               text `${paused ? "Paused" : "Playing"} · ${playerTime(at)} of ${playerTime(duration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="studio.muted"
             view position="absolute" left=0 right=0 bottom=0 height=2 background-color="studio.line" aria-hidden="true"
@@ -231,12 +242,12 @@ component RouteFooter
           column padding="6px 12px 8px" align-items="center" testId=componentControl(active,"mini-player")
             row width="100%" max-width="36rem" box-sizing="border-box" min-height=56 border-radius=28 background-color="studio.panel" padding=(large ? "6px 6px 8px 18px" : "0 6px 0 18px") gap=8 align-items="center" overflow="hidden" position="relative"
               if mode == "mini"
-                button press=transportLocate flex=1 min-width=0 min-height=44 text-align="left" aria-label=`Open ${transport.episode} at ${playerTime(at)}` testId=componentControl(active,"mini-open") color="studio.ink"
+                button press=transportLocate appearance="none" display="flex" flex-direction="column" align-items="stretch" justify-content="center" padding=0 flex=1 min-width=0 min-height=44 text-align="left" aria-label=`Open ${transport.episode} at ${playerTime(at)}` testId=componentControl(active,"mini-open") color="studio.ink"
                   text transport.episode font="-exact-subheadline" line-clamp=(large ? 2 : 1)
                   if not large
                     text `${paused ? "Paused" : "Playing"} · ${playerTime(at)} of ${playerTime(duration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="studio.muted"
               else
-                button press=transportExpand(true) flex=1 min-width=0 min-height=44 text-align="left" aria-label="Show the full player" testId=componentControl(active,"expand-player") color="studio.ink"
+                button press=transportExpand(true) appearance="none" display="flex" flex-direction="column" align-items="stretch" justify-content="center" padding=0 flex=1 min-width=0 min-height=44 text-align="left" aria-label="Show the full player" testId=componentControl(active,"expand-player") color="studio.ink"
                   text label font="-exact-subheadline" line-clamp=(large ? 2 : 1)
                   if not large
                     text `${playerTime(at)} of ${playerTime(duration)}` font="-exact-caption1" font-variant-numeric="tabular-nums" color="studio.muted"

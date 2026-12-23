@@ -145,7 +145,7 @@ export class ReviewNotes {
     {episodeId, noteIds, dryRun}: {episodeId: string; noteIds: string[]; dryRun: boolean},
     actor: NoteReviewActor,
   ) {
-    this.production.episode(episodeId);
+    this.production.assertEpisode(episodeId);
     const run = this.db.transaction(() => {
       const rows = this.db.query('SELECT * FROM agent_review_notes WHERE episode=?').all(episodeId) as Row[];
       const seen = new Set<string>();
@@ -187,7 +187,7 @@ export class ReviewNotes {
   }
   /** An episode's agent notes, oldest first. Dismissed notes are included only when asked for. */
   list(episode: string, includeDismissed = false) {
-    this.production.episode(episode);
+    this.production.assertEpisode(episode);
     return (
       this.db.query('SELECT * FROM agent_review_notes WHERE episode=? ORDER BY created,rowid').all(episode) as Row[]
     )

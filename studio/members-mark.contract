@@ -61,7 +61,7 @@ members Studio
     if workspace.markers.filter(m => m.id == id and m.kind != kind).length > 0
       commentDrafts = commentDrafts.filter(d => d.source != project.src or d.id != id).concat([CommentDraft(error="",source=project.src,id=id,text=text,version=version + 1,sent=sent)])
       send commentSaved = setMarkerKind(project.src, id, kind, version)
-  task pruneCommentDrafts key=workspace.markers.map(m => `${m.id}-${m.version}`).join(",")
+  task pruneCommentDrafts when commentDrafts.length > 0 key=noteChangesKey
     after(1, pruneCommentDrafts)
   action pruneCommentDrafts
     commentDrafts = commentDrafts.filter(d => d.source != project.src or workspace.markers.filter(m => m.id == d.id and m.version == d.version and m.comment == d.text).length == 0)

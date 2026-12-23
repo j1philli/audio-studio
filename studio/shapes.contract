@@ -802,6 +802,13 @@ shape RetakeQuote
   credits: number
   valid: bool
 
+// A clip's direction as typed, until the workspace shows it. `sent`: its text is saved or on its way.
+shape DirectionDraft
+  source: string
+  id: string
+  text: string
+  sent: bool
+
 shape DirectionSave
   ok: bool
   error: string
