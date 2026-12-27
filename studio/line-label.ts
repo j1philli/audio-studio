@@ -33,3 +33,49 @@ export function lineRuns(lines: number[]): string {
   }
   return runs.join(', ');
 }
+
+type Project = import('./model').Project;
+type LineLink = {line: number | null; takeId?: string};
+
+/** Group by script asset, never by a numeric music clip ID. Duplicating a passage creates a
+ * separate speaker lane. Prefer the requested occurrence, or the original lane by default.
+ * A split stays on one lane even if its continuation was moved past a pause. */
+export function reviewLineClips(project: Project, ids: string[], at?: number, links: LineLink[] = []) {
+  const selected = new Map(ids.map(id => [id, [] as Project['segments']])),
+    latest = new Map<string, string>();
+  for (const link of links) if (link.line && link.takeId) latest.set(String(link.line), link.takeId);
+  for (const c of project.segments) {
+    if (c.role !== 'music' && c.role !== 'sound') selected.get(scriptLineOf(project, {id: c.assetId}))?.push(c);
+  }
+  let takeMissing = false;
+  for (const [line, pieces] of selected) {
+    const take = latest.get(line),
+      linked = take ? pieces.filter(c => scriptJobOf({id: c.assetId}) === take) : [];
+    if (take && !linked.length) takeMissing = true;
+    const candidates = linked.length ? linked : pieces;
+    if (!candidates.length) continue;
+    const distance = (c: Project['segments'][number]) =>
+        at === undefined ? Number(c.id !== line) : Math.max(0, c.start - at, at - c.end),
+      best = candidates.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+    selected.set(
+      line,
+      candidates.filter(c => c.speaker === best.speaker),
+    );
+  }
+  return {selected, takeMissing};
+}
+
+/** The current mix span of a suggestion. Never play only part of a range when a line disappeared. */
+export function reviewLineSpan(project: Project, lines: number[], note: {at: number}, links: LineLink[]) {
+  const {selected, takeMissing} = reviewLineClips(project, lines.map(String), note.at, links);
+  if (!selected.size || [...selected.values()].some(pieces => !pieces.length)) return null;
+  const clips = [...selected.values()].flat(),
+    first = clips.reduce((a, b) => (a.start <= b.start ? a : b));
+  return {
+    clipId: first.id,
+    start: first.start,
+    end: Math.max(...clips.map(c => c.end)),
+    speaker: first.speaker,
+    takeMissing,
+  };
+}

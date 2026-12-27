@@ -19,7 +19,8 @@ import {Conflict, Forbidden, Invalid, NotFound} from './errors';
 import {addNoteReviewTables} from './migrations';
 import type {Production} from './production';
 import {sha256HexJSON} from '../studio/hash';
-import {isEmptyNote} from '../studio/review';
+import {isEmptyNote, type NoteAnchor} from '../studio/review';
+import {lineRuns} from '../studio/line-label';
 import {noteSummary} from './note-summary';
 
 export const NOTE_REVIEW_STATES = ['open', 'addressed', 'fixed', 'reopened'] as const;
@@ -110,6 +111,14 @@ type FeedbackNote = {
   version?: number;
   anchor?: {references?: {clipId?: string; assetId?: string; speaker?: string; text?: string}[]} | null;
 };
+
+export function heardFields(anchor: FeedbackNote['anchor']) {
+  const refs = anchor?.references ?? [];
+  return {
+    clipIds: [...new Set(refs.map(ref => ref.clipId ?? '').filter(Boolean))],
+    heardText: refs.map(ref => ref.text ?? '').join(' / '),
+  };
+}
 
 /** The script line a take or a note's heard audio speaks: asset "12" or "12@<job>" is line 12 (studio/line-label.ts). */
 const SCRIPT_ASSET = /^(\d+)(?:@[a-f0-9-]{36})?$/;
@@ -321,7 +330,7 @@ export class NoteReviews {
     ).n;
   }
 
-  /** Called inside the agent note transaction. An absolute timestamp is real, a before-audio anchor would be invented. */
+  /** Called inside the agent note transaction. Line suggestions carry a capture of their source mix. */
   suggest(
     note: {
       episodeId: string;
@@ -330,6 +339,8 @@ export class NoteReviews {
       end: number;
       comment: string;
       lineId: string;
+      lines: number[];
+      anchor?: NoteAnchor;
       from: {connectionId: string; label: string};
     },
     actor: NoteReviewActor,
@@ -338,7 +349,7 @@ export class NoteReviews {
       now = Date.now(),
       author: NoteReviewActor =
         from.connectionId === 'owner' ? {kind: 'owner'} : {kind: 'agent', id: from.connectionId, label: from.label},
-      summary = `Suggestion${lineId ? ' · L' + lineId : ''} · No audio change`;
+      summary = `Suggestion${lineId ? ' · ' + lineRuns(note.lines) : ''} · No audio change`;
     this.production.insertSuggestion(episodeId, note, now);
     this.put(
       episodeId,
@@ -579,9 +590,16 @@ export class NoteReviews {
   /** A device may rewrite the marker and a verdict changes by_kind. Only the source comment records authorship. */
   private authors(episode: string) {
     const rows = this.db
-      .query(`SELECT id,principal,label,json_extract(payload,'$.lineId') AS lineId FROM agent_review_notes
+      .query(`SELECT id,principal,label,json_extract(payload,'$.lineId') AS lineId,
+        json_extract(payload,'$.lines') AS targetLines FROM agent_review_notes
       WHERE episode=? AND (json_extract(payload,'$.requestReview')=1 OR json_extract(payload,'$.promoted')=1)`)
-      .all(episode) as {id: string; principal: string | null; label: string; lineId: string}[];
+      .all(episode) as {
+      id: string;
+      principal: string | null;
+      label: string;
+      lineId: string;
+      targetLines: string | null;
+    }[];
     const sources = new Map(rows.map(r => [r.id, r]));
     return (id: string) => {
       const source = sources.get(id);
@@ -589,6 +607,7 @@ export class NoteReviews {
         author: source?.principal ? ('agent' as const) : ('owner' as const),
         authorLabel: source?.label ?? 'Owner',
         ...(source?.lineId ? {lineId: source.lineId} : {}),
+        ...(source?.targetLines ? {targetLines: JSON.parse(source.targetLines) as number[]} : {}),
       };
     };
   }
@@ -620,11 +639,13 @@ export class NoteReviews {
 
   /** What every device takes with the notes (GET /v1/episodes/{id}/notes): each reviewed note's state. */
   forDevices(episode: string) {
-    const links = this.linksOf(episode);
+    const links = this.linksOf(episode),
+      authorOf = this.authors(episode);
     return {
       reviewSeq: this.seq(episode),
       reviews: [...this.reviewsOf(episode).values()].map(r => ({
         entityId: r.entity,
+        targetLines: authorOf(r.entity).targetLines,
         state: r.state,
         rev: r.rev,
         seq: r.seq ?? 0,
@@ -687,8 +708,8 @@ export class NoteReviews {
       if (n.kind === 'keep' && filter.includePraise === false) continue;
       const r = reviews.get(n.entityId),
         state = (r?.state ?? 'open') as NoteReviewState,
-        lines = source.lineId && /^\d+$/.test(source.lineId) ? [Number(source.lineId)] : noteLines(n),
-        clipIds = [...new Set((n.anchor?.references ?? []).map(ref => ref.clipId ?? '').filter(Boolean))],
+        lines =
+          source.targetLines ?? (source.lineId && /^\d+$/.test(source.lineId) ? [Number(source.lineId)] : noteLines(n)),
         lineId = source.lineId ?? (lines.length ? String(lines[0]) : '');
       if (!n.deleted) {
         counts[state]++;
@@ -711,10 +732,10 @@ export class NoteReviews {
         end: n.end,
         lines,
         lineLabel: label(lines),
+        ...(source.targetLines ? {lineAnchored: true} : {}),
         lineId,
-        clipIds,
+        ...heardFields(n.anchor),
         speaker: n.anchor?.references?.[0]?.speaker ?? '',
-        heardText: (n.anchor?.references ?? []).map(ref => ref.text ?? '').join(' / '),
         deleted: !!n.deleted,
         state,
         rev: r?.rev ?? 0,

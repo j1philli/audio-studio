@@ -7,7 +7,10 @@
 import type {Database} from 'bun:sqlite';
 import {z} from 'zod';
 import {Conflict, Invalid, NotFound} from './errors';
-import type {NoteReviews, NoteReviewActor} from './note-reviews';
+import {heardFields, type NoteReviews, type NoteReviewActor} from './note-reviews';
+import type {NoteAnchor} from '../studio/review';
+import type {Renders} from './renders';
+import {reviewLineAnchor} from './review-line-anchor';
 import type {Production} from './production';
 
 export const reviewNoteInput = z
@@ -17,11 +20,13 @@ export const reviewNoteInput = z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
-    at: z.number().min(0).max(7200),
+    at: z.number().min(0).max(7200).optional(),
     end: z.number().min(0).max(7200).optional(),
     kind: z.enum(['fix', 'keep', 'note']),
     comment: z.string().trim().min(1).max(4000),
     lineId: z.string().min(1).max(40).optional(),
+    lineFrom: z.number().int().positive().optional(),
+    lineTo: z.number().int().positive().optional(),
     requestReview: z.boolean().optional(),
     requestKey: z.string().min(1).max(160).optional(),
   })
@@ -43,6 +48,9 @@ type Payload = {
   kind: 'fix' | 'keep' | 'note';
   comment: string;
   lineId: string;
+  lines?: number[];
+  anchor?: NoteAnchor;
+  requested?: {at?: number; end?: number; lineFrom?: number; lineTo?: number};
   dismissed?: number;
   requestReview?: true;
   promoted?: true;
@@ -54,9 +62,9 @@ export class ReviewNotes {
     private readonly db: Database,
     private readonly production: Production,
     private readonly queue: NoteReviews,
+    private readonly renders: Pick<Renders, 'analysisSource'>,
   ) {}
-  private view(row: Row) {
-    const p = JSON.parse(row.payload) as Payload;
+  private view(row: Row, p = JSON.parse(row.payload) as Payload) {
     return {
       id: row.id,
       ...(p.requestReview || p.promoted ? {entityId: row.id} : {}),
@@ -67,6 +75,9 @@ export class ReviewNotes {
       kind: p.kind,
       comment: p.comment,
       lineId: p.lineId,
+      lines: p.lines ?? (p.lineId ? [Number(p.lineId)] : []),
+      ...heardFields(p.anchor),
+      ...(p.anchor ? {lineAnchored: true} : {}),
       from: {connectionId: row.principal ?? 'owner', label: row.label},
       dismissed: !!p.dismissed,
       created: row.created,
@@ -79,8 +90,16 @@ export class ReviewNotes {
       throw new Invalid('Name exactly one of episodeId or versionId.', {code: 'invalid_target'});
     if (v.requestReview && v.kind !== 'fix')
       throw new Invalid('Only a fix can request review.', {code: 'invalid_kind'});
-    const end = v.end ?? v.at;
-    if (end < v.at) throw new Invalid('A note range must end at or after it starts.', {code: 'invalid_range'});
+    const range = v.lineFrom !== undefined || v.lineTo !== undefined;
+    if (
+      range &&
+      (v.lineId !== undefined || v.lineFrom === undefined || v.lineTo === undefined || v.lineFrom > v.lineTo)
+    )
+      throw new Invalid('Use lineId or both lineFrom and lineTo in ascending order.', {code: 'invalid_line_range'});
+    if (!range && v.lineId === undefined && v.at === undefined)
+      throw new Invalid('Supply at in seconds or select a script line.', {code: 'invalid_range'});
+    if (v.at !== undefined && v.end !== undefined && v.end < v.at)
+      throw new Invalid('A note range must end at or after it starts.', {code: 'invalid_range'});
     let episode = v.episodeId;
     if (v.versionId !== undefined) {
       const row = this.db.query('SELECT episode FROM cloud_versions WHERE id=?').get(v.versionId) as {
@@ -90,19 +109,10 @@ export class ReviewNotes {
       episode = row.episode;
     }
     const ep = this.production.episode(episode!);
-    if (v.lineId !== undefined && !ep.lines.some(l => l.id === v.lineId))
-      throw new Invalid('This episode has no such line.', {code: 'unknown_line'});
     const principal = author.owner ? null : author.principal.id,
       label = author.owner ? 'Owner' : author.principal.label,
-      payload = JSON.stringify({
-        at: v.at,
-        end,
-        kind: v.kind,
-        comment: v.comment,
-        lineId: v.lineId ?? '',
-        ...(v.requestReview ? {requestReview: true} : {}),
-      }),
-      target = v.versionId ?? null;
+      target = v.versionId ?? null,
+      lineId = v.lineId ?? (range ? String(v.lineFrom) : '');
     return this.db
       .transaction(() => {
         if (v.requestKey !== undefined) {
@@ -110,8 +120,20 @@ export class ReviewNotes {
             .query('SELECT * FROM agent_review_notes WHERE episode=? AND principal IS ? AND request_key=?')
             .get(ep.id, principal, v.requestKey) as Row | null;
           if (prior) {
-            const {dismissed: _, promoted: _promoted, ...stored} = JSON.parse(prior.payload) as Payload;
-            if (JSON.stringify(stored) !== payload || prior.version !== target)
+            // Compare caller input before consulting the timeline. A later edit must not move a retry.
+            const p = JSON.parse(prior.payload) as Payload,
+              times = p.requested ?? p;
+            if (
+              prior.version !== target ||
+              p.kind !== v.kind ||
+              p.comment !== v.comment ||
+              !!p.requestReview !== !!v.requestReview ||
+              p.lineId !== lineId ||
+              p.requested?.lineFrom !== v.lineFrom ||
+              p.requested?.lineTo !== v.lineTo ||
+              times.at !== v.at ||
+              times.end !== (p.requested ? v.end : (v.end ?? v.at))
+            )
               throw new Conflict('This requestKey already names a different note. Use a new requestKey.', {
                 code: 'request_key_reused',
               });
@@ -125,17 +147,42 @@ export class ReviewNotes {
           throw new Conflict(`This episode already has ${NOTES_PER_EPISODE} agent notes. Existing notes are kept.`, {
             code: 'too_many_notes',
           });
+        let location: Pick<Payload, 'at' | 'end' | 'lines' | 'requested' | 'anchor'>;
+        if (lineId) {
+          const first = ep.lines.findIndex(l => l.id === lineId),
+            last = range ? ep.lines.findIndex(l => l.id === String(v.lineTo)) : first;
+          if (first < 0 || last < first) throw new Invalid('This episode has no such line.', {code: 'unknown_line'});
+          const ids = ep.lines.slice(first, last + 1).map(l => l.id),
+            source = this.renders.analysisSource({episodeId: ep.id, versionId: v.versionId}),
+            captured = reviewLineAnchor(source.project, ids, v);
+          source.assertRecordings(captured.anchor.references.map(r => r.src));
+          location = {
+            ...captured,
+            lines: ids.map(Number),
+            requested: {at: v.at, end: v.end, lineFrom: v.lineFrom, lineTo: v.lineTo},
+          };
+        } else location = {at: v.at!, end: v.end ?? v.at!};
         const id = crypto.randomUUID(),
-          created = Date.now();
+          created = Date.now(),
+          payload = JSON.stringify({
+            ...location,
+            kind: v.kind,
+            comment: v.comment,
+            lineId,
+            ...(v.requestReview ? {requestReview: true} : {}),
+          });
         this.db
           .query('INSERT INTO agent_review_notes VALUES (?,?,?,?,?,?,?,?)')
           .run(id, ep.id, target, principal, label, v.requestKey ?? null, payload, created);
         this.db
           .query('INSERT INTO agent_activity(episode,kind,target,data,created) VALUES (?,?,?,?,?)')
-          .run(ep.id, 'review_note_added', id, JSON.stringify({by: label, kind: v.kind, at: v.at}), created);
+          .run(ep.id, 'review_note_added', id, JSON.stringify({by: label, kind: v.kind, at: location.at}), created);
         const note = this.view(this.db.query('SELECT * FROM agent_review_notes WHERE id=?').get(id) as Row);
         if (v.requestReview)
-          this.queue.suggest(note, author.owner ? {kind: 'owner'} : {kind: 'agent', ...author.principal});
+          this.queue.suggest(
+            {...note, anchor: location.anchor},
+            author.owner ? {kind: 'owner'} : {kind: 'agent', ...author.principal},
+          );
         return {...note, replayed: false};
       })
       .immediate();
@@ -159,7 +206,8 @@ export class ReviewNotes {
             details: {id: input},
           });
         const row = matches[0],
-          n = this.view(row);
+          payload = JSON.parse(row.payload) as Payload,
+          n = this.view(row, payload);
         if (seen.has(row.id)) throw new Invalid('Name each note once.', {code: 'duplicate_note'});
         seen.add(row.id);
         if (!row.principal || n.dismissed || n.kind === 'keep')
@@ -168,10 +216,10 @@ export class ReviewNotes {
             details: {id: input},
           });
         if (!dryRun && !n.entityId) {
-          this.queue.suggest(n, actor);
+          this.queue.suggest({...n, anchor: payload.anchor}, actor);
           this.db
             .query('UPDATE agent_review_notes SET payload=? WHERE id=?')
-            .run(JSON.stringify({...JSON.parse(row.payload), promoted: true}), row.id);
+            .run(JSON.stringify({...payload, promoted: true}), row.id);
         }
         return {
           entityId: n.id,

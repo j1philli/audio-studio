@@ -175,15 +175,31 @@ To ask for a decision **before editing audio**, call `add_review_note` with
 `kind: "fix"` and `requestReview: true`. For example,
 
 ```json
-{"episodeId":"11111111-1111-4111-8111-111111111111","at":42.5,"end":44,"lineId":"6","kind":"fix","comment":"Shorten the pause here?","requestReview":true,"requestKey":"pause-L6-1"}
+{"episodeId":"11111111-1111-4111-8111-111111111111","lineId":"6","kind":"fix","comment":"Shorten the pause here?","requestReview":true,"requestKey":"pause-L6-1"}
 ```
 
-Supply exactly one of `episodeId` or `versionId`. Times are in seconds. The end,
-line and retry key are optional. Reuse the same key when retrying. No audio changes.
+Supply exactly one of `episodeId` (the published mix, or completed generation if
+unpublished) or `versionId` (that exact mix). Use `lineId: "6"` for one script line
+or replace it with `"lineFrom": 6, "lineTo": 8` for lines 6 through 8 inclusive.
+Omit times for the full span. A lone `at` or a point with equal times also selects
+whole lines. To mark a shorter passage or include context, supply both `at` and
+`end` in seconds. The range must overlap each selected line and stops at the
+episode end. Missing audio or a line absent from the mix fails without adding a
+note. For a timestamp-only note, supply `at` and optionally `end`.
+
+The response includes the selected `lines`, the first `lineId`, and the captured
+`clipIds` and `heardText`, including overlapping music. Filtering by any selected
+line finds a queued note. Reuse the same optional `requestKey` and arguments to
+retrieve the original capture even after an edit. Adding a note changes no audio.
+
 The returned `entityId` is the comment ID. It starts in `addressed` (To check) with a
 `suggested` history entry and a summary saying no audio changed. In the apps, open
-Review → To check. In the web console use Check notes on the episode. **Fixed**
-means leave it alone. **Needs work** sets `reopened` and may include an `ownerReply`.
+Review → To check → Play. In the web console use Check notes → Play line.
+Play follows the selected lines in the current mix, including retakes and pauses
+between lines. Updated Mac and iPhone apps also play new line comments when
+tapped in From agents. Older apps still receive the captured time range.
+
+**Fixed** means leave it alone. **Needs work** sets `reopened` and may include an `ownerReply`.
 The first address requires Needs work. Wait for that verdict before editing, then use
 `address_review_note` with a summary of what changed to request another listen.
 

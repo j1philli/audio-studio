@@ -16,8 +16,10 @@ import type {TranscriptionGroups} from '../transcription-groups';
 import type {SyncApi} from '../sync-api';
 import type {CreativeApi} from '../creative-api';
 import type {Kick, ProviderTasks, TrialJobs} from '../provider-tasks';
+import type {Renders} from '../renders';
+import {reviewAudio} from '../review-audio';
 import type {ReviewNotes} from '../review-notes';
-import type {NoteReviews} from '../note-reviews';
+import {heardFields, type NoteReviews} from '../note-reviews';
 import {DeliveryRejection} from '../delivery';
 import {fishCreditView} from '../fish-credits';
 import {lineRange} from '../credit-plan';
@@ -213,6 +215,7 @@ export type OwnerRouteDeps = {
   kick: Kick;
   initialAgentContext: (episode: string) => unknown;
   reviewNotes: ReviewNotes;
+  renders: Renders;
   noteReviews: NoteReviews;
 };
 
@@ -339,16 +342,38 @@ export function ownerRoutes(d: OwnerRouteDeps): Route[] {
           commentedOnly: /^(1|true)$/.test(url.searchParams.get('commentedOnly') ?? ''),
         }),
         reviews = d.noteReviews.forDevices(id),
-        states = new Map(reviews.reviews.map(r => [r.entityId, r.state]));
+        states = new Map(reviews.reviews.map(r => [r.entityId, r])),
+        // Older clients cannot validate a service revision against their local history.
+        lineAnchors = url.searchParams.get('lineAnchors') === '1';
       return json({
         ...feedback,
         ...reviews,
-        notes: feedback.notes.map(n => ({...n, state: states.get(n.entityId) ?? 'open'})),
+        notes: feedback.notes.map(n => {
+          const review = states.get(n.entityId),
+            line = review?.targetLines?.[0];
+          return {
+            ...n,
+            state: review?.state ?? 'open',
+            ...(line
+              ? {
+                  lineId: String(line),
+                  lines: review?.targetLines,
+                  ...heardFields(n.anchor),
+                  anchor: lineAnchors ? n.anchor : null,
+                }
+              : {}),
+          };
+        }),
       });
     }),
     // Review queue: the owner's notes with their review state, and the owner's verdict (Fixed, Needs review again,
     // or Undo back to the queue). Idempotent by requestKey.
     route('owner', 'GET', pattern(`/v1/episodes/${ID}/note-reviews`), ({params: [id]}) => json(d.noteReviews.list(id))),
+    ...['GET', 'HEAD'].map(method =>
+      route('owner', method, pattern(`/v1/episodes/${ID}/note-reviews/${ID}/audio`), ({req, params: [id, entity]}) =>
+        reviewAudio(req, d.noteReviews, d.renders, id, entity),
+      ),
+    ),
     route('owner', 'POST', pattern(`/v1/episodes/${ID}/note-reviews/verdict`), async ({req, params: [id], device}) => {
       const body = (await readJson(req)) as Record<string, unknown>;
       return json(

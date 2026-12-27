@@ -2238,7 +2238,7 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         ...(v.versionId === undefined ? [] : [{version: v.versionId}]),
       ],
       description:
-        'Add a review note to an episode (episodeId) or to the episode of a cloud version (versionId): a moment or range in seconds, kind fix|keep|note, and a comment, optionally tied to a line. It changes no audio. By default it is a labelled comment in Review. For a suggestion BEFORE making any change use kind fix and requestReview: true. This queues it To check (addressed). Wait for list_review_notes to show reopened (Needs work) before changing audio. Fixed means no change needed. Pass requestKey to make a retry safe.',
+        'Add a fix, keep or note comment. Supply episodeId (published head or completed generation) or versionId (that exact mix). For playable feedback pass lineId or both lineFrom and lineTo. Omit times to capture whole lines, including underlying music, like an owner tap. Returns lines, clipIds and heardText. A point also selects whole lines. An explicit range must overlap every selected line. With no line, supply at. Changes no audio. By default it is a labelled comment in Review. For a suggestion BEFORE making any change use kind fix and requestReview: true. This queues it To check (addressed). Wait for list_review_notes to show reopened (Needs work) before changing audio. Fixed means no change needed. Pass requestKey to make a retry safe.',
       annotations: idempotent,
       input: z
         .object({
@@ -2246,12 +2246,19 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
           versionId: sha256()
             .optional()
             .describe('A cloud version id (list_sync_versions); the note goes to its episode.'),
-          at: z.number().min(0).max(7200).describe('Seconds into the episode.'),
-          end: z.number().min(0).max(7200).optional().describe('End of a range, in seconds (default: at).'),
+          at: z.number().min(0).max(7200).optional().describe('Start in seconds. Required without a line.'),
+          end: z
+            .number()
+            .min(0)
+            .max(7200)
+            .optional()
+            .describe('End in seconds with at. Without lines, defaults to at.'),
           kind: z.enum(['fix', 'keep', 'note']),
           requestReview: z.boolean().optional().describe('Queue a fix suggestion for an owner verdict. Default false.'),
           comment: z.string().min(1).max(4000),
-          lineId: z.string().max(40).optional(),
+          lineId: z.string().min(1).max(40).optional().describe('One script line ID, e.g. "6". Omit for a range.'),
+          lineFrom: lineRange.shape.from.optional(),
+          lineTo: lineRange.shape.to.optional(),
           requestKey: z.string().min(1).max(160).optional(),
         })
         .strict(),
@@ -2265,6 +2272,10 @@ export function serviceTools(d: ServiceToolDeps): ToolDefinition[] {
         kind: z.string(),
         comment: z.string(),
         lineId: z.string(),
+        lines: z.array(z.number()),
+        lineAnchored: z.boolean().optional(),
+        clipIds: z.array(z.string()),
+        heardText: z.string(),
         from: out({connectionId: z.string(), label: z.string()}),
         created: timestamp(),
         replayed: z.boolean(),
@@ -2395,7 +2406,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
       access: 'read',
       scope: v => ({episode: v.episodeId}),
       description:
-        'List all review notes in script order, including queued agent suggestions. Each has author (owner or agent) and authorLabel independent of the latest verdict. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Unqueued comments from add_review_note remain separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (To check, including suggestions before changes), fixed (verified or no change needed) and reopened (Needs work, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use author, line or lineId and states to narrow the list. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.',
+        'List all review notes in script order, including queued agent suggestions. Each has author (owner or agent) and authorLabel independent of the latest verdict. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Unqueued comments from add_review_note remain separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (To check, including suggestions before changes), fixed (verified or no change needed) and reopened (Needs work, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use author, line or lineId and states to narrow the list. Each selected line in a range matches the line filter. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.',
       annotations: readOnly,
       input: z
         .object({
@@ -2440,6 +2451,7 @@ function reviewQueueTools(d: ServiceToolDeps) {
             lines: z.array(z.number()),
             lineLabel: z.string(),
             lineId: z.string(),
+            lineAnchored: z.boolean().optional(),
             clipIds: z.array(z.string()),
             speaker: z.string(),
             heardText: z.string(),

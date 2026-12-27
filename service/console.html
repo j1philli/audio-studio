@@ -70,6 +70,17 @@ let reviewing = null,
   episodeReads = 0,
   reviewRows = new Map();
 const verdictKeys = new Map();
+let playingReview = null;
+function stopReviewAudio() {
+  if (!playingReview) return;
+  const {audio, button} = playingReview;
+  playingReview = null;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  button.textContent = 'Play line';
+  button.setAttribute('aria-pressed', 'false');
+}
 function reviewRow(e, n) {
   const row = document.createElement('li'),
     title = document.createElement('b'),
@@ -124,12 +135,39 @@ function reviewRow(e, n) {
       });
     return b;
   };
-  row.append(document.createElement('br'), act('Fixed', 'fixed'), act('Needs work', 'reopened'), comment);
+  row.append(document.createElement('br'));
+  if (n.lineAnchored) {
+    const button = document.createElement('button');
+    button.textContent = 'Play line';
+    button.setAttribute('aria-label', `Play line · ${n.lineLabel} · ${name}`);
+    button.setAttribute('aria-pressed', 'false');
+    button.onclick = async () => {
+      const stopping = playingReview?.button === button;
+      stopReviewAudio();
+      if (stopping) return;
+      const audio = document.createElement('audio');
+      $('message').textContent = '';
+      playingReview = {audio, button};
+      button.textContent = 'Stop';
+      button.setAttribute('aria-pressed', 'true');
+      audio.onpause = audio.onended = () => { if (playingReview?.audio === audio) stopReviewAudio(); };
+      audio.onerror = () => {
+        if (playingReview?.audio !== audio) return;
+        stopReviewAudio();
+        $('message').textContent = 'Could not play this line. Check that it is still in the current mix.';
+      };
+      audio.src = `/v1/episodes/${e.id}/note-reviews/${encodeURIComponent(n.entityId)}/audio`;
+      try { await audio.play(); } catch { audio.onerror(); }
+    };
+    row.append(button);
+  }
+  row.append(act('Fixed', 'fixed'), act('Needs work', 'reopened'), comment);
   return row;
 }
 async function showReview(e, focus = false) {
   const read = ++reviewReads;
   if (focus && reviewing?.id !== e.id) {
+    stopReviewAudio();
     reviewing = e;
     reviewRows.clear();
     $('reviewbox').hidden = true;
@@ -154,6 +192,8 @@ async function showReview(e, focus = false) {
         n.authorLabel,
         n.heardText,
         n.at,
+        n.end,
+        n.lineAnchored,
         n.lineLabel,
         n.speaker,
       ]);
@@ -176,9 +216,11 @@ async function showReview(e, focus = false) {
       i++;
     }
   }
+  if (playingReview && !list.contains(playingReview.button)) stopReviewAudio();
   if (focus || (hadFocus && !focused.isConnected)) $('reviewtitle').focus();
 }
 function closeReview() {
+  stopReviewAudio();
   const e = reviewing;
   reviewReads++;
   reviewing = null;

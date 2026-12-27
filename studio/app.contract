@@ -1433,7 +1433,7 @@ component Studio
                           if agentNotes.error != "" or agentNoteError != ""
                             text (agentNoteError != "" ? agentNoteError : agentNotes.error) role="alert" color="ink.warning" testId=routeControl(e.id, top(nav).id, "agent-notes-error")
                           for n in agentNotes.items key=n.id
-                            AgentNoteRow(controlsActive=(e.id == top(nav).id), id=n.id, kind=n.kind, comment=n.comment, label=n.label, at=n.at, end=n.end, play=seek, dismiss=dismissAgentNote)
+                            AgentNoteRow(controlsActive=(e.id == top(nav).id), id=n.id, kind=n.kind, comment=n.comment, label=n.label, at=n.at, end=n.end, clipId=n.clipId, located=n.located, play=hearAgentNote, dismiss=dismissAgentNote)
                           footer
                             text "Notes your agent connections added. Tap one to play from there; swipe it away when it’s handled."
                       if workspace.receipts.length > 0

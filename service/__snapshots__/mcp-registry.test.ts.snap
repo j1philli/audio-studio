@@ -6,12 +6,12 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "idempotentHint": true,
     },
-    "description": "Add a review note to an episode (episodeId) or to the episode of a cloud version (versionId): a moment or range in seconds, kind fix|keep|note, and a comment, optionally tied to a line. It changes no audio. By default it is a labelled comment in Review. For a suggestion BEFORE making any change use kind fix and requestReview: true. This queues it To check (addressed). Wait for list_review_notes to show reopened (Needs work) before changing audio. Fixed means no change needed. Pass requestKey to make a retry safe.",
+    "description": "Add a fix, keep or note comment. Supply episodeId (published head or completed generation) or versionId (that exact mix). For playable feedback pass lineId or both lineFrom and lineTo. Omit times to capture whole lines, including underlying music, like an owner tap. Returns lines, clipIds and heardText. A point also selects whole lines. An explicit range must overlap every selected line. With no line, supply at. Changes no audio. By default it is a labelled comment in Review. For a suggestion BEFORE making any change use kind fix and requestReview: true. This queues it To check (addressed). Wait for list_review_notes to show reopened (Needs work) before changing audio. Fixed means no change needed. Pass requestKey to make a retry safe.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "at": {
-          "description": "Seconds into the episode.",
+          "description": "Start in seconds. Required without a line.",
           "maximum": 7200,
           "minimum": 0,
           "type": "number",
@@ -22,7 +22,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           "type": "string",
         },
         "end": {
-          "description": "End of a range, in seconds (default: at).",
+          "description": "End in seconds with at. Without lines, defaults to at.",
           "maximum": 7200,
           "minimum": 0,
           "type": "number",
@@ -39,9 +39,21 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           ],
           "type": "string",
         },
+        "lineFrom": {
+          "description": "First line number (1-based, inclusive).",
+          "minimum": 1,
+          "type": "integer",
+        },
         "lineId": {
+          "description": "One script line ID, e.g. "6". Omit for a range.",
           "maxLength": 40,
+          "minLength": 1,
           "type": "string",
+        },
+        "lineTo": {
+          "description": "Last line number (inclusive).",
+          "minimum": 1,
+          "type": "integer",
         },
         "requestKey": {
           "maxLength": 160,
@@ -59,7 +71,6 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
         },
       },
       "required": [
-        "at",
         "kind",
         "comment",
       ],
@@ -72,6 +83,12 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
           "properties": {
             "at": {
               "type": "number",
+            },
+            "clipIds": {
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
             },
             "comment": {
               "type": "string",
@@ -103,14 +120,26 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
               ],
               "type": "object",
             },
+            "heardText": {
+              "type": "string",
+            },
             "id": {
               "type": "string",
             },
             "kind": {
               "type": "string",
             },
+            "lineAnchored": {
+              "type": "boolean",
+            },
             "lineId": {
               "type": "string",
+            },
+            "lines": {
+              "items": {
+                "type": "number",
+              },
+              "type": "array",
             },
             "replayed": {
               "type": "boolean",
@@ -135,6 +164,9 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
             "kind",
             "comment",
             "lineId",
+            "lines",
+            "clipIds",
+            "heardText",
             "from",
             "created",
             "replayed",
@@ -8988,7 +9020,7 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
     "annotations": {
       "readOnlyHint": true,
     },
-    "description": "List all review notes in script order, including queued agent suggestions. Each has author (owner or agent) and authorLabel independent of the latest verdict. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Unqueued comments from add_review_note remain separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (To check, including suggestions before changes), fixed (verified or no change needed) and reopened (Needs work, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use author, line or lineId and states to narrow the list. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.",
+    "description": "List all review notes in script order, including queued agent suggestions. Each has author (owner or agent) and authorLabel independent of the latest verdict. By default this includes both kinds (fix and keep/praise), every state and withdrawn notes (deleted true). Unqueued comments from add_review_note remain separate. Older notes without a shared ID are marked readOnly. Their listing IDs cannot be used for changes. Each note has entityId, kind, state, deleted, comment, empty (a bare tap), at/end seconds, speaker, heardText, lines, lineLabel, lineId (script line id, e.g. "6" for L6) and clipIds. States are open (no change yet), addressed (To check, including suggestions before changes), fixed (verified or no change needed) and reopened (Needs work, see ownerReply). rev counts addresses. Pass seq back in expectedSeqs to detect intervening changes. links lists takes and edits. history contains the last 20 changes. counts totals live notes by state before line and state filters. emptyClusters groups live, unfixed bare Fix taps within 3 seconds on one line. Use author, line or lineId and states to narrow the list. Each selected line in a range matches the line filter. To find fixes pass includePraise: false, includeDeleted: false and states: ["open","reopened"]. Only send live fix notes without readOnly to address_review_note.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -9162,6 +9194,9 @@ exports[`tools/list is stable for the owner and every agent scope combination: o
                       "keep",
                     ],
                     "type": "string",
+                  },
+                  "lineAnchored": {
+                    "type": "boolean",
                   },
                   "lineId": {
                     "type": "string",
@@ -15905,6 +15940,8 @@ exports[`the HTTP route inventory answers with stable statuses and error codes: 
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/feedback\\/resolve$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/notes$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/note-reviews$",
+  "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/note-reviews\\/([a-f0-9-]{36})\\/audio$",
+  "owner HEAD ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/note-reviews\\/([a-f0-9-]{36})\\/audio$",
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/note-reviews\\/verdict$",
   "owner GET ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/listening$",
   "owner POST ^\\/v1\\/episodes\\/([a-f0-9-]{36})\\/listening$",

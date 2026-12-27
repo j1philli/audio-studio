@@ -81,7 +81,7 @@ component QueueRow
         if full and item.takeMissing and not updating
           text "The new take hasn’t reached this device yet; Play may still be the old one." font="-exact-footnote" color="ink.warning" testId=componentControl(controlsActive, `queue-take-missing-${item.id}`)
         if not item.located
-          text "This line isn’t in the episode now. Before plays what you heard." font="-exact-footnote" color="ink.warning"
+          text (item.referenceAvailable ? "This line isn’t in the episode now. Before plays what you heard." : "This line isn’t in the current mix.") font="-exact-footnote" color="ink.warning"
         if item.waitingToSend
           text "Saved here; it reaches Pod Bot when the service can be reached." font="-exact-footnote" color="-exact-secondary-label" testId=componentControl(controlsActive, `queue-unsent-${item.id}`)
       row gap=8 align-items="center" flex-wrap="wrap"

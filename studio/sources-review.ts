@@ -9,6 +9,7 @@ import {
   sendReviewPackage,
   stageReview,
 } from './app-review';
+import {reviewLineSpan} from './line-label';
 import {read, withNotes} from './app-document';
 import {capture, deletedGroup, deletedGroupSize, isEmptyNote} from './review';
 import type {Sources} from './app.contract.d.ts';
@@ -152,23 +153,29 @@ export const reviewSources = {
     return {...result, source, id, version, retry: !result.ok && !judged};
   },
   /** W11: review notes agent connections added to this cloud episode (dismissed ones are hidden). */
-  agentNotes: async ([source, endpoint], store) => {
+  agentNotes: async ([source, endpoint], store, storage) => {
     if (!/^episode:[a-f0-9-]{36}$/i.test(source)) return {ok: true, error: '', source, items: []};
     try {
-      const reply = await api(endpoint, `/v1/episodes/${source.slice(8)}/agent-notes`, '', store);
+      const reply = await api(endpoint, `/v1/episodes/${source.slice(8)}/agent-notes`, '', store),
+        project = await read(storage);
       return {
         ok: true,
         error: '',
         source,
-        items: (reply.items as any[]).map(n => ({
-          id: String(n.id),
-          kind: String(n.kind),
-          comment: String(n.comment),
-          label: String(n.from?.label ?? ''),
-          at: Number(n.at) || 0,
-          end: Number(n.end) || 0,
-          lineId: String(n.lineId ?? ''),
-        })),
+        items: (reply.items as any[]).map(n => {
+          const span = n.lineAnchored && project.src === source ? reviewLineSpan(project, n.lines, n, []) : null;
+          return {
+            clipId: span?.clipId ?? '',
+            located: !n.lineAnchored || !!span,
+            id: String(n.id),
+            kind: String(n.kind),
+            comment: String(n.comment),
+            label: String(n.from?.label ?? ''),
+            at: span?.start ?? (Number(n.at) || 0),
+            end: span?.end ?? (Number(n.end) || 0),
+            lineId: String(n.lineId ?? ''),
+          };
+        }),
       };
     } catch (e) {
       return {ok: false, error: errorMessage(e), source, items: []};

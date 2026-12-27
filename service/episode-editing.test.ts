@@ -3,6 +3,7 @@ import {test, expect} from 'bun:test';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {createService} from './server';
+import {encodePcm16} from './splice';
 import type {AgentPrincipal} from './agent-tokens';
 
 const owner = 'editing-owner-test-token-0123456789abcdef';
@@ -170,6 +171,15 @@ test('agent review notes: propose scope, labelled with the connection, resource-
       note = {episodeId: episode.id, at: 12.5, end: 14, kind: 'fix', comment: 'Name stress: Bell-er-in.', lineId: '2'};
     expect((await t.call(reader, 'add_review_note', note)).structuredContent.code).toBe('forbidden');
     expect((await t.call(scoped, 'add_review_note', note)).structuredContent.code).toBe('out_of_scope');
+    expect((await t.call(writer, 'add_review_note', note)).structuredContent.code).toBe('not_ready');
+    await t.app.production.generate(episode.id, episode.revision);
+    for (const line of t.app.production.episode(episode.id).lines) {
+      await Bun.write(
+        t.app.store.dir + '/' + line.jobId + '.wav',
+        encodePcm16({rate: 24000, channels: 1, samples: new Int16Array(24000 * 10)}),
+      );
+      t.app.store.update(line.jobId!, 'succeeded', {result: {project: {duration: 10, peaks: [0.1]}}});
+    }
     const added = await t.call(writer, 'add_review_note', {...note, requestKey: 'n1'});
     expect(added.isError).toBeFalsy();
     expect(added.structuredContent).toMatchObject({

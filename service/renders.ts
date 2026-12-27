@@ -1437,16 +1437,23 @@ export class Renders {
       episodeId: r.episode,
       versionId: r.version,
       project: r.project,
+      assertRecordings: (sources: string[]) => {
+        for (const src of new Set(sources))
+          if (!existsSync(this.sourcePath(r.audio(src))))
+            throw new Conflict('A recording in the selected lines is unavailable.', {code: 'recording_unavailable'});
+      },
       check: (deadline: number) => this.check(deadline),
       decode: (
         windows: {key: string; src: string; start: number; duration: number}[],
         work: string,
         deadline: number,
+        signal?: AbortSignal,
       ) =>
         this.decodeAnalysisInputs(
           windows.map(({src, ...w}) => ({...w, input: this.sourcePath(r.audio(src))})),
           work,
           deadline,
+          signal,
         ),
     };
   }
@@ -1512,6 +1519,7 @@ export class Renders {
     entries: {key: string; input: string; start?: number; duration?: number}[],
     work: string,
     deadline: number,
+    signal?: AbortSignal,
   ): Promise<Map<string, DecodedAnalysisFile>> {
     const decoded = new Map<string, DecodedAnalysisFile>();
     const leased: (() => void)[] = [];
@@ -1534,7 +1542,7 @@ export class Renders {
     };
     let next = 0;
     const worker = async () => {
-      while (next < entries.length) {
+      while (next < entries.length && !signal?.aborted) {
         const {key: src, input, start = 0, duration} = entries[next],
           index = next++;
         this.check(deadline);
@@ -2509,8 +2517,23 @@ export function renderTools(renders: Renders): ToolDefinition[] {
 
 /** A file response with single-range support. */
 async function serveFile(req: Request, path: string, mimeType: string, filename: string, etag: string) {
-  const size = (await stat(path)).size,
-    range = req.headers.get('range'),
+  const bytes = byteRange(req, (await stat(path)).size);
+  if (bytes instanceof Response) return bytes;
+  return new Response(req.method === 'HEAD' ? null : Bun.file(path).slice(bytes.start, bytes.end + 1), {
+    status: bytes.status,
+    headers: {
+      ...bytes.headers,
+      'Content-Type': mimeType,
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      ETag: '"' + etag + '"',
+    },
+  });
+}
+
+/** File downloads and on-demand WAV streams both accept one HTTP byte range. */
+export function byteRange(req: Request, size: number, etag?: string) {
+  const ifRange = req.headers.get('if-range'),
+    range = etag && ifRange && ifRange !== etag ? null : req.headers.get('range'),
     match = range ? /^bytes=(\d*)-(\d*)$/.exec(range) : null;
   let start = 0,
     end = size - 1;
@@ -2524,16 +2547,15 @@ async function serveFile(req: Request, path: string, mimeType: string, filename:
     if (start > end || start >= size)
       return new Response(null, {status: 416, headers: {'Content-Range': `bytes */${size}`}});
   }
-  return new Response(req.method === 'HEAD' ? null : Bun.file(path).slice(start, end + 1), {
+  return {
+    start,
+    end,
     status: range ? 206 : 200,
     headers: {
-      'Content-Type': mimeType,
       'Content-Length': String(end - start + 1),
-      'Content-Disposition': `attachment; filename="${filename}"`,
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, no-store',
-      ETag: '"' + etag + '"',
       ...(range ? {'Content-Range': `bytes ${start}-${end}/${size}`} : {}),
     },
-  });
+  };
 }
