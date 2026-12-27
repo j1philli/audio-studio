@@ -14,7 +14,7 @@ members Studio
   action unarchiveEpisode(id: string)
     if id != "" and not pending(episodeArchived)
       send episodeArchived = setEpisodeArchived(endpoint, token, id, false, clientStamp)
-  resource agentNotes = agentNotes(project.src, endpoint) when top(nav).name == "review" and project.src.startsWith("episode:") as shape AgentNotes else empty()
+  resource agentNotes = agentNotes(project.src, endpoint, workspace.revision) when top(nav).name == "review" and project.src.startsWith("episode:") as shape AgentNotes else empty()
   state deleteEpisodeAim = ""
   state deleteEpisodeTitle = ""
   state deleteEpisodeSource = ""
@@ -104,6 +104,11 @@ members Studio
       transportTicket = transportTicket + 1
       previewPlaying = false
       previewId = ""
+  action hearAgentNote(clipId: string, start: number, end: number)
+    if clipId != ""
+      playPassage(clipId, start, end)
+    else
+      seek(start)
   action dismissAgentNote(id: string)
     if project.src.startsWith("episode:") and not pending(agentNoteDismissed)
       send agentNoteDismissed = dismissAgentNote(project.src, endpoint, token, id)

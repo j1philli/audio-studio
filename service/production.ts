@@ -83,7 +83,7 @@ import {
   type SeamCue,
 } from './ad-segments';
 import {speechWords} from './line-compare';
-import {isEmptyNote} from '../studio/review';
+import {isEmptyNote, type NoteAnchor} from '../studio/review';
 import {noteLine, noteSummary, type SummaryNote} from './note-summary';
 import {MUSIC_REUSE_DEFAULT, MUSIC_REUSE_MAX, MusicUsage, type MusicReuse} from './music-usage';
 /** Words per minute assumed for a voice with no generated history (R3 ad-break estimates). */
@@ -2119,7 +2119,11 @@ export class Production {
     return seq;
   }
   /** Insert a shared marker in the caller's queue transaction. No device delivery, timeline or audio was made. */
-  insertSuggestion(episode: string, note: {id: string; at: number; end: number; comment: string}, now: number) {
+  insertSuggestion(
+    episode: string,
+    note: {id: string; at: number; end: number; comment: string; anchor?: NoteAnchor},
+    now: number,
+  ) {
     const clientId = 'review-suggestions';
     const {id, at, end, comment} = note;
     if (
@@ -2137,6 +2141,7 @@ export class Production {
       JSON.stringify({
         id,
         entityId: id,
+        anchor: note.anchor,
         at,
         end,
         comment,
@@ -2202,8 +2207,14 @@ export class Production {
             .get(id, input.clientId, note.id) as {client: string; note: string; data: string} | null);
         const stored = previous ? JSON.parse(previous.data) : undefined;
         if (stored && (stored.version || 0) > note.version) continue;
+        // A device without the suggestion's source revision can still edit its comment.
+        // Keep the original capture on the service for devices with that history.
+        const incoming =
+          stored?.clientId === 'review-suggestions' && stored.anchor && !note.anchor
+            ? {...note, anchor: stored.anchor}
+            : note;
         const content = (n: any) => JSON.stringify([n.at, n.end, n.kind, n.comment, !!n.deleted, n.anchor || null]);
-        if (stored && note.version > 0 && stored.version === note.version && content(stored) === content(note))
+        if (stored && note.version > 0 && stored.version === note.version && content(stored) === content(incoming))
           continue;
         // The same version with other content from the same device is a bug; from another device it is
         // two edits made before either saw the other's, and the later arrival wins.
@@ -2222,7 +2233,7 @@ export class Production {
           previous?.client ?? input.clientId,
           previous?.note ?? note.id,
           JSON.stringify({
-            ...note,
+            ...incoming,
             id: stored?.id ?? note.id,
             clientId: stored?.clientId ?? input.clientId,
             updatedBy: input.clientId,

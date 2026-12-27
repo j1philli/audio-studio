@@ -2,8 +2,8 @@
 // Part of the data module composed in app.ts.
 import type {Storage, Store as SecretStore} from './app.contract.d.ts';
 import {emptyReview, type Review} from './workspace';
-import {read, withNotes} from './app-document';
-import type {Project} from './model';
+import {read, readDocument, withNotes} from './app-document';
+import type {Project, Document} from './model';
 import {assertSource} from './navigation';
 import {changeLibrary, readLibrary} from './production';
 import {
@@ -22,6 +22,8 @@ import {gate} from './gates';
 import {onStoreChanged} from './store-events';
 import {loadReviews, persistReview} from './review-store';
 import {reviewSeq, takeReviews} from './note-reviews';
+import {capturedMix} from './review-audio';
+import {stableJSON} from './stable-json';
 type ReviewFile = {projects: Record<string, Review>};
 /**
  * Every episode's notes as this module last wrote or read them, per storage: a read answers from memory, a write
@@ -422,6 +424,41 @@ export function mergeCloudNotes(review: Review, notes: CloudNote[], seq: number,
     ],
   });
 }
+// A document edit replaces the document and a delivered note edit advances its seq.
+// Avoid rebuilding the same render plans on every unchanged notes poll.
+const suggestionChecks = new WeakMap<Document, Map<string, {seq: number; matches: boolean}>>();
+
+// A suggestion may come from another branch. Revision numbers alone do not identify
+// audio across devices. Keep its line targets in the queue even if this device cannot
+// archive or audition the captured revision (the same bounds used by sync-format).
+function localSuggestions(doc: Document, notes: CloudNote[], reviews: unknown) {
+  if (!Array.isArray(reviews)) return notes;
+  const targets = new Set(reviews.filter(r => r?.targetLines?.length).map(r => r.entityId));
+  if (!targets.size) return notes;
+  const checks = suggestionChecks.get(doc) ?? new Map<string, {seq: number; matches: boolean}>();
+  suggestionChecks.set(doc, checks);
+  return notes.map(n => {
+    if (!n.anchor || !targets.has(n.entityId)) return n;
+    const known = checks.get(n.entityId);
+    if (known && known.seq === n.seq) return known.matches ? n : {...n, anchor: null};
+    const project = doc.states.find(s => s.id === n.anchor!.revision)?.project;
+    const matches =
+      !!project &&
+      n.end <= project.duration &&
+      stableJSON(capturedMix(project, n.at, n.end, '')) === stableJSON(n.anchor.heard) &&
+      n.anchor.references.every(ref => {
+        const clip = project.segments.find(c => c.id === ref.clipId);
+        return (
+          clip &&
+          project.assets.find(a => a.id === clip.assetId)?.src === ref.src &&
+          ref.sourceStart >= clip.sourceStart - 1 / 44100 &&
+          ref.sourceEnd <= clip.sourceEnd + 1 / 44100
+        );
+      });
+    if (n.seq > 0) checks.set(n.entityId, {seq: n.seq, matches});
+    return matches ? n : {...n, anchor: null};
+  });
+}
 /**
  * Brings in the episode's notes from the cloud (made or changed on other devices), and the review queue's states
  * that ride along (note-reviews.ts). `reviewSeq` is this device's review seq after the pull, on every path, so the
@@ -439,7 +476,12 @@ export async function pullNotes(
   let seen = 0;
   try {
     const connection = await reviewConnection(endpoint, token, store),
-      reply = (await api(connection.base, `/v1/episodes/${source.slice(8)}/notes`, connection.credential, store)) as {
+      reply = (await api(
+        connection.base,
+        `/v1/episodes/${source.slice(8)}/notes?lineAnchors=1`,
+        connection.credential,
+        store,
+      )) as {
         notes: CloudNote[];
         seq: number;
         reviews?: unknown;
@@ -448,13 +490,17 @@ export async function pullNotes(
     // The review states never hold up the notes: a failure here leaves the queue as it was.
     seen = await takeReviews(storage, source, reply).catch(() => reviewSeq(storage, source).catch(() => 0));
     // Most polls find nothing new: decide that before taking the review lock.
-    if (!mergeCloudNotes(await readReview(storage, source), reply.notes, reply.seq, now))
+    const doc = await readDocument(storage),
+      notes = localSuggestions(doc, reply.notes, reply.reviews);
+    if (!mergeCloudNotes(await readReview(storage, source), notes, reply.seq, now))
       return {ok: true, error: '', changed: 0, reviewSeq: seen};
     let changed = 0;
     await withNotes(storage, async () => {
       assertSource(await read(storage), source);
+      const current = await readDocument(storage),
+        incoming = doc === current ? notes : localSuggestions(current, reply.notes, reply.reviews);
       await changeReview(storage, source, review => {
-        const merged = mergeCloudNotes(review, reply.notes, reply.seq, now);
+        const merged = mergeCloudNotes(review, incoming, reply.seq, now);
         if (!merged) return review;
         changed = merged.receipts!.at(-1)!.notes.length;
         return merged;

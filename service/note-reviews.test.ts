@@ -7,6 +7,7 @@ import {Database} from 'bun:sqlite';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {createService} from './server';
+import {encodePcm16} from './splice';
 import type {AgentPrincipal} from './agent-tokens';
 import {migrate, migrations, schemaVersion} from './migrations';
 
@@ -625,6 +626,14 @@ test('suggestions are shared fix notes with durable authorship and no audio chan
       },
       call = async (name: string, args = {}) => (await t.call(bot, name, {episodeId, ...args})).structuredContent;
     deliver(t, episodeId, [note(A, 1, 'Nice', {kind: 'keep'}), note(B, 3, 'Withdrawn', {deleted: true})], 'owner');
+    await t.app.production.generate(episodeId, t.app.production.episode(episodeId).revision);
+    for (const line of t.app.production.episode(episodeId).lines) {
+      await Bun.write(
+        t.app.store.dir + '/' + line.jobId + '.wav',
+        encodePcm16({rate: 24000, channels: 1, samples: new Int16Array(24000 * 2)}),
+      );
+      t.app.store.update(line.jobId!, 'succeeded', {result: {project: {duration: 2, peaks: [0.1]}}});
+    }
     const before = t.app.production.episode(episodeId);
     expect((await call('add_review_note', {...add, kind: 'keep'})).code).toBe('invalid_kind');
     const {entityId, id} = await call('add_review_note', add);
@@ -771,6 +780,38 @@ test('promote only selected Liliana comments, atomically and once, even across c
     expect((await promote({dryRun: false})).code).toBe('ambiguous_note');
     t.app.reviewNotes.dismiss(episodeId, clash);
     expect((await promote({dryRun: false, noteIds: [clash]})).code).toBe('ineligible_note');
+  } finally {
+    await t.close();
+  }
+});
+
+test('line targets require one unambiguous selection and playable audio, timestamp-only notes still work', async () => {
+  const t = setup();
+  try {
+    const ep = t.prepare('targets'),
+      agent = t.agent('Writer', ['propose']),
+      add = async (target: object) =>
+        (
+          await t.call(agent, 'add_review_note', {
+            episodeId: ep.id,
+            kind: 'fix',
+            comment: 'Check',
+            requestReview: true,
+            ...target,
+          })
+        ).structuredContent;
+    for (const target of [{lineFrom: 1}, {lineTo: 2}, {lineFrom: 2, lineTo: 1}, {lineId: '1', lineFrom: 1, lineTo: 2}])
+      expect((await add(target)).code).toBe('invalid_line_range');
+    expect((await add({})).code).toBe('invalid_range');
+    expect((await add({lineFrom: 1, lineTo: 99})).code).toBe('unknown_line');
+    expect((await add({lineId: '1'})).code).toBe('not_ready');
+    await t.app.production.generate(ep.id, ep.revision);
+    for (const line of t.app.production.episode(ep.id).lines)
+      t.app.store.update(line.jobId!, 'succeeded', {result: {project: {duration: 2, peaks: [0.1]}}});
+    expect((await add({lineId: '1'})).code).toBe('recording_unavailable');
+    expect(t.app.production.episodeNotes(ep.id).notes).toEqual([]);
+    expect(await add({at: 2})).toMatchObject({at: 2, end: 2, clipIds: [], heardText: '', lines: []});
+    expect(t.app.sync.versions.head(ep.id)).toBeNull();
   } finally {
     await t.close();
   }

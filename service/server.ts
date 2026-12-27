@@ -220,7 +220,7 @@ export function createService(options: ServiceOptions = {}) {
   production.takes.words = (episode, job) => transcriptions.recordingWords(episode, job);
   worker.finishAudio = (job, wav, metadata) => production.takes.finishAudio(job, wav, metadata);
   const noteReviews = new NoteReviews(store.db, production);
-  const reviewNotes = new ReviewNotes(store.db, production, noteReviews);
+  const reviewNotes = new ReviewNotes(store.db, production, noteReviews, renders);
   // ARCH-5: one background engine. The provider journal's lease fences every lane, recovers all of them
   // on adoption, and is the only tick entry point (interval and post-mutation kicks alike).
   let lastSweep = Date.now();
@@ -314,6 +314,7 @@ export function createService(options: ServiceOptions = {}) {
     ...eventRoutes(store.live, auth),
     ...ownerRoutes({
       store,
+      renders,
       pairing,
       fish,
       production,

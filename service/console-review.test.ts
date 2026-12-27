@@ -4,6 +4,22 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 class El {
+  src = '';
+  paused = true;
+  onended?: () => void;
+  onerror?: () => void;
+  async play() {
+    this.paused = false;
+  }
+  pause() {
+    this.paused = true;
+  }
+  removeAttribute(name: string) {
+    if (name === 'src') this.src = '';
+  }
+  load() {
+    this.paused = true;
+  }
   hidden = false;
   disabled = false;
   value = '';
@@ -81,6 +97,7 @@ async function open(notes: any[]) {
   const script = readFileSync(join(import.meta.dir, 'console.html'), 'utf8')
       .split('<script>')[1]!
       .split('</script>')[0]!,
+    audio: El[] = [],
     byId = new Map<string, El>(),
     posts: {path: string; body: any}[] = [],
     listeners = new Map<string, (e: {data: string}) => void>(),
@@ -98,7 +115,11 @@ async function open(notes: any[]) {
       if (!byId.has(id)) byId.set(id, new El('div', document, true));
       return byId.get(id)!;
     },
-    createElement: (tag: string): El => new El(tag, document),
+    createElement: (tag: string): El => {
+      const el = new El(tag, document);
+      if (tag === 'audio') audio.push(el);
+      return el;
+    },
   };
   const fetch = async (path: string, init?: {method?: string; body?: string}) => {
     let status = 200,
@@ -154,7 +175,7 @@ async function open(notes: any[]) {
     };
   const change = (...topics: string[]) =>
     listeners.get('change')!({data: JSON.stringify({changes: topics.map(topic => ({topic}))})});
-  return {state, posts, get, document, checks, rows, press, change};
+  return {state, posts, get, document, checks, rows, press, change, audio};
 }
 
 test('owner notes and agent suggestions wait in one queue and take the same verdicts', async () => {
@@ -278,4 +299,27 @@ test('a live suggestion preserves focused feedback and a late library reply cann
   expect(input.value).toBe('In progress');
   t.get('reviewclose').onclick!();
   expect(t.document.activeElement).toBe(t.checks()[0]!);
+});
+
+test('Play line starts one suggestion at a time and stops on close, error or verdict', async () => {
+  const t = await open(['a', 'b'].map(id => note(id, {author: 'agent', lineAnchored: true})));
+  await t.checks()[0]!.onclick!();
+  const [first, second] = t.rows();
+  await t.press(first, 'Play line');
+  expect(t.audio[0]).toMatchObject({src: '/v1/episodes/e1/note-reviews/a/audio', paused: false});
+  await t.press(second, 'Play line');
+  expect(t.audio[0].paused).toBe(true);
+  expect(t.audio[1].paused).toBe(false);
+  t.audio[0].onended!();
+  await t.press(second, 'Stop');
+  expect(t.audio[1].paused).toBe(true);
+  await t.press(first, 'Play line');
+  t.audio[2].onerror!();
+  expect(t.get('message').textContent).toContain('Could not play');
+  await t.press(first, 'Play line');
+  await t.press(first, 'Fixed');
+  expect(t.audio[3].paused).toBe(true);
+  await t.press(second, 'Play line');
+  t.get('reviewclose').onclick!();
+  expect(t.audio[4].paused).toBe(true);
 });

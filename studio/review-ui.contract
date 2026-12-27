@@ -65,17 +65,19 @@ component AgentNoteRow
     label: string
     at: number
     end: number
+    clipId: string
+    located: bool
     play: action
     dismiss: action
   derive kindName = kind == "keep" ? "Praise" : kind == "fix" ? "Fix" : "Note"
   derive detail = `${label} · ${kindName} · ${stamp(at)}${end > at ? `–${stamp(end)}` : ""}`
   view
     row delete=dismiss(id) align-items="center" gap=8 padding="0 16px" testId=componentControl(controlsActive, `agent-note-row-${id}`)
-      button class=ReviewRow press=play(at) aria-label=`${kindName} from ${label}: ${comment}, ${stamp(at)}` testId=componentControl(controlsActive, `agent-note-${id}`)
+      button class=ReviewRow press=play(clipId,at,end) disabled=(not located) aria-label=`${kindName} from ${label}: ${comment}, ${stamp(at)}` testId=componentControl(controlsActive, `agent-note-${id}`)
         image (kind == "keep" ? "symbol:sf/hand.thumbsup.fill" : kind == "fix" ? "symbol:sf/flag.fill" : "symbol:sf/text.bubble") aria-hidden=true color=(kind == "keep" ? "-exact-system-green" : kind == "fix" ? "-exact-system-orange" : "-exact-secondary-label")
         column flex=1 min-width=0 gap=3
           text comment font="-exact-body"
-          text detail font="-exact-subheadline" color="-exact-secondary-label" testId=componentControl(controlsActive, `agent-note-detail-${id}`)
+          text (located ? detail : "Line unavailable in this mix") font="-exact-subheadline" color="-exact-secondary-label" testId=componentControl(controlsActive, `agent-note-detail-${id}`)
 
 // After Mark: the note is already saved; this asks what should change, without leaving the
 // screen or stopping playback. Typing saves as you go; Done puts it away; Cancel takes the mark back. On a phone it is a

@@ -96,7 +96,7 @@ type Range = ReturnType<typeof mixRange>;
 
 // Merge overlapping source spans, e.g. split dialogue or a looped bed. Seek from a whole
 // second with converter preroll so range boundaries never become new clip or fade edges.
-function decodePlan(clips: SampleClip[], from: number, to: number) {
+export function decodePlan(clips: SampleClip[], from: number, to: number) {
   const spans = clips
     .flatMap(clip => {
       const w = clipWindow(clip, from, to - from);

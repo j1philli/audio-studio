@@ -1103,6 +1103,8 @@ shape Reply
 // A review note an agent connection added (add_review_note); `label` names the connection.
 shape AgentNote
   id: string
+  clipId: string
+  located: bool
   kind: string
   comment: string
   label: string

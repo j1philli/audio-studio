@@ -17,7 +17,7 @@ import {api} from './app-service';
 import {errorMessage, refuse} from './reply';
 import {projection, type Marker, type Review} from './review';
 import type {Project} from './model';
-import {scriptJobOf, scriptLineOf, lineRuns} from './line-label';
+import {scriptJobOf, scriptLineOf, lineRuns, reviewLineSpan} from './line-label';
 
 export type ReviewState = 'open' | 'addressed' | 'fixed' | 'reopened';
 export type ReviewLink = {
@@ -29,6 +29,7 @@ export type ReviewLink = {
   created: number;
 };
 export type CachedReview = {
+  targetLines?: number[];
   entityId: string;
   state: ReviewState;
   rev: number;
@@ -110,6 +111,9 @@ function parseReview(raw: any): CachedReview | null {
   if (!raw || typeof raw.entityId !== 'string' || !STATES.has(raw.state)) return null;
   return {
     entityId: raw.entityId,
+    ...(Array.isArray(raw.targetLines) && raw.targetLines.length && raw.targetLines.every(Number.isSafeInteger)
+      ? {targetLines: raw.targetLines as number[]}
+      : {}),
     state: raw.state,
     rev: Number(raw.rev) || 0,
     seq: Number(raw.seq) || 0,
@@ -139,7 +143,9 @@ export async function takeReviews(storage: Storage, source: string, reply: {revi
     seq = Number(reply.reviewSeq);
   if (!Array.isArray(reply.reviews) || !Number.isFinite(seq)) return reviewSeq(storage, source);
   const known = await load(storage, path, emptyEpisode);
-  if (seq === known.seq) return known.seq;
+  // An earlier build may already have cached this seq without the line targets.
+  if (seq === known.seq && !reply.reviews.some(r => r?.targetLines?.length && !known.reviews[r.entityId]?.targetLines))
+    return known.seq;
   return withGate(storage, 'note-reviews:' + source, async () => {
     const current = await load(storage, path, emptyEpisode),
       reviews = {...current.reviews};
@@ -357,16 +363,23 @@ export async function reviewQueueView(storage: Storage, project: Project, review
     const server = note.entityId ? episode.reviews[note.entityId] : undefined,
       pending = note.entityId ? queued.get(note.entityId) : undefined,
       state: ReviewState = pending?.verdict ?? server?.state ?? 'open';
-    const lines = [
+    const lines = server?.targetLines ?? [
       ...new Set(
         (note.anchor?.references ?? []).map(r => Number(scriptLineOf(project, {id: r.assetId})) || 0).filter(n => n),
       ),
     ];
-    const place = locate(project, note, lines, lineOf, server?.links ?? []);
-    const takes = (server?.links ?? []).filter(l => l.kind === 'take' && l.takeId).map(l => l.takeId!),
-      takeMissing =
-        takes.length > 0 &&
-        !spoken.some(c => lines.includes(lineOf.get(c.id) ?? 0) && takes.includes(scriptJobOf({id: c.assetId})));
+    const links = server?.links ?? [],
+      span = server?.targetLines ? reviewLineSpan(project, lines, note, links) : null,
+      place = server?.targetLines
+        ? span
+          ? {...span, located: true}
+          : {clipId: '', start: note.at, end: note.end, located: false}
+        : locate(project, note, lines, lineOf, links),
+      takes = links.flatMap(l => (l.takeId ? [l.takeId] : [])),
+      takeMissing = server?.targetLines
+        ? !!span?.takeMissing
+        : takes.length > 0 &&
+          !spoken.some(c => lines.includes(lineOf.get(c.id) ?? 0) && takes.includes(scriptJobOf({id: c.assetId})));
     const quote = note.anchor?.references.map(r => r.text).join(' / ') ?? '';
     items.push({
       id: note.id,
@@ -379,7 +392,7 @@ export async function reviewQueueView(storage: Storage, project: Project, review
         (quote ? `“${quote.slice(0, 120)}${quote.length > 120 ? '…' : ''}”` : note.kind === 'keep' ? 'Praise' : 'Fix'),
       lineLabel: lines.length ? lineRuns(lines) : '',
       line: lines[0] ?? 0,
-      speaker: note.anchor?.references[0]?.speaker ?? '',
+      speaker: span?.speaker ?? note.anchor?.references[0]?.speaker ?? '',
       summary: server?.summary ?? '',
       reply: pending?.verdict === 'reopened' ? pending.comment : (server?.reply ?? ''),
       by: server?.by.label ?? '',
